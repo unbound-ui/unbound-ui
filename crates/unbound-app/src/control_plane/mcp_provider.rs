@@ -728,10 +728,7 @@ fn call_ui_control_tool(
                 .ok_or_else(|| JsonRpcError::invalid_params("missing `id`"))?;
             let settle = args.get("settle").and_then(Value::as_bool).unwrap_or(true);
             let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
-            let expected_revision = args
-                .get("expectedRevision")
-                .or_else(|| args.get("expected_revision"))
-                .and_then(Value::as_u64);
+            let expected_revision = extract_expected_revision(&args, &params)?;
             if let Some(outcome) = try_invoke_gateway_capability(
                 state,
                 &id,
@@ -758,10 +755,7 @@ fn call_ui_control_tool(
                 .ok_or_else(|| JsonRpcError::invalid_params("missing `method`"))?;
             let params = args.get("params").cloned().unwrap_or(Value::Null);
             let settle = args.get("settle").and_then(Value::as_bool).unwrap_or(true);
-            let expected_revision = args
-                .get("expectedRevision")
-                .or_else(|| args.get("expected_revision"))
-                .and_then(Value::as_u64);
+            let expected_revision = extract_expected_revision(&args, &params)?;
             if let Some(outcome) = try_invoke_gateway_capability(
                 state,
                 &method,
@@ -1167,13 +1161,6 @@ fn call_ui_control_tool(
                 } else {
                     args.get("settle").and_then(Value::as_bool).unwrap_or(true)
                 };
-                let expected_revision = if has_expected_rev_prop {
-                    None
-                } else {
-                    args.get("expectedRevision")
-                        .or_else(|| args.get("expected_revision"))
-                        .and_then(Value::as_u64)
-                };
                 let is_envelope_only = args.as_object().is_some_and(|map| {
                     map.contains_key("params")
                         && map.keys().all(|k| {
@@ -1184,8 +1171,14 @@ fn call_ui_control_tool(
                                 || k == "expected_revision"
                         })
                 });
-                let params = if !has_params_prop && is_envelope_only {
+                let envelope_params = if !has_params_prop && is_envelope_only {
                     args.get("params").cloned().unwrap_or(Value::Null)
+                } else {
+                    Value::Null
+                };
+                let expected_revision = extract_expected_revision(&args, &envelope_params)?;
+                let params = if !has_params_prop && is_envelope_only {
+                    envelope_params
                 } else {
                     let mut obj = args;
                     if let Some(map) = obj.as_object_mut() {
@@ -1218,6 +1211,27 @@ fn call_ui_control_tool(
                 )))
             }
         }
+    }
+}
+
+fn extract_expected_revision(args: &Value, params: &Value) -> Result<Option<u64>, JsonRpcError> {
+    let raw = args
+        .get("expectedRevision")
+        .or_else(|| args.get("expected_revision"))
+        .filter(|v| !v.is_null())
+        .or_else(|| {
+            params
+                .get("expectedRevision")
+                .or_else(|| params.get("expected_revision"))
+                .filter(|v| !v.is_null())
+        });
+    match raw {
+        None => Ok(None),
+        Some(val) => val.as_u64().map(Some).ok_or_else(|| {
+            JsonRpcError::invalid_params(
+                "invalid `expectedRevision`: expected non-negative integer",
+            )
+        }),
     }
 }
 

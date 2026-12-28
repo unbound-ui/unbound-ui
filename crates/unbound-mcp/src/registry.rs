@@ -308,14 +308,20 @@ impl McpToolRegistry {
                 }
             }
         }
-        let dot_normalized = name.contains('.').then(|| name.replace('.', "_"));
-        for provider in providers {
-            let resolved_name = provider
-                .resolve_tool_alias(name)
-                .or_else(|| dot_normalized.clone());
-            if let Some(target_name) = resolved_name {
+        for provider in &providers {
+            if let Some(target_name) = provider.resolve_tool_alias(name) {
                 for mut spec in provider.list_tools() {
                     if spec.name == target_name {
+                        apply_provider_defaults(&mut spec, provider.as_ref());
+                        return Some((spec, Arc::clone(provider)));
+                    }
+                }
+            }
+        }
+        if let Some(dot_normalized) = name.contains('.').then(|| name.replace('.', "_")) {
+            for provider in providers {
+                for mut spec in provider.list_tools() {
+                    if spec.name == dot_normalized {
                         apply_provider_defaults(&mut spec, provider.as_ref());
                         return Some((spec, provider));
                     }
@@ -371,4 +377,76 @@ fn normalize_provider_tools(provider: &dyn ToolProvider) -> Vec<McpToolSpec> {
         }
     }
     tools
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::McpCapabilityTier;
+
+    struct StaticProvider {
+        id: String,
+        tools: Vec<McpToolSpec>,
+        alias: Option<(String, String)>,
+    }
+
+    impl ToolProvider for StaticProvider {
+        fn provider_id(&self) -> &str {
+            &self.id
+        }
+
+        fn list_tools(&self) -> Vec<McpToolSpec> {
+            self.tools.clone()
+        }
+
+        fn resolve_tool_alias(&self, name: &str) -> Option<String> {
+            let (from, to) = self.alias.as_ref()?;
+            (from == name).then(|| to.clone())
+        }
+
+        fn call_tool(
+            &self,
+            _name: &str,
+            _arguments: Value,
+        ) -> Result<ToolCallResult, JsonRpcError> {
+            Ok(ToolCallResult::json(&json!({ "provider": self.id })))
+        }
+    }
+
+    #[test]
+    fn explicit_tool_alias_takes_precedence_over_dot_normalization() {
+        let registry = McpToolRegistry::new();
+        let implicit_provider = Arc::new(StaticProvider {
+            id: "implicit".to_owned(),
+            tools: vec![McpToolSpec::new(
+                "theme_patch",
+                "implicit dot match",
+                json!({ "type": "object" }),
+                McpCapabilityTier::Write,
+            )],
+            alias: None,
+        });
+        let explicit_provider = Arc::new(StaticProvider {
+            id: "explicit".to_owned(),
+            tools: vec![McpToolSpec::new(
+                "theme_patch_v2",
+                "explicit alias target",
+                json!({ "type": "object" }),
+                McpCapabilityTier::Write,
+            )],
+            alias: Some(("theme.patch".to_owned(), "theme_patch_v2".to_owned())),
+        });
+        registry
+            .register_provider(implicit_provider)
+            .expect("register implicit");
+        registry
+            .register_provider(explicit_provider)
+            .expect("register explicit");
+
+        let (resolved, provider) = registry
+            .resolve_tool("theme.patch")
+            .expect("resolve theme.patch");
+        assert_eq!(resolved.name, "theme_patch_v2");
+        assert_eq!(provider.provider_id(), "explicit");
+    }
 }
