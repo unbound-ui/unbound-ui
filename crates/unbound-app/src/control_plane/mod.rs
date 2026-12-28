@@ -1,6 +1,7 @@
 pub mod bridge;
 pub mod discovery;
 pub mod ipc;
+pub mod jobs;
 pub mod mcp_provider;
 pub mod protocol;
 pub(crate) mod render_handlers;
