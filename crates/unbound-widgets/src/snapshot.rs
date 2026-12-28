@@ -317,7 +317,10 @@ impl SceneSnapshotSource {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "内部快照提取共享分片借用避免构造临时中间结构"
+)]
 fn extract_subtree_snapshot_from_parts(
     primitives: &[GpuPrimitiveInstance],
     transforms: &[GpuTransform],

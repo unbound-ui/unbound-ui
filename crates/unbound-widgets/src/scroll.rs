@@ -3833,7 +3833,7 @@ mod tests {
         assert_eq!(state.spring.y.velocity, 0.0);
 
         for _ in 0..8 {
-            state.wheel_by(&desc, Vec2::new(-120.0, -120.0));
+            state.scroll_by(&desc, Vec2::new(120.0, 120.0));
             let _ = state.step_with_policy(&desc, 0.016, MotionPolicy::normal());
             assert_eq!(state.offset(), max_off);
             assert!(state.spring.y.value <= max_off.y + f32::EPSILON);

@@ -683,7 +683,7 @@ fn scroll_view_noop_reclamp_does_not_reveal_scrollbar() {
     let _ = rt.frame(0.016);
     let _ = rt.frame(0.016);
     let opacity =
-        rt.with_state::<unbound_widgets::ScrollState, _>(SCROLL_KEY, |st| st.bar_opacity());
+        rt.with_state::<unbound_widgets::ScrollState, _>(SCROLL_KEY, |st| st.scrollbar_opacity());
     assert_eq!(
         opacity, 0.0,
         "noop reclamp on idle frame must not reveal scrollbar: opacity={opacity}"
@@ -728,12 +728,17 @@ fn scroll_view_and_fixed_virtual_list_overscroll_contain_stops_bubbling_while_au
                     if self.use_virtual_list {
                         let list = FixedVirtualList::new(20, 30.0)
                             .with_overscroll_behavior(self.inner_behavior);
-                        outer.virtual_list_fixed(
+                        outer.virtual_list_fixed_with(
                             INNER_KEY,
                             RawNodeDesc::container()
                                 .width(Dim::px(260.0))
                                 .height(Dim::px(120.0)),
                             &list,
+                            unbound_widgets::ScrollBarVisibility::Auto,
+                            unbound_widgets::ScrollBarStyle::DEFAULT,
+                            2,
+                            LayoutTransitionConfig::default(),
+                            |idx| INNER_KEY + 100 + idx as u64,
                             |row, idx, _| {
                                 row.container(
                                     INNER_KEY + 100 + idx as u64,

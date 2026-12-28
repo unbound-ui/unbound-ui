@@ -2847,7 +2847,7 @@ fn compress_to_viewport_omits_outer_scroll_and_sidebar_borderless_emits_zero_idl
         !rt.scene()
             .scroll_areas
             .iter()
-            .any(|area| area.node == scroll_key),
+            .any(|area| area.id == scroll_key),
         "CompressToViewport must not register an outer scroll area for the panel stack"
     );
 
@@ -3066,5 +3066,5 @@ fn drag_snapshot_preview_oversized_and_multi_select_degradation() {
         .count_badge
         .as_ref()
         .expect("multi-select drag must produce count badge");
-    assert_eq!(badge.text, "9999+");
+    assert_eq!(badge.label, "9999+");
 }

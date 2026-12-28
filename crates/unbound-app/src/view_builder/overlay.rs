@@ -833,7 +833,10 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "拖拽快照预览浮层挂载需显式传入源键、光标、兜底几何与可选 HUD 规格"
+    )]
     #[track_caller]
     pub fn mount_drag_snapshot_preview_overlay(
         &mut self,

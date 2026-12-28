@@ -7714,14 +7714,12 @@ mod tests {
 
     #[test]
     fn navigation_view_drag_emits_snapshot_preview_and_cleans_up_on_cancel() {
-        let mut item_a = NavigationViewItem::new(1, "Home")
+        let item_a = NavigationViewItem::new(1, "Home")
             .with_icon(NavigationViewIcon::Shell(FluentIcon::Home))
-            .with_reorder_key("nav.home");
-        item_a.draggable = true;
-        let mut item_b = NavigationViewItem::new(2, "Library")
+            .with_id("nav.home");
+        let item_b = NavigationViewItem::new(2, "Library")
             .with_icon(NavigationViewIcon::Shell(FluentIcon::Folder))
-            .with_reorder_key("nav.library");
-        item_b.draggable = true;
+            .with_id("nav.library");
         let desc = NavigationViewDesc::new(
             Rect::new(0.0, 0.0, 960.0, 640.0),
             vec![
@@ -7786,7 +7784,7 @@ mod tests {
             "active navigation view drag must include original row icon in snapshot preview"
         );
 
-        assert!(state.cancel_drag());
+        assert!(state.handle_pointer_cancel());
         let after_cancel_out = desc.emit_laid_out(
             700,
             desc.rect,
