@@ -3581,7 +3581,8 @@ impl Renderer {
                 .src_access_mask(vk::AccessFlags2::SHADER_WRITE)
                 .dst_stage_mask(
                     vk::PipelineStageFlags2::COMPUTE_SHADER
-                        | vk::PipelineStageFlags2::VERTEX_SHADER,
+                        | vk::PipelineStageFlags2::VERTEX_SHADER
+                        | vk::PipelineStageFlags2::FRAGMENT_SHADER,
                 )
                 .dst_access_mask(vk::AccessFlags2::SHADER_READ);
             let barriers = [barrier];
@@ -10802,10 +10803,6 @@ fn resolve_upload_mode_with_pool_capacities<E>(
     req: PoolUploadRequest,
     mut ensure_capacity: impl FnMut(usize, Which) -> Result<bool, E>,
 ) -> Result<PoolUploadAction, E> {
-    let partial = !req.needs_full && (req.has_dirty_ranges || req.aux_changed);
-    if !req.needs_full && !partial {
-        return Ok(PoolUploadAction::Skip);
-    }
     let mut reallocated = false;
     reallocated |= ensure_capacity(req.primitives_len, Which::Primitives)?;
     reallocated |= ensure_capacity(req.transforms_len, Which::Transforms)?;
@@ -10813,8 +10810,10 @@ fn resolve_upload_mode_with_pool_capacities<E>(
     reallocated |= ensure_capacity(req.payloads_len, Which::Payloads)?;
     if req.needs_full || reallocated {
         Ok(PoolUploadAction::Full)
-    } else {
+    } else if req.has_dirty_ranges || req.aux_changed {
         Ok(PoolUploadAction::Partial)
+    } else {
+        Ok(PoolUploadAction::Skip)
     }
 }
 
@@ -10833,7 +10832,9 @@ impl Which {
 fn scatter_pre_barrier() -> vk::MemoryBarrier2<'static> {
     vk::MemoryBarrier2::default()
         .src_stage_mask(
-            vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::VERTEX_SHADER,
+            vk::PipelineStageFlags2::COMPUTE_SHADER
+                | vk::PipelineStageFlags2::VERTEX_SHADER
+                | vk::PipelineStageFlags2::FRAGMENT_SHADER,
         )
         .src_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE)
         .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
@@ -14059,6 +14060,11 @@ mod tests {
         );
         assert!(
             barrier
+                .src_stage_mask
+                .contains(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+        );
+        assert!(
+            barrier
                 .src_access_mask
                 .contains(vk::AccessFlags2::SHADER_READ)
         );
@@ -14443,6 +14449,111 @@ mod tests {
         renderer
             .render(&partial_scene_no_aux)
             .expect("render further grown scene without aux_changed");
+        renderer.destroy();
+    }
+
+    #[test]
+    fn skip_upload_grows_pool_and_upgrades_to_full_when_primitives_exceed_capacity() {
+        let mut pool = PersistentPool::new(2 << 20);
+        let mut prim_handle = pool.allocate(64 * 1024).expect("initial prim pool");
+        let mut transform_handle = pool.allocate(16 * 1024).expect("initial transform pool");
+        let mut clip_handle = pool.allocate(16 * 1024).expect("initial clip pool");
+        let mut payload_handle = pool.allocate(16 * 1024).expect("initial payload pool");
+
+        let initial_prim = prim_handle;
+        let mut ensure = |len: usize, which: Which| -> Result<bool, crate::tlsf::AllocError> {
+            let target = match which {
+                Which::Primitives => &mut prim_handle,
+                Which::Transforms => &mut transform_handle,
+                Which::Clips => &mut clip_handle,
+                Which::Payloads => &mut payload_handle,
+            };
+            let epoch = pool.current_epoch();
+            let (new_handle, _) =
+                pool.ensure_capacity(*target, len as u64, which.stride() as u64, epoch)?;
+            let moved = new_handle != *target;
+            *target = new_handle;
+            Ok(moved)
+        };
+
+        let skip_action = resolve_upload_mode_with_pool_capacities(
+            PoolUploadRequest {
+                needs_full: false,
+                has_dirty_ranges: false,
+                aux_changed: false,
+                primitives_len: 512,
+                transforms_len: 4,
+                clips_len: 2,
+                payloads_len: 0,
+            },
+            &mut ensure,
+        )
+        .expect("skip when within capacity");
+        assert_eq!(skip_action, PoolUploadAction::Skip);
+
+        let grown_action = resolve_upload_mode_with_pool_capacities(
+            PoolUploadRequest {
+                needs_full: false,
+                has_dirty_ranges: false,
+                aux_changed: false,
+                primitives_len: 1241,
+                transforms_len: 4,
+                clips_len: 2,
+                payloads_len: 0,
+            },
+            &mut ensure,
+        )
+        .expect("grow and upgrade to full when exceeding capacity");
+        drop(ensure);
+        assert_eq!(grown_action, PoolUploadAction::Full);
+        assert_ne!(prim_handle, initial_prim);
+        assert!(
+            u64::from(pool.capacity_of(prim_handle).expect("grown prim cap"))
+                >= (1241 * Which::Primitives.stride()) as u64
+        );
+    }
+
+    #[test]
+    fn renderer_skip_upload_grows_primitives_beyond_1024_without_oob_segv() {
+        let _guard = crate::device::gpu_test_guard();
+        let Some(gpu) = crate::device::test_device() else {
+            return;
+        };
+        let mut renderer = Renderer::new(gpu, 128, 128).expect("renderer");
+        let small_prims = vec![quad(4.0, 4.0, 8.0, 8.0, 5); 512];
+        let transforms = vec![
+            GpuTransform {
+                linear: [0.876_306_8, 0.25, -0.25, 0.876_306_8],
+                translation: [12.0, 24.0],
+                scale_hint: 1.0,
+                flags: 0,
+            };
+            16
+        ];
+        let initial_scene = scene_at(&small_prims, &transforms, 1, (128.0, 128.0));
+        renderer
+            .render(&initial_scene)
+            .expect("initial full render");
+        assert_eq!(renderer.prim_capacity, 64 * 1024);
+
+        let page_sizes = [1241usize, 320, 2500, 145, 1800];
+        for (idx, count) in page_sizes.into_iter().enumerate() {
+            let prims = vec![quad(4.0, 4.0, 8.0, 8.0, 5 + (idx as u32 % 4)); count];
+            let scene = SceneUpload {
+                dirty_ranges: &[],
+                aux_changed: false,
+                ..scene_at(&prims, &transforms, 1, (128.0, 128.0))
+            };
+            renderer
+                .render(&scene)
+                .expect("consecutive render with unchanged generation must grow pool safely");
+            assert!(
+                renderer.prim_capacity >= (count * crate::data::PRIMITIVE_STRIDE) as u64,
+                "prim_capacity {} too small for {} primitives",
+                renderer.prim_capacity,
+                count
+            );
+        }
         renderer.destroy();
     }
 }
