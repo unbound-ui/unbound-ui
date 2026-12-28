@@ -2413,7 +2413,7 @@ impl Renderer {
         Ok(())
     }
 
-    fn ensure_pool_capacity(&mut self, len: usize, which: Which) -> Result<(), GpuError> {
+    fn ensure_pool_capacity(&mut self, len: usize, which: Which) -> Result<bool, GpuError> {
         let handle = match which {
             Which::Primitives => self.prim_handle,
             Which::Transforms => self.transform_handle,
@@ -2448,7 +2448,7 @@ impl Renderer {
                 if moved {
                     self.generation.invalidate();
                 }
-                Ok(())
+                Ok(moved)
             }
             Err(crate::tlsf::AllocError::OutOfMemory { .. }) => {
                 let req_bytes = len.saturating_mul(which.stride()).max(which.stride());
@@ -2483,7 +2483,8 @@ impl Renderer {
                     transform_bytes,
                     clip_bytes,
                     payload_bytes,
-                )
+                )?;
+                Ok(true)
             }
             Err(err) => Err(GpuError::Allocation(err.to_string())),
         }
@@ -9468,33 +9469,31 @@ impl Renderer {
             scene.transforms
         };
 
-        let mut full = self.generation.needs_full(scene.generation);
-        let partial = !full && (!scene.dirty_ranges.is_empty() || scene.aux_changed);
-        if !full && !partial {
-            return Ok(UploadPlan::default());
-        }
+        let action = resolve_upload_mode_with_pool_capacities(
+            PoolUploadRequest {
+                needs_full: self.generation.needs_full(scene.generation),
+                has_dirty_ranges: !scene.dirty_ranges.is_empty(),
+                aux_changed: scene.aux_changed,
+                primitives_len: scene.primitives.len(),
+                transforms_len: transforms.len(),
+                clips_len: scene.clips.len(),
+                payloads_len: scene.payloads.len(),
+            },
+            |len, which| self.ensure_pool_capacity(len, which),
+        )?;
+        let full = match action {
+            PoolUploadAction::Skip => return Ok(UploadPlan::default()),
+            PoolUploadAction::Partial if !self.generation.needs_full(scene.generation) => false,
+            PoolUploadAction::Partial | PoolUploadAction::Full => {
+                self.generation.stage(scene.generation);
+                true
+            }
+        };
 
         let mut plan = UploadPlan {
             full_upload: full,
             ..Default::default()
         };
-        if full {
-            self.ensure_pool_capacity(scene.primitives.len(), Which::Primitives)?;
-            self.ensure_pool_capacity(transforms.len(), Which::Transforms)?;
-            self.ensure_pool_capacity(scene.clips.len(), Which::Clips)?;
-            self.ensure_pool_capacity(scene.payloads.len(), Which::Payloads)?;
-            self.generation.stage(scene.generation);
-        } else if scene.aux_changed {
-            self.ensure_pool_capacity(transforms.len(), Which::Transforms)?;
-            self.ensure_pool_capacity(scene.clips.len(), Which::Clips)?;
-            self.ensure_pool_capacity(scene.payloads.len(), Which::Payloads)?;
-            if self.generation.needs_full(scene.generation) {
-                self.ensure_pool_capacity(scene.primitives.len(), Which::Primitives)?;
-                self.generation.stage(scene.generation);
-                full = true;
-                plan.full_upload = true;
-            }
-        }
 
         self.ring.begin_frame(self.frame_index);
 
@@ -9553,6 +9552,10 @@ impl Renderer {
                 }
                 let data = bytemuck::cast_slice(&scene.primitives[start..end]);
                 let dst = prim_dst + u32::try_from(start).unwrap_or(u32::MAX) * stride;
+                debug_assert!(
+                    u64::from(dst - prim_dst) + data.len() as u64 <= self.prim_capacity,
+                    "partial primitive scatter exceeds primitive pool capacity"
+                );
                 stage(dst, data, bytes, spans);
             }
             if scene.aux_changed {
@@ -10775,6 +10778,44 @@ enum Which {
     Transforms,
     Clips,
     Payloads,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct PoolUploadRequest {
+    needs_full: bool,
+    has_dirty_ranges: bool,
+    aux_changed: bool,
+    primitives_len: usize,
+    transforms_len: usize,
+    clips_len: usize,
+    payloads_len: usize,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum PoolUploadAction {
+    Skip,
+    Partial,
+    Full,
+}
+
+fn resolve_upload_mode_with_pool_capacities<E>(
+    req: PoolUploadRequest,
+    mut ensure_capacity: impl FnMut(usize, Which) -> Result<bool, E>,
+) -> Result<PoolUploadAction, E> {
+    let partial = !req.needs_full && (req.has_dirty_ranges || req.aux_changed);
+    if !req.needs_full && !partial {
+        return Ok(PoolUploadAction::Skip);
+    }
+    let mut reallocated = false;
+    reallocated |= ensure_capacity(req.primitives_len, Which::Primitives)?;
+    reallocated |= ensure_capacity(req.transforms_len, Which::Transforms)?;
+    reallocated |= ensure_capacity(req.clips_len, Which::Clips)?;
+    reallocated |= ensure_capacity(req.payloads_len, Which::Payloads)?;
+    if req.needs_full || reallocated {
+        Ok(PoolUploadAction::Full)
+    } else {
+        Ok(PoolUploadAction::Partial)
+    }
 }
 
 impl Which {
@@ -14161,5 +14202,247 @@ mod tests {
         assert_eq!(align_up(u64::MAX, 16), u64::MAX);
         assert_eq!(align_up(u64::MAX - 3, 16), u64::MAX);
         assert_eq!(align_up(17, 16), 32);
+    }
+
+    #[test]
+    fn partial_upload_grows_primitives_pool_beyond_1024_and_upgrades_to_full_without_overlap() {
+        let mut pool = PersistentPool::new(2 << 20);
+        let mut prim_handle = pool.allocate(64 * 1024).expect("initial prim pool");
+        let mut transform_handle = pool.allocate(16 * 1024).expect("initial transform pool");
+        let mut clip_handle = pool.allocate(16 * 1024).expect("initial clip pool");
+        let mut payload_handle = pool.allocate(16 * 1024).expect("initial payload pool");
+        let mut generation = UploadGeneration::empty();
+
+        let run_step = |pool: &mut PersistentPool,
+                        prim_handle: &mut PoolHandle,
+                        transform_handle: &mut PoolHandle,
+                        clip_handle: &mut PoolHandle,
+                        payload_handle: &mut PoolHandle,
+                        generation: &mut UploadGeneration,
+                        scene_generation: u64,
+                        has_dirty_ranges: bool,
+                        aux_changed: bool,
+                        primitives_len: usize,
+                        transforms_len: usize,
+                        clips_len: usize,
+                        payloads_len: usize|
+         -> PoolUploadAction {
+            let needs_full = generation.needs_full(scene_generation);
+            let action = resolve_upload_mode_with_pool_capacities(
+                PoolUploadRequest {
+                    needs_full,
+                    has_dirty_ranges,
+                    aux_changed,
+                    primitives_len,
+                    transforms_len,
+                    clips_len,
+                    payloads_len,
+                },
+                |len, which| -> Result<bool, crate::tlsf::AllocError> {
+                    let target = match which {
+                        Which::Primitives => &mut *prim_handle,
+                        Which::Transforms => &mut *transform_handle,
+                        Which::Clips => &mut *clip_handle,
+                        Which::Payloads => &mut *payload_handle,
+                    };
+                    let epoch = pool.current_epoch();
+                    let (new_handle, _) =
+                        pool.ensure_capacity(*target, len as u64, which.stride() as u64, epoch)?;
+                    let moved = new_handle != *target;
+                    *target = new_handle;
+                    if moved {
+                        generation.invalidate();
+                    }
+                    Ok(moved)
+                },
+            )
+            .expect("pool capacity resolution");
+            if matches!(action, PoolUploadAction::Full) || generation.needs_full(scene_generation) {
+                generation.stage(scene_generation);
+                generation.commit();
+                PoolUploadAction::Full
+            } else {
+                action
+            }
+        };
+
+        let assert_disjoint_and_sized =
+            |pool: &PersistentPool,
+             prim_handle: PoolHandle,
+             transform_handle: PoolHandle,
+             clip_handle: PoolHandle,
+             payload_handle: PoolHandle,
+             primitives_len: usize| {
+                let prim_off = u64::from(pool.offset_of(prim_handle).expect("prim offset"));
+                let prim_cap = u64::from(pool.capacity_of(prim_handle).expect("prim cap"));
+                let needed_prim_bytes = (primitives_len * Which::Primitives.stride()) as u64;
+                assert!(prim_cap >= needed_prim_bytes);
+                let prim_end = prim_off + needed_prim_bytes;
+                for other in [transform_handle, clip_handle, payload_handle] {
+                    let other_off = u64::from(pool.offset_of(other).expect("other offset"));
+                    let other_cap = u64::from(pool.capacity_of(other).expect("other cap"));
+                    let other_end = other_off + other_cap;
+                    assert!(
+                        prim_end <= other_off || other_end <= prim_off,
+                        "primitive region [{prim_off}, {prim_end}) overlaps [{other_off}, {other_end})"
+                    );
+                }
+            };
+
+        let initial_prim = prim_handle;
+        let a1 = run_step(
+            &mut pool,
+            &mut prim_handle,
+            &mut transform_handle,
+            &mut clip_handle,
+            &mut payload_handle,
+            &mut generation,
+            1,
+            false,
+            true,
+            512,
+            4,
+            2,
+            0,
+        );
+        assert_eq!(a1, PoolUploadAction::Full);
+        assert_eq!(prim_handle, initial_prim);
+        assert_disjoint_and_sized(
+            &pool,
+            prim_handle,
+            transform_handle,
+            clip_handle,
+            payload_handle,
+            512,
+        );
+
+        let a2 = run_step(
+            &mut pool,
+            &mut prim_handle,
+            &mut transform_handle,
+            &mut clip_handle,
+            &mut payload_handle,
+            &mut generation,
+            1,
+            true,
+            false,
+            1024,
+            4,
+            2,
+            0,
+        );
+        assert_eq!(a2, PoolUploadAction::Partial);
+        assert_eq!(prim_handle, initial_prim);
+        assert_disjoint_and_sized(
+            &pool,
+            prim_handle,
+            transform_handle,
+            clip_handle,
+            payload_handle,
+            1024,
+        );
+
+        let a3 = run_step(
+            &mut pool,
+            &mut prim_handle,
+            &mut transform_handle,
+            &mut clip_handle,
+            &mut payload_handle,
+            &mut generation,
+            1,
+            true,
+            false,
+            1241,
+            4,
+            2,
+            0,
+        );
+        assert_eq!(a3, PoolUploadAction::Full);
+        assert_ne!(prim_handle, initial_prim);
+        assert_disjoint_and_sized(
+            &pool,
+            prim_handle,
+            transform_handle,
+            clip_handle,
+            payload_handle,
+            1241,
+        );
+
+        let grown_prim = prim_handle;
+        let a4 = run_step(
+            &mut pool,
+            &mut prim_handle,
+            &mut transform_handle,
+            &mut clip_handle,
+            &mut payload_handle,
+            &mut generation,
+            1,
+            true,
+            true,
+            2500,
+            4,
+            2,
+            0,
+        );
+        assert_eq!(a4, PoolUploadAction::Full);
+        assert_ne!(prim_handle, grown_prim);
+        assert_disjoint_and_sized(
+            &pool,
+            prim_handle,
+            transform_handle,
+            clip_handle,
+            payload_handle,
+            2500,
+        );
+    }
+
+    #[test]
+    fn renderer_partial_upload_grows_primitives_beyond_1024_and_upgrades_to_full() {
+        let _guard = crate::device::gpu_test_guard();
+        let Some(gpu) = crate::device::test_device() else {
+            return;
+        };
+        let mut renderer = Renderer::new(gpu, 128, 128).expect("renderer");
+        let small_prims = vec![quad(4.0, 4.0, 8.0, 8.0, 5); 1024];
+        let transforms = vec![GpuTransform::IDENTITY];
+        let initial_scene = scene_at(&small_prims, &transforms, 1, (128.0, 128.0));
+        renderer
+            .render(&initial_scene)
+            .expect("initial full render");
+        let initial_prim_cap = renderer.prim_capacity;
+        assert_eq!(initial_prim_cap, 64 * 1024);
+
+        let grown_prims = vec![quad(4.0, 4.0, 8.0, 8.0, 5); 1241];
+        let dirty_ranges = [(1000u32, 1241u32)];
+        let partial_scene = SceneUpload {
+            dirty_ranges: &dirty_ranges,
+            aux_changed: true,
+            ..scene_at(&grown_prims, &transforms, 1, (128.0, 128.0))
+        };
+        let plan = renderer
+            .prepare_upload(&partial_scene, 0)
+            .expect("prepare partial upload with primitive growth");
+        assert!(plan.full_upload);
+        assert!(renderer.prim_capacity >= (1241 * crate::data::PRIMITIVE_STRIDE) as u64);
+
+        renderer.render(&partial_scene).expect("render grown scene");
+
+        let grown_more_prims = vec![quad(4.0, 4.0, 8.0, 8.0, 5); 2500];
+        let dirty_ranges_more = [(1241u32, 2500u32)];
+        let partial_scene_no_aux = SceneUpload {
+            dirty_ranges: &dirty_ranges_more,
+            aux_changed: false,
+            ..scene_at(&grown_more_prims, &transforms, 1, (128.0, 128.0))
+        };
+        let plan_no_aux = renderer
+            .prepare_upload(&partial_scene_no_aux, 0)
+            .expect("prepare partial upload without aux_changed");
+        assert!(plan_no_aux.full_upload);
+        assert!(renderer.prim_capacity >= (2500 * crate::data::PRIMITIVE_STRIDE) as u64);
+
+        renderer
+            .render(&partial_scene_no_aux)
+            .expect("render further grown scene without aux_changed");
+        renderer.destroy();
     }
 }
