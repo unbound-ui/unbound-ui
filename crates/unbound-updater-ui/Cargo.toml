@@ -9,6 +9,9 @@ authors.workspace = true
 description = "Unbound UI settings-center runtime bridge (AppUpdaterRuntime & UpdateSettingsBridge) for unbound-updater"
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
+unbound-app = { workspace = true, default-features = false, features = ["control-plane"] }
 unbound-i18n = { workspace = true }
 unbound-updater.workspace = true
 unbound-updater-core.workspace = true

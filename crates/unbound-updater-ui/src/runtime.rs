@@ -23,8 +23,8 @@ use unbound_updater::signature::Ed25519ManifestVerifier;
 
 use unbound_updater::engine::{
     ArtifactFetcher, CoordinatorPhase, DEFAULT_MAX_CONCURRENT_FILES, IncrementalUpdateRequest,
-    MAX_CONCURRENT_FILES, MirrorArtifactFetcher, UpdateCheckSummary, UpdateCoordinator,
-    UpdateDeltaMetrics, UpdateDownloadLinks, version_staging_dir,
+    MAX_CONCURRENT_FILES, MirrorArtifactFetcher, StagedUpdateReport, UpdateCheckSummary,
+    UpdateCoordinator, UpdateDeltaMetrics, UpdateDownloadLinks, version_staging_dir,
 };
 use unbound_updater::error::{UpdaterError, UpdaterResult};
 use unbound_updater::handoff::{
@@ -1189,6 +1189,33 @@ struct RuntimeSharedState {
     hydration_started: bool,
 }
 
+pub(crate) type ProgressListener = Arc<dyn Fn(&UpdateProgressSnapshot) + Send + Sync>;
+
+pub(crate) struct ProgressListenerGuard {
+    slot: Arc<Mutex<Option<ProgressListener>>>,
+}
+
+impl Drop for ProgressListenerGuard {
+    fn drop(&mut self) {
+        let mut guard = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = None;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct UpdaterRuntimeStatusSnapshot {
+    pub current_version: String,
+    pub channel: UpdateChannel,
+    pub phase: UpdatePhaseState,
+    pub install_capability: InstallCapability,
+    pub hydrated: bool,
+    pub is_busy: bool,
+    pub staged_ready: Option<StagedReadyRecord>,
+    pub last_check: Option<UpdateCheckSummary>,
+    pub active_target_version: Option<String>,
+    pub active_mirror_name: Option<String>,
+}
+
 pub struct AppUpdaterRuntime {
     config: AppUpdaterConfig,
     coordinator: Arc<UpdateCoordinator>,
@@ -1196,6 +1223,7 @@ pub struct AppUpdaterRuntime {
     profile_store: Arc<Mutex<NetworkProfileStore>>,
     active_profile: Arc<Mutex<SharedNetworkProfile>>,
     shared: Arc<Mutex<RuntimeSharedState>>,
+    progress_listener: Arc<Mutex<Option<ProgressListener>>>,
     retry_cvar: Arc<Condvar>,
     auto_check_retry_cvar: Arc<Condvar>,
     inflight_workers: Arc<AtomicUsize>,
@@ -1342,10 +1370,19 @@ impl AppUpdaterRuntime {
             hydration_started: true,
         }));
 
+        let progress_listener: Arc<Mutex<Option<ProgressListener>>> = Arc::new(Mutex::new(None));
         let shared_for_progress = Arc::clone(&shared);
+        let listener_for_progress = Arc::clone(&progress_listener);
         let wake_for_progress = config.on_wake.clone();
         let reporter = ThrottledProgressReporter::new(Arc::new(move |snap| {
             apply_progress_snapshot(&shared_for_progress, &snap);
+            let listener = listener_for_progress
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if let Some(cb) = listener {
+                cb(&snap);
+            }
             if let Some(ref wake) = wake_for_progress {
                 wake();
             }
@@ -1359,6 +1396,7 @@ impl AppUpdaterRuntime {
             profile_store: Arc::new(Mutex::new(store)),
             active_profile: Arc::new(Mutex::new(initial_profile)),
             shared,
+            progress_listener,
             retry_cvar: Arc::new(Condvar::new()),
             auto_check_retry_cvar: Arc::new(Condvar::new()),
             inflight_workers: Arc::new(AtomicUsize::new(0)),
@@ -1444,10 +1482,19 @@ impl AppUpdaterRuntime {
             hydration_started: false,
         }));
 
+        let progress_listener: Arc<Mutex<Option<ProgressListener>>> = Arc::new(Mutex::new(None));
         let shared_for_progress = Arc::clone(&shared);
+        let listener_for_progress = Arc::clone(&progress_listener);
         let wake_for_progress = config.on_wake.clone();
         let reporter = ThrottledProgressReporter::new(Arc::new(move |snap| {
             apply_progress_snapshot(&shared_for_progress, &snap);
+            let listener = listener_for_progress
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if let Some(cb) = listener {
+                cb(&snap);
+            }
             if let Some(ref wake) = wake_for_progress {
                 wake();
             }
@@ -1461,6 +1508,7 @@ impl AppUpdaterRuntime {
             profile_store: Arc::new(Mutex::new(store)),
             active_profile: Arc::new(Mutex::new(initial_profile)),
             shared,
+            progress_listener,
             retry_cvar: Arc::new(Condvar::new()),
             auto_check_retry_cvar: Arc::new(Condvar::new()),
             inflight_workers: Arc::new(AtomicUsize::new(0)),
@@ -3206,6 +3254,372 @@ impl AppUpdaterRuntime {
             guard.suppress_failure_alert,
             guard.silent_failure_fallback_version.as_deref(),
         )
+    }
+
+    pub(crate) fn attach_progress_listener(
+        &self,
+        listener: ProgressListener,
+    ) -> ProgressListenerGuard {
+        {
+            let mut guard = self
+                .progress_listener
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *guard = Some(listener);
+        }
+        ProgressListenerGuard {
+            slot: Arc::clone(&self.progress_listener),
+        }
+    }
+
+    pub(crate) fn status_snapshot(&self) -> UpdaterRuntimeStatusSnapshot {
+        self.sync_active_downloading_from_coordinator();
+        let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        UpdaterRuntimeStatusSnapshot {
+            current_version: guard.updates.current_version.clone(),
+            channel: guard.updates.channel.clone(),
+            phase: guard.updates.phase.clone(),
+            install_capability: guard.install_capability,
+            hydrated: guard.hydrated,
+            is_busy: self.coordinator.is_busy()
+                || self.inflight_workers.load(Ordering::Acquire) > 0,
+            staged_ready: guard.staged_ready.clone(),
+            last_check: guard.last_check.clone(),
+            active_target_version: guard.active_target_version.clone(),
+            active_mirror_name: guard.active_mirror_name.clone(),
+        }
+    }
+
+    pub(crate) fn check_for_updates_blocking(
+        &self,
+        force_refresh: bool,
+    ) -> UpdaterResult<UpdateCheckSummary> {
+        if self.coordinator.is_busy() {
+            return Err(UpdaterError::AlreadyInProgress { active_job_id: 0 });
+        }
+        if force_refresh {
+            self.coordinator.invalidate_manifest_cache();
+        }
+        let _worker_guard = WorkerCounterGuard::enter(Arc::clone(&self.inflight_workers));
+        let profile = self.active_profile();
+        let req = self.build_incremental_request();
+        let user_agent = self.config.user_agent();
+        let capability = self.install_capability();
+        let managed_hint = self
+            .config
+            .managed_readonly_hint
+            .clone()
+            .unwrap_or_else(|| String::from(DEFAULT_MANAGED_READONLY_HINT));
+
+        let attempt_channel = {
+            let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.auto_check_retry_pending = false;
+            guard.auto_check_retry_gen = guard.auto_check_retry_gen.wrapping_add(1);
+            guard.updates.phase = UpdatePhaseState::Checking;
+            guard.suppress_failure_alert = false;
+            guard.silent_failure_fallback_version = None;
+            guard.updates.channel.clone()
+        };
+        self.auto_check_retry_cvar.notify_all();
+        notify_wake(&self.config.on_wake);
+
+        let fetcher = match self.backend.build_fetcher(&profile, &user_agent) {
+            Ok(fetcher) => fetcher,
+            Err(err) => {
+                handle_check_failure(&self.shared, &self.coordinator, &err, false);
+                notify_wake(&self.config.on_wake);
+                return Err(err);
+            }
+        };
+
+        let result = self
+            .coordinator
+            .check_incremental_update(fetcher.as_ref(), &req, None);
+        match result {
+            Ok(summary) => {
+                {
+                    let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    if guard.updates.channel == attempt_channel {
+                        guard.auto_check_succeeded = true;
+                        guard.auto_check_retry_attempt = 0;
+                        guard.auto_check_retry_pending = false;
+                        guard.auto_check_retry_gen = guard.auto_check_retry_gen.wrapping_add(1);
+                        guard.last_check_success_at = Some(Instant::now());
+                        guard.suppress_failure_alert = false;
+                        guard.silent_failure_fallback_version = None;
+                        let delta = map_delta_metrics(&summary.delta);
+                        guard.updates.download_links = map_download_links(&summary.download_links);
+                        guard.updates.active_delta = Some(delta);
+                        let formatted_published_at =
+                            format_updater_timestamp(&summary.published_at);
+                        if !formatted_published_at.is_empty() {
+                            guard.updates.last_checked_display = Some(formatted_published_at);
+                        }
+                        guard.active_target_version = Some(summary.target_version.clone());
+
+                        if !summary.update_available {
+                            if let Some(staged) = guard.staged_ready.clone() {
+                                guard.updates.phase = UpdatePhaseState::ReadyToRestart {
+                                    target_version: staged.target_version,
+                                    requires_elevation: staged.requires_elevation,
+                                };
+                            } else {
+                                guard.updates.phase =
+                                    if capability == InstallCapability::ManagedReadOnly {
+                                        UpdatePhaseState::ExternallyManaged {
+                                            manager_hint: managed_hint,
+                                        }
+                                    } else {
+                                        UpdatePhaseState::UpToDate
+                                    };
+                            }
+                        } else if capability == InstallCapability::ManagedReadOnly {
+                            guard.updates.phase = UpdatePhaseState::ExternallyManaged {
+                                manager_hint: managed_hint,
+                            };
+                            guard.updates.manual_download_expanded = Some(true);
+                        } else if let Some(staged) = guard
+                            .staged_ready
+                            .clone()
+                            .filter(|s| s.channel == attempt_channel)
+                            && !is_strictly_newer_version(
+                                &summary.target_version,
+                                &staged.target_version,
+                            )
+                        {
+                            guard.active_target_version = Some(staged.target_version.clone());
+                            guard.updates.phase = UpdatePhaseState::ReadyToRestart {
+                                target_version: staged.target_version,
+                                requires_elevation: staged.requires_elevation,
+                            };
+                        } else {
+                            guard.updates.phase = build_available_phase(&summary);
+                        }
+
+                        guard.last_check = Some(summary.clone());
+                    }
+                }
+                notify_wake(&self.config.on_wake);
+                Ok(summary)
+            }
+            Err(UpdaterError::Cancelled) => {
+                {
+                    let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(staged) = guard.staged_ready.clone() {
+                        guard.updates.phase = UpdatePhaseState::ReadyToRestart {
+                            target_version: staged.target_version,
+                            requires_elevation: staged.requires_elevation,
+                        };
+                    } else {
+                        guard.updates.phase = UpdatePhaseState::Cancelled;
+                    }
+                }
+                notify_wake(&self.config.on_wake);
+                Err(UpdaterError::Cancelled)
+            }
+            Err(err) => {
+                handle_check_failure(&self.shared, &self.coordinator, &err, false);
+                notify_wake(&self.config.on_wake);
+                Err(err)
+            }
+        }
+    }
+
+    pub(crate) fn stage_update_blocking(&self) -> UpdaterResult<StagedUpdateReport> {
+        let capability = self.install_capability();
+        if capability == InstallCapability::ManagedReadOnly {
+            let target_dir = self
+                .config
+                .resolved_app_dir()
+                .to_string_lossy()
+                .into_owned();
+            {
+                let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.updates.phase = UpdatePhaseState::ExternallyManaged {
+                    manager_hint: self
+                        .config
+                        .managed_readonly_hint
+                        .clone()
+                        .unwrap_or_else(|| String::from(DEFAULT_MANAGED_READONLY_HINT)),
+                };
+                guard.updates.manual_download_expanded = Some(true);
+            }
+            notify_wake(&self.config.on_wake);
+            return Err(UpdaterError::ManagedReadOnlyInstall { target_dir });
+        }
+        if self.coordinator.is_busy() {
+            return Err(UpdaterError::AlreadyInProgress { active_job_id: 0 });
+        }
+
+        let _worker_guard = WorkerCounterGuard::enter(Arc::clone(&self.inflight_workers));
+        let (worker_gen, expected_channel) = {
+            let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.backoff_generation = guard.backoff_generation.wrapping_add(1);
+            guard.active_download_gen = guard.active_download_gen.wrapping_add(1);
+            guard.dismissed_auto_download_version = None;
+            guard.retry_exhausted_version = None;
+            guard.suppress_failure_alert = false;
+            guard.silent_failure_fallback_version = None;
+            guard.is_background_download = false;
+            guard.bg_cancel_restore_available = false;
+            (guard.active_download_gen, guard.updates.channel.clone())
+        };
+        self.retry_cvar.notify_all();
+
+        let profile = self.active_profile();
+        let req = self.build_incremental_request();
+        let user_agent = self.config.user_agent();
+        let lock = match UpdaterProcessLock::try_acquire(&req.updates_dir) {
+            Ok(lock) => lock,
+            Err(lock_err) => {
+                if lock_err.is_locked_by_other_instance() {
+                    return Err(UpdaterError::AlreadyInProgress { active_job_id: 0 });
+                }
+                let err = map_manual_lock_error(lock_err);
+                record_runtime_failure_with_context(
+                    &self.shared,
+                    &err,
+                    false,
+                    false,
+                    0,
+                    None,
+                    None,
+                );
+                notify_wake(&self.config.on_wake);
+                return Err(err);
+            }
+        };
+
+        let fetcher = match self.backend.build_fetcher(&profile, &user_agent) {
+            Ok(fetcher) => fetcher,
+            Err(err) => {
+                drop(lock);
+                record_runtime_failure_with_context(
+                    &self.shared,
+                    &err,
+                    false,
+                    false,
+                    0,
+                    None,
+                    None,
+                );
+                notify_wake(&self.config.on_wake);
+                return Err(err);
+            }
+        };
+
+        let previous_pending_bytes = snapshot_pending_handoff_bytes(&req.updates_dir);
+        match self
+            .coordinator
+            .stage_incremental_update(fetcher.as_ref(), &req, None)
+        {
+            Ok(report) => {
+                if let Err(meta_err) = self.backend.write_staged_meta(
+                    &req.updates_dir,
+                    &expected_channel,
+                    &report.handoff,
+                ) {
+                    let preserve_version = {
+                        let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                        guard
+                            .staged_ready
+                            .as_ref()
+                            .map(|s| s.target_version.clone())
+                    };
+                    let restored = rollback_failed_meta_write(
+                        &req.updates_dir,
+                        previous_pending_bytes.as_deref(),
+                        &report.handoff,
+                        preserve_version.as_deref(),
+                    );
+                    if !restored {
+                        let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                        if guard.active_download_gen == worker_gen {
+                            guard.staged_ready = None;
+                        }
+                    }
+                    drop(lock);
+                    record_runtime_failure_with_context(
+                        &self.shared,
+                        &meta_err,
+                        false,
+                        false,
+                        0,
+                        None,
+                        None,
+                    );
+                    notify_wake(&self.config.on_wake);
+                    return Err(meta_err);
+                }
+
+                let requires_elevation =
+                    report.handoff.requires_elevation || capability.requires_elevation();
+                {
+                    let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.is_background_download = false;
+                    guard.bg_cancel_restore_available = false;
+                    guard.suppress_failure_alert = false;
+                    guard.silent_failure_fallback_version = None;
+                    guard.retry_exhausted_version = None;
+                    guard.staged_ready = Some(StagedReadyRecord {
+                        target_version: report.target_version.clone(),
+                        requires_elevation,
+                        channel: expected_channel,
+                    });
+                    guard.updates.active_delta = Some(map_delta_metrics(&report.delta));
+                    guard.updates.staged_verification_level = UpdateVerificationLevel::Verified;
+                    guard.active_target_version = Some(report.target_version.clone());
+                    guard.updates.phase = UpdatePhaseState::ReadyToRestart {
+                        target_version: report.target_version.clone(),
+                        requires_elevation,
+                    };
+                }
+                let _ = cleanup_orphan_version_dirs(
+                    &lock,
+                    &req.updates_dir,
+                    Some(report.target_version.as_str()),
+                );
+                drop(lock);
+                notify_wake(&self.config.on_wake);
+                Ok(report)
+            }
+            Err(UpdaterError::Cancelled) => {
+                drop(lock);
+                {
+                    let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.is_background_download = false;
+                    guard.suppress_failure_alert = false;
+                    guard.silent_failure_fallback_version = None;
+                    if let Some(staged) = guard.staged_ready.clone() {
+                        guard.active_target_version = Some(staged.target_version.clone());
+                        guard.updates.phase = UpdatePhaseState::ReadyToRestart {
+                            target_version: staged.target_version,
+                            requires_elevation: staged.requires_elevation,
+                        };
+                    } else {
+                        guard.updates.phase = UpdatePhaseState::Cancelled;
+                    }
+                }
+                notify_wake(&self.config.on_wake);
+                Err(UpdaterError::Cancelled)
+            }
+            Err(err) => {
+                drop(lock);
+                let (can_resume, coord_retry_count, coord_mirror_name) =
+                    extract_coordinator_failure_context(&self.coordinator);
+                record_runtime_failure_with_context(
+                    &self.shared,
+                    &err,
+                    false,
+                    can_resume,
+                    coord_retry_count,
+                    coord_mirror_name,
+                    None,
+                );
+                notify_wake(&self.config.on_wake);
+                Err(err)
+            }
+        }
     }
 
     pub fn wait_for_idle(&self, timeout: Duration) -> bool {

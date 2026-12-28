@@ -1,8 +1,14 @@
+pub mod capability;
 pub mod i18n;
 pub mod network_client;
 pub mod runtime;
 pub mod staging_hygiene;
 
+pub use capability::{
+    CAPABILITY_UPDATE_APPLY, CAPABILITY_UPDATE_CHECK, CAPABILITY_UPDATE_STATUS,
+    UPDATER_CAPABILITY_PROVIDER_ID, UpdaterCapabilityProvider,
+    map_updater_error_to_capability_error, updater_capability_specs,
+};
 pub use i18n::{UpdaterUiStrings, managed_readonly_hint_for_locale};
 pub use network_client::{UnifiedDownloadClient, network_profile_from_settings_store};
 pub use runtime::{
