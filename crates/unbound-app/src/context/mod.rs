@@ -100,6 +100,7 @@ pub struct AppContext {
     pub window_maximized: bool,
     pub window_focused: bool,
     pub window_active: bool,
+    pub force_active_appearance: bool,
     pub window_minimized: bool,
     pub window_visible: bool,
     pub window_always_on_top: bool,

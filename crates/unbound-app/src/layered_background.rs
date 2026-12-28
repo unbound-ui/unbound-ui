@@ -95,6 +95,7 @@ pub struct LayeredBackgroundInputs<'a> {
     pub caps: AppearanceCaps,
     pub window_screen_rect: Option<PixelRect>,
     pub window_active: bool,
+    pub force_active_appearance: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -143,6 +144,7 @@ impl LayeredBackgroundHost {
             inputs.system_transparency_enabled,
         );
         let selection = backdrop_preference_to_selection(effective_backdrop);
+        let effective_active = inputs.window_active || inputs.force_active_appearance;
         let plan = BackdropPlan::derive(BackdropInputs {
             selection,
             windows_build: inputs.caps.windows_build,
@@ -155,7 +157,7 @@ impl LayeredBackgroundHost {
             dark: matches!(inputs.theme, ThemeKind::Dark | ThemeKind::HighContrast),
             self_drawn_ready: self.mica.visible(),
             strength: inputs.backdrop_strength,
-            window_active: inputs.window_active,
+            window_active: effective_active,
         });
 
         let live_motion_active =
@@ -298,6 +300,7 @@ mod tests {
             caps: default_caps(),
             window_screen_rect: None,
             window_active: true,
+            force_active_appearance: false,
         });
         assert_eq!(frame.effective_backdrop, BackdropPreference::Mica);
         assert!(frame.root_background_transparent);
@@ -323,6 +326,7 @@ mod tests {
             caps: default_caps(),
             window_screen_rect: None,
             window_active: true,
+            force_active_appearance: false,
         });
         assert_eq!(frame.effective_backdrop, BackdropPreference::None);
         assert_eq!(
@@ -346,6 +350,7 @@ mod tests {
             caps: default_caps(),
             window_screen_rect: None,
             window_active: true,
+            force_active_appearance: false,
         });
         assert_eq!(
             hc.degradation_reason,
@@ -361,6 +366,7 @@ mod tests {
             caps: default_caps(),
             window_screen_rect: None,
             window_active: true,
+            force_active_appearance: false,
         });
         assert_eq!(
             trans_off.degradation_reason,
@@ -386,6 +392,7 @@ mod tests {
             caps: default_caps(),
             window_screen_rect: None,
             window_active: true,
+            force_active_appearance: false,
         });
         assert!(frame.live_motion_active);
         assert!(frame.root_background_transparent);
@@ -406,10 +413,115 @@ mod tests {
             caps: AppearanceCaps::new(None, false, false),
             window_screen_rect: None,
             window_active: true,
+            force_active_appearance: false,
         });
         assert_eq!(
             frame.degradation_reason,
             Some(BackdropDegradationReason::NativeUnavailable)
+        );
+    }
+
+    #[test]
+    fn force_active_appearance_preserves_self_drawn_when_inactive_and_restores_on_unlock() {
+        let host = LayeredBackgroundHost::new();
+        let bg = BackgroundSettings::default();
+        let self_drawn_caps = AppearanceCaps::new(Some(19045), true, false);
+
+        let active_frame = host.evaluate(LayeredBackgroundInputs {
+            backdrop_preference: BackdropPreference::Mica,
+            backdrop_strength: 1.0,
+            background: &bg,
+            theme: ThemeKind::Dark,
+            system_transparency_enabled: true,
+            caps: self_drawn_caps,
+            window_screen_rect: None,
+            window_active: true,
+            force_active_appearance: false,
+        });
+        assert!(active_frame.plan.self_drawn_opacity > 0.0);
+
+        let inactive_frame = host.evaluate(LayeredBackgroundInputs {
+            backdrop_preference: BackdropPreference::Mica,
+            backdrop_strength: 1.0,
+            background: &bg,
+            theme: ThemeKind::Dark,
+            system_transparency_enabled: true,
+            caps: self_drawn_caps,
+            window_screen_rect: None,
+            window_active: false,
+            force_active_appearance: false,
+        });
+        assert_eq!(inactive_frame.plan.self_drawn_opacity, 0.0);
+
+        let locked_frame = host.evaluate(LayeredBackgroundInputs {
+            backdrop_preference: BackdropPreference::Mica,
+            backdrop_strength: 1.0,
+            background: &bg,
+            theme: ThemeKind::Dark,
+            system_transparency_enabled: true,
+            caps: self_drawn_caps,
+            window_screen_rect: None,
+            window_active: false,
+            force_active_appearance: true,
+        });
+        assert!(
+            (locked_frame.plan.self_drawn_opacity - active_frame.plan.self_drawn_opacity).abs()
+                < 1e-6
+        );
+
+        let unlocked_frame = host.evaluate(LayeredBackgroundInputs {
+            backdrop_preference: BackdropPreference::Mica,
+            backdrop_strength: 1.0,
+            background: &bg,
+            theme: ThemeKind::Dark,
+            system_transparency_enabled: true,
+            caps: self_drawn_caps,
+            window_screen_rect: None,
+            window_active: false,
+            force_active_appearance: false,
+        });
+        assert_eq!(unlocked_frame.plan.self_drawn_opacity, 0.0);
+    }
+
+    #[test]
+    fn force_active_appearance_does_not_bypass_high_contrast_or_disabled_transparency() {
+        let host = LayeredBackgroundHost::new();
+        let bg = BackgroundSettings::default();
+
+        let hc = host.evaluate(LayeredBackgroundInputs {
+            backdrop_preference: BackdropPreference::Mica,
+            backdrop_strength: 1.0,
+            background: &bg,
+            theme: ThemeKind::HighContrast,
+            system_transparency_enabled: true,
+            caps: default_caps(),
+            window_screen_rect: None,
+            window_active: false,
+            force_active_appearance: true,
+        });
+        assert_eq!(hc.effective_backdrop, BackdropPreference::None);
+        assert!(!hc.root_background_transparent);
+        assert_eq!(
+            hc.degradation_reason,
+            Some(BackdropDegradationReason::HighContrast)
+        );
+
+        let trans_off = host.evaluate(LayeredBackgroundInputs {
+            backdrop_preference: BackdropPreference::Mica,
+            backdrop_strength: 1.0,
+            background: &bg,
+            theme: ThemeKind::Dark,
+            system_transparency_enabled: false,
+            caps: default_caps(),
+            window_screen_rect: None,
+            window_active: false,
+            force_active_appearance: true,
+        });
+        assert_eq!(trans_off.effective_backdrop, BackdropPreference::None);
+        assert!(!trans_off.root_background_transparent);
+        assert_eq!(
+            trans_off.degradation_reason,
+            Some(BackdropDegradationReason::SystemTransparencyDisabled)
         );
     }
 }

@@ -1603,6 +1603,20 @@ impl<A: Application> WindowedRunner<A> {
         }
     }
 
+    #[must_use]
+    pub const fn force_active_appearance(&self) -> bool {
+        self.runtime.force_active_appearance()
+    }
+
+    #[must_use]
+    pub const fn effective_window_active(&self) -> bool {
+        self.runtime.effective_window_active()
+    }
+
+    pub fn set_force_active_appearance(&mut self, force: bool) -> DirtyFlags {
+        self.runtime.set_force_active_appearance(force)
+    }
+
     fn sync_appearance(&mut self, window: &NativeWindow) {
         WindowAppearanceHost {
             appearance: &mut self.appearance,
@@ -5126,7 +5140,7 @@ impl<A: Application> WindowedRunner<A> {
                             [lm_w as f32, lm_h as f32],
                             lm_elapsed,
                             lm_visible,
-                            self.runtime.window_active(),
+                            self.runtime.effective_window_active(),
                             lm_policy.reduced_motion,
                             lm_anim_decorative,
                         );
@@ -7057,5 +7071,145 @@ mod tests {
         runner.residency.set_visible(false);
         assert!(runner.should_exit_zombie_now());
         assert!(runner.step_tray_residency_headless(&mut state));
+    }
+
+    #[test]
+    fn force_active_appearance_lock_on_runner_and_window_context_preserves_live_motion_and_real_focus()
+     {
+        let config = WindowConfig {
+            width: 800,
+            height: 600,
+            ..Default::default()
+        };
+        let mut runner = WindowedRunner::new(DummyApp, &config);
+        let mut state = PlatformState::new(
+            &config,
+            Extent::new(800, 600),
+            PresentWaitPolicy::from_extensions(&[]),
+        );
+
+        assert!(!runner.force_active_appearance());
+        assert!(runner.effective_window_active());
+        assert!(!runner.runtime.context().force_active_appearance());
+        assert!(runner.runtime.context().effective_window_active());
+
+        let lock_flags = runner.set_force_active_appearance(true);
+        assert_eq!(lock_flags, DirtyFlags::CHROME_PAINT);
+        assert!(!lock_flags.needs_layout());
+        assert!(!lock_flags.needs_rebuild());
+        assert!(runner.force_active_appearance());
+        assert_eq!(runner.set_force_active_appearance(true), DirtyFlags::NONE);
+
+        state.pacer.set_focused(false);
+        let _ = runner.runtime.set_window_focused(false);
+        let _ = runner.runtime.set_window_active(false);
+
+        assert!(!state.pacer.is_focused());
+        assert!(!runner.runtime.context().window_focused);
+        assert!(!runner.runtime.window_active());
+        assert!(!runner.runtime.focus.window_active());
+        assert!(runner.effective_window_active());
+
+        let accent = unbound_math::Color::from_srgb8(80, 160, 240, 255);
+        let mut bg = unbound_theme::BackgroundSettings {
+            mode: unbound_theme::BackgroundMode::LiveMotion,
+            opacity: 0.9,
+            scrim_strength: 0.25,
+            ..Default::default()
+        };
+        bg.live_motion.slow_when_unfocused = true;
+
+        let mut active_clock = unbound_widgets::LiveMotionClock::default();
+        let mut locked_clock = unbound_widgets::LiveMotionClock::default();
+        let mut unlocked_clock = unbound_widgets::LiveMotionClock::default();
+        let mut active_phase = 0.0;
+        let mut locked_phase = 0.0;
+        let mut unlocked_phase = 0.0;
+        let mut t = 0.0;
+        for _ in 0..10 {
+            active_phase = compute_live_motion_push_constants(
+                &mut active_clock,
+                &bg,
+                unbound_theme::ThemeKind::Dark,
+                accent,
+                [800.0, 600.0],
+                t,
+                true,
+                true,
+                false,
+                true,
+            )
+            .unwrap()
+            .phase;
+            locked_phase = compute_live_motion_push_constants(
+                &mut locked_clock,
+                &bg,
+                unbound_theme::ThemeKind::Dark,
+                accent,
+                [800.0, 600.0],
+                t,
+                true,
+                runner.effective_window_active(),
+                false,
+                true,
+            )
+            .unwrap()
+            .phase;
+            t += 0.05;
+        }
+        assert!((locked_phase - active_phase).abs() < 1e-6);
+
+        let unlock_flags = runner.set_force_active_appearance(false);
+        assert_eq!(unlock_flags, DirtyFlags::CHROME_PAINT);
+        assert!(!runner.force_active_appearance());
+        assert!(!runner.effective_window_active());
+
+        t = 0.0;
+        for _ in 0..10 {
+            unlocked_phase = compute_live_motion_push_constants(
+                &mut unlocked_clock,
+                &bg,
+                unbound_theme::ThemeKind::Dark,
+                accent,
+                [800.0, 600.0],
+                t,
+                true,
+                runner.effective_window_active(),
+                false,
+                true,
+            )
+            .unwrap()
+            .phase;
+            t += 0.05;
+        }
+        assert!(unlocked_phase < active_phase);
+
+        let mut window_ctx = crate::WindowContext::new(DummyApp, &config);
+        assert!(!window_ctx.force_active_appearance());
+        assert!(window_ctx.effective_window_active());
+        assert_eq!(
+            window_ctx.set_force_active_appearance(true),
+            DirtyFlags::CHROME_PAINT
+        );
+        let _ = window_ctx.runtime.set_window_active(false);
+        assert!(!window_ctx.runtime.window_active());
+        assert!(window_ctx.effective_window_active());
+        assert_eq!(
+            window_ctx.set_force_active_appearance(false),
+            DirtyFlags::CHROME_PAINT
+        );
+        assert!(!window_ctx.effective_window_active());
+
+        let mut app_ctx = AppContext::new(unbound_math::Vec2::new(800.0, 600.0));
+        assert!(!app_ctx.force_active_appearance());
+        assert!(app_ctx.effective_window_active());
+        app_ctx.window_active = false;
+        assert!(!app_ctx.effective_window_active());
+        app_ctx.set_force_active_appearance(true);
+        assert!(app_ctx.effective_window_active());
+        assert_eq!(app_ctx.take_pending_dirty_flags(), DirtyFlags::CHROME_PAINT);
+        app_ctx.set_force_active_appearance(false);
+        assert!(!app_ctx.effective_window_active());
+        assert_eq!(app_ctx.take_pending_dirty_flags(), DirtyFlags::CHROME_PAINT);
     }
 }

@@ -222,6 +222,23 @@ impl AppContext {
     }
 
     #[must_use]
+    pub const fn force_active_appearance(&self) -> bool {
+        self.force_active_appearance
+    }
+
+    #[must_use]
+    pub const fn effective_window_active(&self) -> bool {
+        self.window_active || self.force_active_appearance
+    }
+
+    pub fn set_force_active_appearance(&mut self, force: bool) {
+        if self.force_active_appearance != force {
+            self.force_active_appearance = force;
+            self.mark_pending_dirty(crate::DirtyFlags::CHROME_PAINT);
+        }
+    }
+
+    #[must_use]
     pub const fn is_maximized(&self) -> bool {
         self.window_maximized
     }
@@ -309,6 +326,7 @@ impl AppContext {
             window_maximized: false,
             window_focused: true,
             window_active: true,
+            force_active_appearance: false,
             window_minimized: false,
             window_visible: true,
             window_always_on_top: false,
