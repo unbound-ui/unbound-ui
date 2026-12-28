@@ -1,6 +1,6 @@
 use unbound_math::color::{Color, Oklch};
 
-use crate::{Palette, ThemeKind, ThemeSet, Token};
+use crate::{FloatingTintPreset, Palette, ThemeKind, ThemeSet, Token, apply_floating_glass_tokens};
 
 pub const CANONICAL_SCALE_STEPS: [f32; 9] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0, 3.5];
 
@@ -129,6 +129,11 @@ impl ThemeSet {
             standard.palette(ThemeKind::Dark).clone()
         };
 
+        let mut high_contrast_palette = standard.palette(ThemeKind::HighContrast).clone();
+        apply_floating_glass_tokens(&mut light_palette, FloatingTintPreset::default());
+        apply_floating_glass_tokens(&mut dark_palette, FloatingTintPreset::default());
+        apply_floating_glass_tokens(&mut high_contrast_palette, FloatingTintPreset::default());
+
         let native_accent = uses_win11_base && accent == crate::AccentBrand::Blue;
         if !native_accent {
             let (lp, lh, lpr, lsoft, lon) = if uses_win11_base {
@@ -143,9 +148,9 @@ impl ThemeSet {
                 let (p, h, pr, soft) = accent.dark_ramp();
                 (p, h, pr, soft, Color::WHITE)
             };
-            for (palette, (p, h, pr, soft, on)) in [
-                (&mut light_palette, (lp, lh, lpr, lsoft, lon)),
-                (&mut dark_palette, (dp, dh, dpr, dsoft, don)),
+            for (palette, dark_mode, (p, h, pr, soft, on)) in [
+                (&mut light_palette, false, (lp, lh, lpr, lsoft, lon)),
+                (&mut dark_palette, true, (dp, dh, dpr, dsoft, don)),
             ] {
                 palette.set_color(Token::PRIMARY, p);
                 palette.set_color(Token::PRIMARY_HOVER, h);
@@ -156,13 +161,19 @@ impl ThemeSet {
                 palette.set_color(Token::PREEDIT_UNDERLINE, p);
                 palette.set_color(Token::ICON_ACCENT, p);
                 palette.set_color(Token::ICON_ACCENT_SOFT, p.with_alpha(0.26));
+                palette.set_color(
+                    Token::TAB_ACTIVE_FILL_ACCENT_SOFT,
+                    p.with_alpha(if dark_mode { 0.26 } else { 0.15 }),
+                );
+                palette.set_color(
+                    Token::TAB_ACTIVE_BORDER_ACCENT_SOFT,
+                    p.with_alpha(if dark_mode { 0.44 } else { 0.34 }),
+                );
                 if uses_win11_base {
                     palette.set_color(Token::ON_PRIMARY, on);
                 }
             }
         }
-
-        let mut high_contrast_palette = standard.palette(ThemeKind::HighContrast).clone();
 
         for (idx, brand) in crate::AccentBrand::ALL.iter().enumerate() {
             let light = if uses_win11_base {
@@ -198,6 +209,7 @@ impl ThemeSet {
 
     fn apply_accent_ramp_in_place(
         palette: &mut Palette,
+        dark_mode: bool,
         ramp: (Color, Color, Color, Color, Color),
     ) {
         let (p, h, pr, soft, on) = ramp;
@@ -214,16 +226,34 @@ impl ThemeSet {
         palette.set_color(Token::PREEDIT_UNDERLINE, p);
         palette.set_color(Token::ICON_ACCENT, p);
         palette.set_color(Token::ICON_ACCENT_SOFT, p.with_alpha(0.26));
+        palette.set_color(
+            Token::TAB_ACTIVE_FILL_ACCENT_SOFT,
+            p.with_alpha(if dark_mode { 0.26 } else { 0.15 }),
+        );
+        palette.set_color(
+            Token::TAB_ACTIVE_BORDER_ACCENT_SOFT,
+            p.with_alpha(if dark_mode { 0.44 } else { 0.34 }),
+        );
+    }
+
+    #[must_use]
+    pub fn with_floating_tint_preset(mut self, preset: FloatingTintPreset) -> Self {
+        apply_floating_glass_tokens(&mut self.light, preset);
+        apply_floating_glass_tokens(&mut self.dark, preset);
+        apply_floating_glass_tokens(&mut self.high_contrast, preset);
+        self
     }
 
     #[must_use]
     pub fn with_system_accent(mut self, accent_color: Color) -> Self {
         Self::apply_accent_ramp_in_place(
             &mut self.light,
+            false,
             crate::win11::accent_ramp_from_color(accent_color, false),
         );
         Self::apply_accent_ramp_in_place(
             &mut self.dark,
+            true,
             crate::win11::accent_ramp_from_color(accent_color, true),
         );
         self
@@ -236,10 +266,12 @@ impl ThemeSet {
     ) -> Self {
         Self::apply_accent_ramp_in_place(
             &mut self.light,
+            false,
             crate::win11::accent_ramp_from_palette(accent_palette, false),
         );
         Self::apply_accent_ramp_in_place(
             &mut self.dark,
+            true,
             crate::win11::accent_ramp_from_palette(accent_palette, true),
         );
         self
@@ -572,5 +604,25 @@ mod tests {
                 assert_eq!(hc.color(Token::FOCUS_RING_INNER), Color::BLACK);
             }
         }
+    }
+
+    #[test]
+    fn with_floating_tint_preset_updates_floating_slots_and_preserves_high_contrast() {
+        let base = ThemeSet::default_set();
+        let warm = ThemeSet::default_set().with_floating_tint_preset(FloatingTintPreset::WarmPaper);
+        assert_eq!(
+            warm.palette(ThemeKind::Dark)
+                .color(Token::FLOATING_GLASS_TINT),
+            Color::from_srgb8(24, 22, 20, 255).with_alpha(0.74)
+        );
+        assert_eq!(
+            warm.palette(ThemeKind::Light)
+                .color(Token::FLOATING_GLASS_TINT),
+            Color::from_srgb8(253, 251, 247, 255).with_alpha(0.82)
+        );
+        assert_eq!(
+            warm.palette(ThemeKind::HighContrast),
+            base.palette(ThemeKind::HighContrast)
+        );
     }
 }
