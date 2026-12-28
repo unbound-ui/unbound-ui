@@ -1,10 +1,11 @@
 use smallvec::SmallVec;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_math::Rect;
-use unbound_theme::{CornerContext, ThemeKind, Token};
+use unbound_theme::{AcrylicPreset, CornerContext, ThemeKind, Token};
 
 pub use unbound_theme::{
-    OverlayElevationTier, SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle,
+    FloatingSurfaceRecipe, FloatingTintPreset, OverlayElevationTier, ResolvedFloatingSurface,
+    SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle, TabActiveStyle,
 };
 
 use crate::overlay::BackdropRequest;
@@ -43,6 +44,80 @@ impl SurfaceContext {
         self.supports_backdrop = supports_backdrop;
         self
     }
+
+    #[must_use]
+    pub fn resolve_floating_surface(
+        self,
+        preset: FloatingTintPreset,
+        recipe: FloatingSurfaceRecipe,
+    ) -> ResolvedFloatingSurface {
+        recipe.resolve(
+            preset,
+            self.theme,
+            self.style,
+            self.system_transparency_enabled,
+        )
+    }
+
+    #[must_use]
+    pub fn resolve_floating_surface_with_override(
+        self,
+        preset: FloatingTintPreset,
+        recipe: FloatingSurfaceRecipe,
+        surface_override: Option<SurfaceOverride>,
+    ) -> ResolvedFloatingSurface {
+        let style = match surface_override {
+            Some(SurfaceOverride::Style(locked)) => locked,
+            None => self.style,
+        };
+        recipe.resolve(preset, self.theme, style, self.system_transparency_enabled)
+    }
+
+    #[must_use]
+    pub const fn with_floating_surface(
+        self,
+        floating: ResolvedFloatingSurface,
+    ) -> FloatingSurfaceContext {
+        FloatingSurfaceContext {
+            surface: self,
+            floating,
+        }
+    }
+
+    #[must_use]
+    pub fn with_floating_recipe(
+        self,
+        preset: FloatingTintPreset,
+        recipe: FloatingSurfaceRecipe,
+    ) -> FloatingSurfaceContext {
+        FloatingSurfaceContext {
+            surface: self,
+            floating: self.resolve_floating_surface(preset, recipe),
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct FloatingSurfaceContext {
+    pub surface: SurfaceContext,
+    pub floating: ResolvedFloatingSurface,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum FloatingSurfaceSpec {
+    Recipe {
+        preset: FloatingTintPreset,
+        recipe: FloatingSurfaceRecipe,
+    },
+    Resolved(ResolvedFloatingSurface),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct FloatingBackdropMaterial {
+    tint_color: [f32; 4],
+    luminosity_opacity: f32,
+    noise_opacity: f32,
+    saturation: f32,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -57,6 +132,7 @@ pub struct SurfaceChrome {
     pub border_override: Option<Token>,
     pub border_width_override: Option<f32>,
     pub surface_override: Option<SurfaceOverride>,
+    pub floating_surface: Option<FloatingSurfaceSpec>,
     pub opacity: f32,
 }
 
@@ -82,6 +158,7 @@ impl SurfaceChrome {
             border_override: None,
             border_width_override: None,
             surface_override: None,
+            floating_surface: None,
             opacity: 1.0,
         }
     }
@@ -167,6 +244,28 @@ impl SurfaceChrome {
     }
 
     #[must_use]
+    pub const fn with_floating_surface(mut self, floating: ResolvedFloatingSurface) -> Self {
+        self.floating_surface = Some(FloatingSurfaceSpec::Resolved(floating));
+        self
+    }
+
+    #[must_use]
+    pub const fn with_floating_recipe(
+        mut self,
+        preset: FloatingTintPreset,
+        recipe: FloatingSurfaceRecipe,
+    ) -> Self {
+        self.floating_surface = Some(FloatingSurfaceSpec::Recipe { preset, recipe });
+        self
+    }
+
+    #[must_use]
+    pub const fn with_floating_spec(mut self, spec: Option<FloatingSurfaceSpec>) -> Self {
+        self.floating_surface = spec;
+        self
+    }
+
+    #[must_use]
     pub fn with_opacity(mut self, opacity: f32) -> Self {
         self.opacity = if opacity.is_finite() {
             opacity.clamp(0.0, 1.0)
@@ -178,6 +277,22 @@ impl SurfaceChrome {
 
     #[must_use = "resolved surface primitives and backdrop request must be submitted to SceneCollector"]
     pub fn resolve(&self, ctx: SurfaceContext) -> ResolvedSurfaceChrome {
+        self.resolve_internal(ctx, self.floating_surface)
+    }
+
+    #[must_use = "resolved surface primitives and backdrop request must be submitted to SceneCollector"]
+    pub fn resolve_floating(&self, ctx: FloatingSurfaceContext) -> ResolvedSurfaceChrome {
+        self.resolve_internal(
+            ctx.surface,
+            Some(FloatingSurfaceSpec::Resolved(ctx.floating)),
+        )
+    }
+
+    fn resolve_internal(
+        &self,
+        ctx: SurfaceContext,
+        floating_spec: Option<FloatingSurfaceSpec>,
+    ) -> ResolvedSurfaceChrome {
         let mut recipe = SurfaceRecipe::resolve_with_override(
             ctx.theme,
             ctx.style,
@@ -194,13 +309,132 @@ impl SurfaceChrome {
             );
         }
 
-        self.resolve_with_recipe(recipe, ctx.corner)
+        let requested_style = match self.surface_override {
+            Some(SurfaceOverride::Style(locked)) => locked,
+            None => ctx.style,
+        };
+        let hard_degraded = matches!(ctx.theme, ThemeKind::HighContrast)
+            || !ctx.system_transparency_enabled
+            || (!ctx.supports_backdrop && matches!(requested_style, SurfaceStyle::Acrylic));
+        let effective_style = if hard_degraded {
+            SurfaceStyle::Solid
+        } else {
+            requested_style
+        };
+
+        let mut floating_material = None;
+        if let Some(spec) = floating_spec
+            && matches!(self.role, SurfaceRole::Overlay | SurfaceRole::Panel)
+        {
+            let mut resolved_floating = match spec {
+                FloatingSurfaceSpec::Recipe {
+                    preset,
+                    recipe: floating_recipe,
+                } => floating_recipe.resolve(
+                    preset,
+                    ctx.theme,
+                    effective_style,
+                    ctx.system_transparency_enabled,
+                ),
+                FloatingSurfaceSpec::Resolved(mut resolved) => {
+                    if hard_degraded {
+                        resolved.effective_style = SurfaceStyle::Solid;
+                        resolved.blur_radius = 0.0;
+                        resolved.tint_srgb[3] = 1.0;
+                        resolved.panel_tint_srgb[3] = 1.0;
+                        resolved.luminosity_opacity = 0.0;
+                        resolved.noise_opacity = 0.0;
+                        if matches!(ctx.theme, ThemeKind::HighContrast) {
+                            resolved.border_width = resolved.border_width.max(1.0);
+                        }
+                    } else if matches!(effective_style, SurfaceStyle::Flat) {
+                        resolved.effective_style = SurfaceStyle::Flat;
+                        resolved.blur_radius = 0.0;
+                        resolved.shadow_scale = 0.0;
+                    } else if matches!(effective_style, SurfaceStyle::Solid) {
+                        resolved.effective_style = SurfaceStyle::Solid;
+                        resolved.blur_radius = 0.0;
+                    }
+                    resolved
+                }
+            };
+
+            if hard_degraded {
+                resolved_floating.effective_style = SurfaceStyle::Solid;
+                resolved_floating.blur_radius = 0.0;
+            }
+
+            match resolved_floating.effective_style {
+                SurfaceStyle::Acrylic => {
+                    let (fill_token, tint_color, acrylic_preset) = match self.role {
+                        SurfaceRole::Overlay => (
+                            Token::FLOATING_GLASS_TINT,
+                            resolved_floating.tint_srgb,
+                            AcrylicPreset::Transient,
+                        ),
+                        SurfaceRole::Panel => (
+                            Token::FLOATING_GLASS_PANEL_TINT,
+                            resolved_floating.panel_tint_srgb,
+                            AcrylicPreset::Pane,
+                        ),
+                        SurfaceRole::Card | SurfaceRole::Dialog => unreachable!(),
+                    };
+                    recipe.fill_token = fill_token;
+                    recipe.fill_opacity = tint_color[3];
+                    recipe.border_token = Token::FLOATING_GLASS_BORDER;
+                    recipe.border_width = resolved_floating.border_width;
+                    recipe.shadow_scale = resolved_floating.shadow_scale;
+                    recipe.acrylic_preset = Some(acrylic_preset);
+                    recipe.blur_radius = Some(resolved_floating.blur_radius);
+                    floating_material = Some(FloatingBackdropMaterial {
+                        tint_color,
+                        luminosity_opacity: resolved_floating.luminosity_opacity,
+                        noise_opacity: resolved_floating.noise_opacity,
+                        saturation: resolved_floating.saturation,
+                    });
+                }
+                SurfaceStyle::Translucent => {
+                    let (fill_token, tint_color) = match self.role {
+                        SurfaceRole::Overlay => {
+                            (Token::FLOATING_GLASS_TINT, resolved_floating.tint_srgb)
+                        }
+                        SurfaceRole::Panel => (
+                            Token::FLOATING_GLASS_PANEL_TINT,
+                            resolved_floating.panel_tint_srgb,
+                        ),
+                        SurfaceRole::Card | SurfaceRole::Dialog => unreachable!(),
+                    };
+                    recipe.fill_token = fill_token;
+                    recipe.fill_opacity = tint_color[3];
+                    recipe.border_token = Token::FLOATING_GLASS_BORDER;
+                    recipe.border_width = resolved_floating.border_width;
+                    recipe.shadow_scale = resolved_floating.shadow_scale;
+                    recipe.acrylic_preset = None;
+                    recipe.blur_radius = None;
+                }
+                SurfaceStyle::Solid => {
+                    recipe.acrylic_preset = None;
+                    recipe.blur_radius = None;
+                    recipe.fill_opacity = 1.0;
+                    recipe.shadow_scale = resolved_floating.shadow_scale;
+                }
+                SurfaceStyle::Flat => {
+                    recipe.acrylic_preset = None;
+                    recipe.blur_radius = None;
+                    recipe.fill_opacity = 1.0;
+                    recipe.shadow_scale = 0.0;
+                }
+            }
+        }
+
+        self.resolve_with_recipe(recipe, ctx.corner, floating_material)
     }
 
     fn resolve_with_recipe(
         &self,
         recipe: SurfaceRecipe,
         corner: CornerContext,
+        floating_material: Option<FloatingBackdropMaterial>,
     ) -> ResolvedSurfaceChrome {
         let mut primitives = SmallVec::new();
         let mut backdrop = None;
@@ -259,12 +493,20 @@ impl SurfaceChrome {
                 if blur.is_finite() && blur > 0.0 {
                     if let Some(mut req) = BackdropRequest::acrylic(self.node, self.rect, preset) {
                         req.blur = blur;
-                        backdrop = Some(
-                            req.with_corner_radii(resolved_corner.radii)
-                                .with_corner_n(resolved_corner.corner_n)
-                                .with_z(self.z)
-                                .with_opacity(opacity),
-                        );
+                        req = req
+                            .with_corner_radii(resolved_corner.radii)
+                            .with_corner_n(resolved_corner.corner_n)
+                            .with_z(self.z)
+                            .with_opacity(opacity);
+                        if let Some(material) = floating_material {
+                            req = req.with_material(
+                                material.tint_color,
+                                material.luminosity_opacity,
+                                material.noise_opacity,
+                                material.saturation,
+                            );
+                        }
+                        backdrop = Some(req);
                     }
                 }
             }
@@ -438,7 +680,7 @@ mod tests {
         for blur in [0.0_f32, -8.0, f32::NAN, f32::INFINITY] {
             let mut recipe = base_recipe;
             recipe.blur_radius = Some(blur);
-            let resolved = chrome.resolve_with_recipe(recipe, CornerContext::default());
+            let resolved = chrome.resolve_with_recipe(recipe, CornerContext::default(), None);
             assert!(
                 resolved.backdrop.is_none(),
                 "blur_radius={blur:?} must suppress BackdropRequest"
@@ -448,7 +690,7 @@ mod tests {
         for shadow_scale in [0.0_f32, -1.0, f32::NAN, f32::INFINITY] {
             let mut recipe = base_recipe;
             recipe.shadow_scale = shadow_scale;
-            let resolved = chrome.resolve_with_recipe(recipe, CornerContext::default());
+            let resolved = chrome.resolve_with_recipe(recipe, CornerContext::default(), None);
             assert_eq!(
                 resolved.primitives[0].shadow_blur, 0,
                 "shadow_scale={shadow_scale:?} must emit shadow_blur == 0"
@@ -460,8 +702,76 @@ mod tests {
         let negative_elevation = SurfaceChrome::overlay(rect, 1000)
             .with_node(19)
             .with_shadow(-12.0)
-            .resolve_with_recipe(negative_scale_recipe, CornerContext::default());
+            .resolve_with_recipe(negative_scale_recipe, CornerContext::default(), None);
         assert_eq!(negative_elevation.primitives[0].shadow_blur, 0);
+    }
+
+    #[test]
+    fn floating_surface_context_forwards_material_and_preserves_zero_cost_short_path() {
+        let base_ctx = SurfaceContext::default().with_supports_backdrop(true);
+        let recipe = FloatingTintPreset::Obsidian.recipe(ThemeKind::Dark);
+        let floating_ctx = base_ctx.with_floating_recipe(FloatingTintPreset::Obsidian, recipe);
+        let rect = Rect::new(0.0, 0.0, 280.0, 120.0);
+
+        let resolved = SurfaceChrome::overlay(rect, 900)
+            .with_node(55)
+            .with_elevation(OverlayElevationTier::Flyout)
+            .resolve_floating(floating_ctx);
+        let bd = resolved.backdrop.expect("floating overlay backdrop");
+        assert_eq!(bd.blur, floating_ctx.floating.blur_radius);
+        assert_eq!(bd.tint_color, Some(floating_ctx.floating.tint_srgb));
+        assert_eq!(
+            bd.luminosity_opacity,
+            Some(floating_ctx.floating.luminosity_opacity)
+        );
+        assert_eq!(bd.noise_opacity, Some(floating_ctx.floating.noise_opacity));
+        assert_eq!(bd.saturation, Some(floating_ctx.floating.saturation));
+        assert_eq!(resolved.recipe.fill_token, Token::FLOATING_GLASS_TINT);
+        assert_eq!(resolved.recipe.border_token, Token::FLOATING_GLASS_BORDER);
+
+        let zero_opacity = SurfaceChrome::overlay(rect, 900)
+            .with_node(55)
+            .with_opacity(0.0)
+            .resolve_floating(floating_ctx);
+        assert!(zero_opacity.backdrop.is_none());
+
+        let mut zero_blur_floating = floating_ctx.floating;
+        zero_blur_floating.blur_radius = 0.0;
+        zero_blur_floating.shadow_scale = 0.0;
+        let zero_blur_resolved = SurfaceChrome::overlay(rect, 900)
+            .with_node(55)
+            .with_elevation(OverlayElevationTier::Flyout)
+            .resolve_floating(base_ctx.with_floating_surface(zero_blur_floating));
+        assert!(zero_blur_resolved.backdrop.is_none());
+        assert_eq!(zero_blur_resolved.primitives[0].shadow_blur, 0);
+
+        let hc_ctx = SurfaceContext {
+            theme: ThemeKind::HighContrast,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            supports_backdrop: true,
+            ..SurfaceContext::default()
+        };
+        let hc_resolved = SurfaceChrome::overlay(rect, 900)
+            .with_node(55)
+            .resolve_floating(hc_ctx.with_floating_surface(floating_ctx.floating));
+        assert!(hc_resolved.backdrop.is_none());
+        assert_eq!(hc_resolved.primitives[0].opacity(), 1.0);
+        assert_eq!(hc_resolved.recipe.fill_token, Token::ACRYLIC_FALLBACK);
+
+        let no_trans_ctx = SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: false,
+            supports_backdrop: true,
+            ..SurfaceContext::default()
+        };
+        let no_trans_resolved = SurfaceChrome::overlay(rect, 900)
+            .with_node(55)
+            .resolve_floating(no_trans_ctx.with_floating_surface(floating_ctx.floating));
+        assert!(no_trans_resolved.backdrop.is_none());
+        assert_eq!(no_trans_resolved.primitives[0].opacity(), 1.0);
+        assert_eq!(no_trans_resolved.recipe.fill_token, Token::ACRYLIC_FALLBACK);
     }
 
     #[test]

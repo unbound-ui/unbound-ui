@@ -5,30 +5,44 @@ use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CommandId, CursorKind, HitRegion, InputChord, ShortcutDisplaySpec};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
-use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
+use unbound_theme::{
+    CornerContext, FloatingMetrics, FloatingSpacingPreset, SurfaceOverride, SurfaceStyle,
+    TabActiveStyle, Token,
+};
 
 use crate::avoidance::{
     AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig, LayeredAvoidanceSolver,
 };
 use crate::overlay::{BackdropRequest, OverlayKind, Placement};
-use crate::primitive::surface;
-use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
+use crate::primitive::{outlined, surface};
+use crate::style_patch::{
+    StylePatch, WidgetStyleDefaults, WidgetStyleKind, resolve_patch_with_defaults,
+};
+use crate::surface_chrome::{
+    FloatingSurfaceRecipe, FloatingSurfaceSpec, FloatingTintPreset, OverlayElevationTier,
+    ResolvedFloatingSurface, SurfaceChrome,
+};
 use crate::switch::CONTROL_LAYER;
 use crate::tooltip::TooltipDesc;
 use crate::{ControlState, OverlaySurface, WidgetOutput};
 
-pub const TOOLBAR_HEIGHT: f32 = 36.0;
-pub const TOOL_BUTTON: f32 = 28.0;
-pub const TOOL_GAP: f32 = 4.0;
+pub const TOOLBAR_HEIGHT: f32 = 46.0;
+pub const TOOL_BUTTON: f32 = 32.0;
+pub const TOOL_GAP: f32 = 3.0;
 pub const ZOOM_WIDTH: f32 = 72.0;
-pub const TOOLBAR_BLUR: f32 = 16.0;
+pub const TOOLBAR_BLUR: f32 = 24.0;
 pub const ZOOM_RANGE: (f32, f32) = (0.05, 64.0);
 
-const TOOLBAR_RADIUS: f32 = 8.0;
-const BUTTON_RADIUS: f32 = 4.0;
 const SEPARATOR_MARGIN: f32 = 10.0;
-const ACTIVE_INDICATOR_HEIGHT: f32 = 2.0;
-const ACTIVE_INDICATOR_INSET_X: f32 = 6.0;
+
+#[must_use]
+fn default_floating_metrics() -> FloatingMetrics {
+    FloatingMetrics::for_preset(
+        FloatingSpacingPreset::Standard,
+        CornerContext::default(),
+        1.0,
+    )
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CanvasTool {
@@ -116,35 +130,90 @@ pub struct CanvasToolbarDesc {
     pub viewport: Rect,
     pub bottom_margin: f32,
     pub backdrop_blur: f32,
+    pub metrics: FloatingMetrics,
+    pub floating_surface: Option<FloatingSurfaceSpec>,
+    pub active_style: TabActiveStyle,
+    pub style_patch: StylePatch,
     pub z: u16,
 }
 
 impl CanvasToolbarDesc {
     #[must_use]
     pub fn new(viewport: Rect) -> Self {
+        let metrics = default_floating_metrics();
         Self {
             viewport,
-            bottom_margin: 20.0,
+            bottom_margin: metrics.edge_inset,
             backdrop_blur: TOOLBAR_BLUR,
+            metrics,
+            floating_surface: None,
+            active_style: TabActiveStyle::AdaptiveMonochrome,
+            style_patch: StylePatch::default(),
             z: 890,
         }
     }
 
     #[must_use]
+    pub const fn with_metrics(mut self, metrics: FloatingMetrics) -> Self {
+        self.metrics = metrics;
+        self.bottom_margin = metrics.edge_inset;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_floating_surface(mut self, surface: ResolvedFloatingSurface) -> Self {
+        self.floating_surface = Some(FloatingSurfaceSpec::Resolved(surface));
+        self
+    }
+
+    #[must_use]
+    pub const fn with_floating_recipe(
+        mut self,
+        preset: FloatingTintPreset,
+        recipe: FloatingSurfaceRecipe,
+    ) -> Self {
+        self.floating_surface = Some(FloatingSurfaceSpec::Recipe { preset, recipe });
+        self.backdrop_blur = recipe.blur_radius;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_floating_spec(mut self, spec: FloatingSurfaceSpec) -> Self {
+        self.floating_surface = Some(spec);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_active_style(mut self, active_style: TabActiveStyle) -> Self {
+        self.active_style = active_style;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: StylePatch) -> Self {
+        self.style_patch = patch;
+        self
+    }
+
+    #[must_use]
     pub fn width(&self) -> f32 {
         let tools = CanvasTool::ALL.len() as f32;
-        let separator = TOOL_GAP * 2.0 + 1.0;
-        8.0 * 2.0 + tools * TOOL_BUTTON + (tools - 1.0) * TOOL_GAP + separator + ZOOM_WIDTH
+        let pad_x = self.metrics.bar_pad;
+        let btn = self.metrics.ctrl_h;
+        let gap = self.metrics.btn_gap;
+        let separator = self.metrics.cluster_gap * 2.0 + 1.0;
+        pad_x * 2.0 + tools * btn + (tools - 1.0) * gap + separator + ZOOM_WIDTH
     }
 
     #[must_use]
     pub fn rect(&self) -> Rect {
         let clamped_w = self.width().min(self.viewport.width().max(0.0));
+        let bar_h = self.metrics.bar_h;
         Rect::new(
             self.viewport.center().x - clamped_w * 0.5,
-            self.viewport.max().y - self.bottom_margin - TOOLBAR_HEIGHT,
+            self.viewport.max().y - self.bottom_margin - bar_h,
             clamped_w,
-            TOOLBAR_HEIGHT,
+            bar_h,
         )
     }
 
@@ -154,11 +223,14 @@ impl CanvasToolbarDesc {
             .iter()
             .position(|item| *item == tool)
             .unwrap_or_default() as f32;
+        let rect = self.rect();
+        let btn = self.metrics.ctrl_h;
+        let gap = self.metrics.btn_gap;
         Rect::new(
-            self.rect().origin.x + 8.0 + index * (TOOL_BUTTON + TOOL_GAP),
-            self.rect().origin.y + (TOOLBAR_HEIGHT - TOOL_BUTTON) * 0.5,
-            TOOL_BUTTON,
-            TOOL_BUTTON,
+            rect.origin.x + self.metrics.bar_pad + index * (btn + gap),
+            rect.origin.y + (self.metrics.bar_h - btn) * 0.5,
+            btn,
+            btn,
         )
     }
 
@@ -194,28 +266,31 @@ impl CanvasToolbarDesc {
 
     #[must_use]
     pub fn zoom_rect(&self) -> Rect {
+        let rect = self.rect();
+        let btn = self.metrics.ctrl_h;
         Rect::new(
-            self.rect().max().x - 8.0 - ZOOM_WIDTH,
-            self.rect().origin.y + (TOOLBAR_HEIGHT - TOOL_BUTTON) * 0.5,
+            rect.max().x - self.metrics.bar_pad - ZOOM_WIDTH,
+            rect.origin.y + (self.metrics.bar_h - btn) * 0.5,
             ZOOM_WIDTH,
-            TOOL_BUTTON,
+            btn,
         )
     }
 
     #[must_use]
     pub fn fit_rect(&self) -> Rect {
         let zoom = self.zoom_rect();
-        Rect::new(zoom.origin.x, zoom.origin.y, TOOL_BUTTON, zoom.size.y)
+        Rect::new(zoom.origin.x, zoom.origin.y, self.metrics.ctrl_h, zoom.size.y)
     }
 
     #[must_use]
     pub fn separator_rect(&self) -> Rect {
         let last = self.tool_rect(CanvasTool::ALL[CanvasTool::ALL.len() - 1]);
+        let rect = self.rect();
         Rect::new(
-            last.max().x + TOOL_GAP,
-            self.rect().origin.y + SEPARATOR_MARGIN,
+            last.max().x + self.metrics.cluster_gap,
+            rect.origin.y + SEPARATOR_MARGIN,
             1.0,
-            (TOOLBAR_HEIGHT - SEPARATOR_MARGIN * 2.0).max(0.0),
+            (self.metrics.bar_h - SEPARATOR_MARGIN * 2.0).max(0.0),
         )
     }
 
@@ -238,12 +313,13 @@ impl CanvasToolbarDesc {
         solution.rect_of(node).unwrap_or(desired)
     }
 
-    fn build_surface_chrome(&self, node: u64, rect: Rect, z: u16) -> SurfaceChrome {
+    fn build_surface_chrome(&self, node: u64, rect: Rect, z: u16, radius: f32) -> SurfaceChrome {
         let mut chrome = SurfaceChrome::overlay(rect, z)
             .with_node(node)
-            .with_radius(TOOLBAR_RADIUS)
+            .with_radius(radius)
             .with_elevation(OverlayElevationTier::Island)
-            .with_border_width(1.0);
+            .with_border_width(1.0)
+            .with_floating_spec(self.floating_surface);
         if self.backdrop_blur <= 0.0 {
             chrome = chrome.with_override(SurfaceOverride::Style(SurfaceStyle::Solid));
         }
@@ -299,18 +375,49 @@ pub fn emit_canvas_toolbar(
     glyphs: &[GlyphQuad],
     control: ControlState,
 ) -> CanvasToolbarOutput {
+    emit_canvas_toolbar_with_defaults(
+        node,
+        desc,
+        state,
+        glyphs,
+        control,
+        &WidgetStyleDefaults::default(),
+    )
+}
+
+#[must_use]
+pub fn emit_canvas_toolbar_with_defaults(
+    node: u64,
+    desc: &CanvasToolbarDesc,
+    state: &CanvasToolbarState,
+    glyphs: &[GlyphQuad],
+    control: ControlState,
+    defaults: &WidgetStyleDefaults,
+) -> CanvasToolbarOutput {
+    let resolved_patch = resolve_patch_with_defaults(
+        desc.style_patch,
+        Some(defaults),
+        WidgetStyleKind::CanvasToolbar,
+    );
+    let bar_radius = resolved_patch
+        .radius
+        .unwrap_or(desc.metrics.bar_outer_radius);
+    let btn_radius = desc.metrics.cluster_radius;
+    let pad_x = desc.metrics.bar_pad;
     let rect = desc.rect();
-    let chrome = desc.build_surface_chrome(node, rect, desc.z);
+    let chrome = desc.build_surface_chrome(node, rect, desc.z, bar_radius);
     let mut primitives: Vec<GpuPrimitiveInstance> = Vec::with_capacity(CanvasTool::ALL.len() + 2);
 
     let zoom_r = desc.zoom_rect();
-    let zoom_fits = zoom_r.origin.x >= rect.origin.x + 8.0 && zoom_r.max().x <= rect.max().x - 8.0;
+    let zoom_fits =
+        zoom_r.origin.x >= rect.origin.x + pad_x && zoom_r.max().x <= rect.max().x - pad_x;
     let tool_right_limit = if zoom_fits {
-        zoom_r.origin.x - TOOL_GAP * 2.0 - 1.0
+        zoom_r.origin.x - desc.metrics.cluster_gap * 2.0 - 1.0
     } else {
-        rect.max().x - 8.0
+        rect.max().x - pad_x
     };
 
+    let active_tokens = desc.active_style.tokens();
     let mut tools = Vec::with_capacity(CanvasTool::ALL.len());
     let hovered = control.phase == crate::PointerPhase::Hovered;
     for tool in CanvasTool::ALL {
@@ -320,9 +427,22 @@ pub fn emit_canvas_toolbar(
         }
         let active = tool == state.active;
         let slot = if active {
-            surface(button, BUTTON_RADIUS, Token::PRIMARY_SOFT, desc.z + 1)
+            let border_w = if active_tokens.border_token == Token::NONE {
+                0.0
+            } else {
+                1.0
+            };
+            outlined(
+                button,
+                btn_radius,
+                active_tokens.fill_token,
+                active_tokens.border_token,
+                border_w,
+                0.0,
+                desc.z + 1,
+            )
         } else {
-            let mut wash = surface(button, BUTTON_RADIUS, Token::HOVER, desc.z + 1);
+            let mut wash = surface(button, btn_radius, Token::HOVER, desc.z + 1);
             wash.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
                 wash.depth_u16(),
                 if hovered { 1.0 } else { 0.0 },
@@ -330,25 +450,6 @@ pub fn emit_canvas_toolbar(
             wash
         };
         primitives.push(slot);
-
-        let bar_w = (button.width() - ACTIVE_INDICATOR_INSET_X * 2.0).max(4.0);
-        let bar_rect = Rect::new(
-            button.origin.x + (button.width() - bar_w) * 0.5,
-            button.max().y - ACTIVE_INDICATOR_HEIGHT,
-            bar_w,
-            ACTIVE_INDICATOR_HEIGHT,
-        );
-        let mut indicator = surface(
-            bar_rect,
-            ACTIVE_INDICATOR_HEIGHT * 0.5,
-            Token::PRIMARY,
-            desc.z + 2,
-        );
-        indicator.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
-            indicator.depth_u16(),
-            if active { 1.0 } else { 0.0 },
-        );
-        primitives.push(indicator);
         tools.push((
             tool,
             HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), button)
@@ -358,17 +459,17 @@ pub fn emit_canvas_toolbar(
 
     if zoom_fits {
         let sep_r = Rect::new(
-            zoom_r.origin.x - TOOL_GAP - 1.0,
+            zoom_r.origin.x - desc.metrics.cluster_gap - 1.0,
             rect.origin.y + SEPARATOR_MARGIN,
             1.0,
-            (TOOLBAR_HEIGHT - SEPARATOR_MARGIN * 2.0).max(0.0),
+            (desc.metrics.bar_h - SEPARATOR_MARGIN * 2.0).max(0.0),
         );
-        if !tools.is_empty() && sep_r.origin.x >= rect.origin.x + 8.0 {
+        if !tools.is_empty() && sep_r.origin.x >= rect.origin.x + pad_x {
             primitives.push(surface(sep_r, 0.0, Token::OUTLINE, desc.z + 1));
         }
         primitives.push(surface(
             zoom_r,
-            BUTTON_RADIUS,
+            btn_radius,
             Token::CONTROL_FILL,
             desc.z + 1,
         ));
@@ -502,9 +603,10 @@ mod tests {
 
     #[test]
     fn the_bar_is_centred_above_the_bottom_edge() {
-        let rect = desc().rect();
+        let d = desc();
+        let rect = d.rect();
         assert!((rect.center().x - 640.0).abs() < 0.001);
-        assert_eq!(rect.max().y, 720.0 - 20.0);
+        assert_eq!(rect.max().y, 720.0 - d.metrics.edge_inset);
         assert_eq!(rect.size.y, TOOLBAR_HEIGHT);
     }
 
@@ -526,7 +628,7 @@ mod tests {
     fn the_zoom_readout_is_left_of_the_right_edge() {
         let desc = desc();
         let zoom = desc.zoom_rect();
-        assert_eq!(zoom.max().x, desc.rect().max().x - 8.0);
+        assert_eq!(zoom.max().x, desc.rect().max().x - desc.metrics.bar_pad);
         assert!(desc.separator_rect().origin.x < zoom.origin.x);
         assert!(desc.fit_rect().origin.x >= zoom.origin.x);
     }
@@ -705,13 +807,22 @@ mod tests {
     }
 
     #[test]
-    fn canvas_toolbar_compact_36dp_geometry_and_soft_bottom_accent_selection() {
-        assert_eq!(TOOLBAR_HEIGHT, 36.0);
-        assert_eq!(TOOL_BUTTON, 28.0);
+    fn canvas_toolbar_consumes_floating_metrics_and_active_style_without_bottom_bar() {
+        use crate::SceneCollector;
+        use crate::surface_chrome::SurfaceContext;
+        use unbound_theme::{FloatingTintPreset, ThemeKind};
+
+        let metrics = default_floating_metrics();
+        assert_eq!(TOOLBAR_HEIGHT, metrics.bar_h);
+        assert_eq!(TOOL_BUTTON, metrics.ctrl_h);
+        assert_eq!(TOOL_GAP, metrics.btn_gap);
 
         let desc = desc();
-        assert_eq!(desc.rect().height(), 36.0);
-        assert_eq!(desc.separator_rect().height(), 16.0);
+        assert_eq!(desc.rect().height(), metrics.bar_h);
+        assert_eq!(
+            desc.separator_rect().height(),
+            metrics.bar_h - SEPARATOR_MARGIN * 2.0
+        );
 
         let mut state = CanvasToolbarState::new(1.0);
         state.set_tool(CanvasTool::Pen);
@@ -723,8 +834,8 @@ mod tests {
         );
 
         let pen_rect = desc.tool_rect(CanvasTool::Pen);
-        assert_eq!(pen_rect.width(), 28.0);
-        assert_eq!(pen_rect.height(), 28.0);
+        assert_eq!(pen_rect.width(), metrics.ctrl_h);
+        assert_eq!(pen_rect.height(), metrics.ctrl_h);
 
         let pen_bg = emitted
             .output
@@ -733,26 +844,44 @@ mod tests {
             .find(|p| {
                 (p.local_pos[0] - pen_rect.origin.x).abs() < 0.01
                     && (p.local_pos[1] - pen_rect.origin.y).abs() < 0.01
-                    && (p.size[0] - 28.0).abs() < 0.01
-                    && (p.size[1] - 28.0).abs() < 0.01
+                    && (p.size[0] - metrics.ctrl_h).abs() < 0.01
+                    && (p.size[1] - metrics.ctrl_h).abs() < 0.01
             })
             .expect("active tool background slot");
-        assert_eq!(pen_bg.fill_token_or_uv, u32::from(Token::PRIMARY_SOFT.raw()));
-        assert_ne!(pen_bg.fill_token_or_uv, u32::from(Token::PRIMARY.raw()));
-
-        let active_bar = emitted
-            .output
-            .primitives
-            .iter()
-            .find(|p| {
+        assert_eq!(
+            pen_bg.fill_token_or_uv,
+            u32::from(Token::TAB_ACTIVE_FILL_ADAPTIVE.raw())
+        );
+        assert!(
+            !emitted.output.primitives.iter().any(|p| {
                 p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
                     && (p.size[1] - 2.0).abs() < 0.01
-                    && p.opacity() > 0.99
-            })
-            .expect("active tool 2px bottom Accent indicator bar");
+                    && p.opacity() > 0.01
+            }),
+            "toolbar must not draw hardcoded 2px bottom primary bar"
+        );
+
+        let recipe = FloatingTintPreset::Obsidian.recipe(ThemeKind::Dark);
+        let glass_desc = desc.with_floating_recipe(FloatingTintPreset::Obsidian, recipe);
+        let glass_out = emit_canvas_toolbar(6, &glass_desc, &state, &[], ControlState::default());
+        let mut collector = SceneCollector::default();
+        collector.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            supports_backdrop: true,
+            ..SurfaceContext::default()
+        });
+        collector.push(6, glass_out.output);
+        assert_eq!(collector.backdrops.len(), 1);
+        assert!((collector.backdrops[0].blur - recipe.blur_radius).abs() < 1e-4);
         assert!(
-            (active_bar.local_pos[1] + active_bar.size[1] - pen_rect.max().y).abs() < 0.01,
-            "indicator bar must align with bottom of active tool button"
+            (collector.backdrops[0]
+                .saturation
+                .expect("floating backdrop saturation")
+                - recipe.saturation)
+                .abs()
+                < 1e-4
         );
 
         let mut other_state = CanvasToolbarState::new(1.0);

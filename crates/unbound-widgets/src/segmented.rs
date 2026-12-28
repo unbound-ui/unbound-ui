@@ -7,7 +7,7 @@ use unbound_input::{
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
-use unbound_theme::{Token, concentric_inner_radii};
+use unbound_theme::{FloatingMetrics, TabActiveStyle, Token, concentric_inner_radii};
 
 use crate::primitive::{glyphs, outlined, outset_outline_radii, surface, surface_radii};
 use crate::switch::CONTROL_LAYER;
@@ -27,14 +27,14 @@ fn segment_concentric_radii(desc: &SegmentedDesc, child_rect: Rect) -> [f32; 4] 
             desc.rect.size.x,
             desc.rect.size.y,
         ],
-        [SEGMENTED_FRAME_RADIUS; 4],
+        [desc.effective_frame_radius(); 4],
         [
             child_rect.origin.x,
             child_rect.origin.y,
             child_rect.size.x,
             child_rect.size.y,
         ],
-        [SEGMENTED_ITEM_FALLBACK_RADIUS; 4],
+        [desc.effective_item_fallback_radius(); 4],
     )
 }
 
@@ -51,16 +51,27 @@ pub struct SegmentedTokens {
 
 impl SegmentedTokens {
     #[must_use]
-    pub fn standard() -> Self {
+    pub const fn from_tab_active_style(style: TabActiveStyle) -> Self {
+        let active = style.tokens();
         Self {
             frame: Token::CONTROL_FILL,
-            selected: Token::PRIMARY_SOFT,
-            selected_border: Token::CONTROL_STROKE,
+            selected: active.fill_token,
+            selected_border: active.border_token,
             hover: Token::HOVER,
-            label_selected: Token::TEXT_PRIMARY,
+            label_selected: active.text_token,
             label: Token::TEXT_PRIMARY,
             focus_ring: Token::FOCUS_RING,
         }
+    }
+
+    #[must_use]
+    pub const fn standard() -> Self {
+        Self::from_tab_active_style(TabActiveStyle::AdaptiveMonochrome)
+    }
+
+    #[must_use]
+    pub const fn for_desc(desc: &SegmentedDesc) -> Self {
+        Self::from_tab_active_style(desc.active_style)
     }
 }
 
@@ -73,6 +84,8 @@ pub struct SegmentedDesc {
     pub item_widths: Option<Vec<f32>>,
     pub disabled_mask: u64,
     pub z: u16,
+    pub active_style: TabActiveStyle,
+    pub floating_metrics: Option<FloatingMetrics>,
     pub style_patch: crate::style_patch::StylePatch,
 }
 
@@ -87,8 +100,44 @@ impl SegmentedDesc {
             item_widths: None,
             disabled_mask: 0,
             z: 700,
+            active_style: TabActiveStyle::AdaptiveMonochrome,
+            floating_metrics: None,
             style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    #[must_use]
+    pub const fn with_active_style(mut self, active_style: TabActiveStyle) -> Self {
+        self.active_style = active_style;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_floating_metrics(mut self, metrics: FloatingMetrics) -> Self {
+        self.floating_metrics = Some(metrics);
+        self
+    }
+
+    #[must_use]
+    fn effective_inset(&self) -> f32 {
+        self.floating_metrics
+            .map_or(SEGMENT_INSET, |metrics| metrics.seg_pad)
+    }
+
+    #[must_use]
+    fn effective_frame_radius(&self) -> f32 {
+        self.floating_metrics
+            .map_or(SEGMENTED_FRAME_RADIUS, |metrics| {
+                metrics.seg_container_radius
+            })
+    }
+
+    #[must_use]
+    fn effective_item_fallback_radius(&self) -> f32 {
+        self.floating_metrics
+            .map_or(SEGMENTED_ITEM_FALLBACK_RADIUS, |metrics| {
+                metrics.seg_item_radius
+            })
     }
 
     #[must_use]
@@ -159,6 +208,7 @@ impl SegmentedDesc {
     #[must_use]
     pub fn thumb_rect(&self) -> Rect {
         let count = self.count();
+        let inset = self.effective_inset();
         let position = self
             .thumb
             .unwrap_or(self.selected as f32)
@@ -168,10 +218,10 @@ impl SegmentedDesc {
         let (x0, w0) = self.slot_geometry(lower);
         let (x1, w1) = self.slot_geometry((lower + 1).min(count - 1));
         Rect::new(
-            x0 + (x1 - x0) * frac + SEGMENT_INSET,
-            self.rect.origin.y + SEGMENT_INSET,
-            (w0 + (w1 - w0) * frac - SEGMENT_INSET * 2.0).max(8.0),
-            (self.rect.size.y - SEGMENT_INSET * 2.0).max(8.0),
+            x0 + (x1 - x0) * frac + inset,
+            self.rect.origin.y + inset,
+            (w0 + (w1 - w0) * frac - inset * 2.0).max(8.0),
+            (self.rect.size.y - inset * 2.0).max(8.0),
         )
     }
 
@@ -189,11 +239,12 @@ impl SegmentedDesc {
     #[must_use]
     pub fn segment_rect(&self, index: usize) -> Rect {
         let cell = self.cell_rect(index);
+        let inset = self.effective_inset();
         Rect::new(
-            cell.origin.x + SEGMENT_INSET,
-            cell.origin.y + SEGMENT_INSET,
-            (cell.size.x - SEGMENT_INSET * 2.0).max(8.0),
-            (cell.size.y - SEGMENT_INSET * 2.0).max(8.0),
+            cell.origin.x + inset,
+            cell.origin.y + inset,
+            (cell.size.x - inset * 2.0).max(8.0),
+            (cell.size.y - inset * 2.0).max(8.0),
         )
     }
 
@@ -252,26 +303,13 @@ pub fn reduce_segmented_key(desc: &SegmentedDesc, current: usize, key: Segmented
     current
 }
 
-fn segmented_indicator_rect(rect: Rect) -> Rect {
-    let inset = 6.0_f32.min(rect.width() * 0.25);
-    Rect::new(
-        rect.origin.x + inset,
-        rect.max().y - 2.0,
-        (rect.width() - inset * 2.0).max(0.0),
-        2.0,
-    )
-}
-
 #[must_use]
 pub fn emit_segmented_frame(desc: &SegmentedDesc, tokens: SegmentedTokens) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(4);
+    let mut primitives = Vec::with_capacity(3);
     let mut concentric_prim_fallbacks = smallvec::SmallVec::new();
-    primitives.push(surface(
-        desc.rect,
-        SEGMENTED_FRAME_RADIUS,
-        tokens.frame,
-        desc.z,
-    ));
+    let frame_radius = desc.effective_frame_radius();
+    let item_fallback_radius = desc.effective_item_fallback_radius();
+    primitives.push(surface(desc.rect, frame_radius, tokens.frame, desc.z));
     let mut outset_outlines = Vec::new();
     if desc.thumb.is_some() {
         let thumb_rect = desc.thumb_rect();
@@ -283,7 +321,12 @@ pub fn emit_segmented_frame(desc: &SegmentedDesc, tokens: SegmentedTokens) -> Wi
             tokens.selected,
             desc.z,
         ));
-        concentric_prim_fallbacks.push((thumb_idx, [SEGMENTED_ITEM_FALLBACK_RADIUS; 4]));
+        concentric_prim_fallbacks.push((thumb_idx, [item_fallback_radius; 4]));
+        let outline_opacity = if tokens.selected_border == Token::NONE {
+            0.0
+        } else {
+            1.0
+        };
         let outline_idx = primitives.len();
         primitives.push(outset_outline_radii(
             thumb_rect,
@@ -291,7 +334,7 @@ pub fn emit_segmented_frame(desc: &SegmentedDesc, tokens: SegmentedTokens) -> Wi
             tokens.selected_border,
             1.0,
             0.0,
-            1.0,
+            outline_opacity,
             desc.z,
         ));
         outset_outlines.push(
@@ -303,12 +346,6 @@ pub fn emit_segmented_frame(desc: &SegmentedDesc, tokens: SegmentedTokens) -> Wi
             )
             .with_inner_prim_index(thumb_idx),
         );
-        primitives.push(surface(
-            segmented_indicator_rect(thumb_rect),
-            1.0,
-            Token::PRIMARY,
-            desc.z,
-        ));
     }
     WidgetOutput {
         primitives,
@@ -318,7 +355,7 @@ pub fn emit_segmented_frame(desc: &SegmentedDesc, tokens: SegmentedTokens) -> Wi
         focusable: false,
         outset_outlines,
         concentric_prim_fallbacks,
-        concentric_outer: Some((desc.rect, [SEGMENTED_FRAME_RADIUS; 4])),
+        concentric_outer: Some((desc.rect, [frame_radius; 4])),
         ..Default::default()
     }
 }
@@ -332,14 +369,21 @@ pub fn emit_segmented_segment(
     label: &[GlyphQuad],
     tokens: SegmentedTokens,
 ) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(3 + label.len());
+    let mut primitives = Vec::with_capacity(2 + label.len());
     let mut payloads = Vec::with_capacity(label.len());
     let mut concentric_prim_fallbacks = smallvec::SmallVec::new();
     let z = desc.z;
+    let frame_radius = desc.effective_frame_radius();
+    let item_fallback_radius = desc.effective_item_fallback_radius();
     let segment = desc.segment_rect(index);
     let seg_radii = segment_concentric_radii(desc, segment);
     let active = index == desc.selected;
     let disabled = state.disabled || desc.is_disabled(index);
+    let selected_border_opacity = if tokens.selected_border == Token::NONE {
+        0.0
+    } else {
+        1.0
+    };
 
     let (fill, outline_token, outline_opacity) = if desc.thumb.is_some() {
         if state.phase == PointerPhase::Hovered && !active && !disabled {
@@ -354,12 +398,12 @@ pub fn emit_segmented_segment(
                 Token::CONTROL_DISABLED_BORDER,
                 1.0,
             )
-        } else if state.phase == PointerPhase::Pressed {
-            (Token::SURFACE_SUNKEN, tokens.selected_border, 1.0)
-        } else if state.phase == PointerPhase::Hovered {
-            (Token::CONTROL_HOVER, tokens.selected_border, 1.0)
         } else {
-            (tokens.selected, tokens.selected_border, 1.0)
+            (
+                tokens.selected,
+                tokens.selected_border,
+                selected_border_opacity,
+            )
         }
     } else if disabled {
         (Token::CONTROL_DISABLED_BG, Token::NONE, 0.0)
@@ -370,7 +414,7 @@ pub fn emit_segmented_segment(
     };
     let slot_idx = primitives.len();
     primitives.push(surface_radii(segment, seg_radii, fill, z));
-    concentric_prim_fallbacks.push((slot_idx, [SEGMENTED_ITEM_FALLBACK_RADIUS; 4]));
+    concentric_prim_fallbacks.push((slot_idx, [item_fallback_radius; 4]));
     let outline_idx = primitives.len();
     primitives.push(outset_outline_radii(
         segment,
@@ -390,17 +434,6 @@ pub fn emit_segmented_segment(
         )
         .with_inner_prim_index(slot_idx),
     ];
-    let indicator_fill = if active && !disabled && desc.thumb.is_none() {
-        Token::PRIMARY
-    } else {
-        Token::NONE
-    };
-    primitives.push(surface(
-        segmented_indicator_rect(segment),
-        1.0,
-        indicator_fill,
-        z,
-    ));
 
     let label_color = if disabled {
         Token::TEXT_DISABLED
@@ -412,7 +445,7 @@ pub fn emit_segmented_segment(
     glyphs(label, label_color, z, &mut primitives, &mut payloads);
 
     let focus_visual = (state.focus_visible && !disabled)
-        .then(|| crate::FocusVisualSpec::standard(segment, SEGMENTED_ITEM_FALLBACK_RADIUS));
+        .then(|| crate::FocusVisualSpec::standard(segment, item_fallback_radius));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), segment)
@@ -443,7 +476,7 @@ pub fn emit_segmented_segment(
         focus_visual,
         outset_outlines,
         concentric_prim_fallbacks,
-        concentric_outer: Some((desc.rect, [SEGMENTED_FRAME_RADIUS; 4])),
+        concentric_outer: Some((desc.rect, [frame_radius; 4])),
         ..Default::default()
     }
 }
@@ -490,7 +523,7 @@ pub fn emit_segmented_with_shaper_and_defaults<F: FnMut(&str, Vec2, f32) -> Vec<
     let disabled = state.disabled;
     let hovered = !disabled && state.phase == PointerPhase::Hovered;
     let pressed = !disabled && state.phase == PointerPhase::Pressed;
-    let base_tokens = SegmentedTokens::standard();
+    let base_tokens = SegmentedTokens::for_desc(desc);
     let tokens = SegmentedTokens {
         frame: patch.bg.unwrap_or(base_tokens.frame),
         selected: patch
@@ -502,6 +535,11 @@ pub fn emit_segmented_with_shaper_and_defaults<F: FnMut(&str, Vec2, f32) -> Vec<
         label_selected: patch.fg.unwrap_or(base_tokens.label_selected),
         label: patch.fg.unwrap_or(base_tokens.label),
         focus_ring: patch.focus_ring.unwrap_or(base_tokens.focus_ring),
+    };
+    let selected_border_opacity = if tokens.selected_border == Token::NONE {
+        0.0
+    } else {
+        1.0
     };
 
     let frame_bg = if disabled {
@@ -523,12 +561,13 @@ pub fn emit_segmented_with_shaper_and_defaults<F: FnMut(&str, Vec2, f32) -> Vec<
     } else {
         patch.border.unwrap_or(Token::CONTROL_STROKE)
     };
-    let frame_radius = patch.radius.unwrap_or(SEGMENTED_FRAME_RADIUS);
+    let frame_radius = patch.radius.unwrap_or_else(|| desc.effective_frame_radius());
+    let item_fallback_radius = desc.effective_item_fallback_radius();
     let border_width = patch.border_width.unwrap_or(1.0);
 
     let count = desc.count();
     let active_index = desc.selected.min(count.saturating_sub(1));
-    let mut primitives = Vec::with_capacity(2 + count * 2);
+    let mut primitives = Vec::with_capacity(1 + count * 2);
     let mut payloads = Vec::new();
     let mut outset_outlines = Vec::with_capacity(count);
     let mut concentric_prim_fallbacks = smallvec::SmallVec::new();
@@ -558,12 +597,12 @@ pub fn emit_segmented_with_shaper_and_defaults<F: FnMut(&str, Vec2, f32) -> Vec<
                     Token::CONTROL_DISABLED_BORDER,
                     1.0,
                 )
-            } else if pressed {
-                (Token::SURFACE_SUNKEN, tokens.selected_border, 1.0)
-            } else if hovered {
-                (Token::CONTROL_HOVER, tokens.selected_border, 1.0)
             } else {
-                (tokens.selected, tokens.selected_border, 1.0)
+                (
+                    tokens.selected,
+                    tokens.selected_border,
+                    selected_border_opacity,
+                )
             }
         } else if slot_disabled {
             (Token::CONTROL_DISABLED_BG, Token::NONE, 0.0)
@@ -575,7 +614,7 @@ pub fn emit_segmented_with_shaper_and_defaults<F: FnMut(&str, Vec2, f32) -> Vec<
 
         let slot_idx = primitives.len();
         primitives.push(surface_radii(seg_rect, seg_radii, slot_fill, slot_z));
-        concentric_prim_fallbacks.push((slot_idx, [SEGMENTED_ITEM_FALLBACK_RADIUS; 4]));
+        concentric_prim_fallbacks.push((slot_idx, [item_fallback_radius; 4]));
         let outline_idx = primitives.len();
         primitives.push(outset_outline_radii(
             seg_rect,
@@ -595,17 +634,6 @@ pub fn emit_segmented_with_shaper_and_defaults<F: FnMut(&str, Vec2, f32) -> Vec<
             )
             .with_inner_prim_index(slot_idx),
         );
-        let indicator_fill = if is_active && !slot_disabled {
-            Token::PRIMARY
-        } else {
-            Token::NONE
-        };
-        primitives.push(surface(
-            segmented_indicator_rect(seg_rect),
-            1.0,
-            indicator_fill,
-            slot_z,
-        ));
 
         let label_color = if slot_disabled {
             Token::ON_DISABLED
@@ -738,7 +766,14 @@ pub fn shape_and_emit_segmented(
     let disabled = state.disabled;
     let hovered = !disabled && state.phase == PointerPhase::Hovered;
     let pressed = !disabled && state.phase == PointerPhase::Pressed;
-    let tokens = SegmentedTokens::standard();
+    let tokens = SegmentedTokens::for_desc(desc);
+    let selected_border_opacity = if tokens.selected_border == Token::NONE {
+        0.0
+    } else {
+        1.0
+    };
+    let frame_radius = desc.effective_frame_radius();
+    let item_fallback_radius = desc.effective_item_fallback_radius();
 
     let frame_bg = if disabled {
         Token::CONTROL_DISABLED_BG
@@ -757,14 +792,14 @@ pub fn shape_and_emit_segmented(
 
     let count = desc.count();
     let active_index = desc.selected.min(count.saturating_sub(1));
-    let mut primitives = Vec::with_capacity(2 + count * 2);
+    let mut primitives = Vec::with_capacity(1 + count * 2);
     let mut payloads = Vec::new();
     let mut outset_outlines = Vec::with_capacity(count);
     let mut concentric_prim_fallbacks = smallvec::SmallVec::new();
 
     primitives.push(outlined(
         desc.rect,
-        SEGMENTED_FRAME_RADIUS,
+        frame_radius,
         frame_bg,
         frame_border,
         1.0,
@@ -787,12 +822,12 @@ pub fn shape_and_emit_segmented(
                     Token::CONTROL_DISABLED_BORDER,
                     1.0,
                 )
-            } else if pressed {
-                (Token::SURFACE_SUNKEN, tokens.selected_border, 1.0)
-            } else if hovered {
-                (Token::CONTROL_HOVER, tokens.selected_border, 1.0)
             } else {
-                (tokens.selected, tokens.selected_border, 1.0)
+                (
+                    tokens.selected,
+                    tokens.selected_border,
+                    selected_border_opacity,
+                )
             }
         } else if slot_disabled {
             (Token::CONTROL_DISABLED_BG, Token::NONE, 0.0)
@@ -804,7 +839,7 @@ pub fn shape_and_emit_segmented(
 
         let slot_idx = primitives.len();
         primitives.push(surface_radii(seg_rect, seg_radii, slot_fill, slot_z));
-        concentric_prim_fallbacks.push((slot_idx, [SEGMENTED_ITEM_FALLBACK_RADIUS; 4]));
+        concentric_prim_fallbacks.push((slot_idx, [item_fallback_radius; 4]));
         let outline_idx = primitives.len();
         primitives.push(outset_outline_radii(
             seg_rect,
@@ -824,17 +859,6 @@ pub fn shape_and_emit_segmented(
             )
             .with_inner_prim_index(slot_idx),
         );
-        let indicator_fill = if is_active && !slot_disabled {
-            Token::PRIMARY
-        } else {
-            Token::NONE
-        };
-        primitives.push(surface(
-            segmented_indicator_rect(seg_rect),
-            1.0,
-            indicator_fill,
-            slot_z,
-        ));
 
         let label_color = if slot_disabled {
             Token::ON_DISABLED
@@ -922,7 +946,14 @@ pub fn shape_and_emit_segmented_with_state(
 ) -> WidgetOutput {
     let base_z = desc.z;
     let disabled = control.disabled;
-    let tokens = SegmentedTokens::standard();
+    let tokens = SegmentedTokens::for_desc(desc);
+    let selected_border_opacity = if tokens.selected_border == Token::NONE {
+        0.0
+    } else {
+        1.0
+    };
+    let frame_radius = desc.effective_frame_radius();
+    let item_fallback_radius = desc.effective_item_fallback_radius();
 
     let count = desc.count();
     let active_index = widget_state.selected.min(count.saturating_sub(1));
@@ -950,14 +981,14 @@ pub fn shape_and_emit_segmented_with_state(
         Token::CONTROL_STROKE
     };
 
-    let mut primitives = Vec::with_capacity(2 + count * 2);
+    let mut primitives = Vec::with_capacity(1 + count * 2);
     let mut payloads = Vec::new();
     let mut outset_outlines = Vec::with_capacity(count);
     let mut concentric_prim_fallbacks = smallvec::SmallVec::new();
 
     primitives.push(outlined(
         desc.rect,
-        SEGMENTED_FRAME_RADIUS,
+        frame_radius,
         frame_bg,
         frame_border,
         1.0,
@@ -986,13 +1017,11 @@ pub fn shape_and_emit_segmented_with_state(
                 (Token::CONTROL_DISABLED_BG, Token::NONE, 0.0)
             }
         } else if is_active {
-            if slot_pressed {
-                (Token::SURFACE_SUNKEN, tokens.selected_border, 1.0)
-            } else if slot_hovered {
-                (Token::CONTROL_HOVER, tokens.selected_border, 1.0)
-            } else {
-                (tokens.selected, tokens.selected_border, 1.0)
-            }
+            (
+                tokens.selected,
+                tokens.selected_border,
+                selected_border_opacity,
+            )
         } else if slot_pressed {
             (Token::PRESSED, Token::NONE, 0.0)
         } else if slot_hovered {
@@ -1003,7 +1032,7 @@ pub fn shape_and_emit_segmented_with_state(
 
         let slot_idx = primitives.len();
         primitives.push(surface_radii(seg_rect, seg_radii, slot_fill, slot_z));
-        concentric_prim_fallbacks.push((slot_idx, [SEGMENTED_ITEM_FALLBACK_RADIUS; 4]));
+        concentric_prim_fallbacks.push((slot_idx, [item_fallback_radius; 4]));
         let outline_idx = primitives.len();
         primitives.push(outset_outline_radii(
             seg_rect,
@@ -1023,17 +1052,6 @@ pub fn shape_and_emit_segmented_with_state(
             )
             .with_inner_prim_index(slot_idx),
         );
-        let indicator_fill = if is_active && !slot_disabled {
-            Token::PRIMARY
-        } else {
-            Token::NONE
-        };
-        primitives.push(surface(
-            segmented_indicator_rect(seg_rect),
-            1.0,
-            indicator_fill,
-            slot_z,
-        ));
 
         let label_color = if slot_disabled {
             Token::ON_DISABLED
@@ -1153,36 +1171,45 @@ mod tests {
     #[test]
     fn the_selected_slot_is_filled_and_bordered() {
         let tokens = SegmentedTokens::standard();
-        assert_eq!(tokens.selected, Token::PRIMARY_SOFT);
-        assert_eq!(tokens.selected_border, Token::CONTROL_STROKE);
-        assert_eq!(tokens.label_selected, Token::TEXT_PRIMARY);
+        assert_eq!(tokens.selected, Token::TAB_ACTIVE_FILL_ADAPTIVE);
+        assert_eq!(tokens.selected_border, Token::NONE);
+        assert_eq!(tokens.label_selected, Token::TAB_ACTIVE_TEXT_ADAPTIVE);
         let d = desc().with_selected(1);
-        let seg_rect = d.segment_rect(1);
         let output = emit_segmented_segment(1, &d, 1, ControlState::default(), &[], tokens);
+        assert_eq!(output.primitives.len(), 2);
         assert_eq!(
             output.primitives[0].fill_token_or_uv,
-            Token::PRIMARY_SOFT.raw() as u32
+            Token::TAB_ACTIVE_FILL_ADAPTIVE.raw() as u32
         );
         assert_eq!(output.primitives[0].border_width, 0);
         let outline = output.primitives[1];
         assert_eq!(outline.prim_type(), unbound_gpu::data::PrimType::Stroke);
+        assert_eq!(outline.opacity(), 0.0);
+
+        let soft_tokens =
+            SegmentedTokens::from_tab_active_style(TabActiveStyle::TranslucentAccentBorder);
+        assert_eq!(soft_tokens.selected, Token::TAB_ACTIVE_FILL_ACCENT_SOFT);
         assert_eq!(
-            outline.border_token_or_tex,
-            tokens.selected_border.raw() as u32
+            soft_tokens.selected_border,
+            Token::TAB_ACTIVE_BORDER_ACCENT_SOFT
         );
-        assert_eq!(outline.border_width, unbound_math::f16::f32_to_f16(1.0));
-        assert!((outline.opacity() - 1.0).abs() < 0.01);
-        assert!((outline.local_pos[0] - (seg_rect.origin.x - 1.0)).abs() < 1e-3);
-        assert!((outline.local_pos[1] - (seg_rect.origin.y - 1.0)).abs() < 1e-3);
-        assert!((outline.size[0] - (seg_rect.size.x + 2.0)).abs() < 1e-3);
-        assert!((outline.size[1] - (seg_rect.size.y + 2.0)).abs() < 1e-3);
+        assert_eq!(soft_tokens.label_selected, Token::TEXT_PRIMARY);
+        let soft_out = emit_segmented_segment(1, &d, 1, ControlState::default(), &[], soft_tokens);
         assert_eq!(
-            outline.corner_radii,
-            unbound_math::f16::pack_radii([3.0; 4])
+            soft_out.primitives[0].fill_token_or_uv,
+            Token::TAB_ACTIVE_FILL_ACCENT_SOFT.raw() as u32
         );
-        let indicator = output.primitives[2];
-        assert_eq!(indicator.fill_token_or_uv, Token::PRIMARY.raw() as u32);
-        assert!((indicator.size[1] - 2.0).abs() < 1e-3);
+        let soft_outline = soft_out.primitives[1];
+        assert_eq!(
+            soft_outline.border_token_or_tex,
+            Token::TAB_ACTIVE_BORDER_ACCENT_SOFT.raw() as u32
+        );
+        assert!((soft_outline.opacity() - 1.0).abs() < 0.01);
+
+        let solid_tokens = SegmentedTokens::from_tab_active_style(TabActiveStyle::SolidAccent);
+        assert_eq!(solid_tokens.selected, Token::PRIMARY);
+        assert_eq!(solid_tokens.selected_border, Token::NONE);
+        assert_eq!(solid_tokens.label_selected, Token::ON_PRIMARY);
     }
 
     #[test]
@@ -1196,7 +1223,7 @@ mod tests {
             &[],
             tokens,
         );
-        assert_eq!(output.primitives.len(), 3);
+        assert_eq!(output.primitives.len(), 2);
         assert!(
             output
                 .primitives
@@ -1263,12 +1290,7 @@ mod tests {
         assert!((desc.thumb_rect().origin.x - 152.0).abs() < 0.01);
         let thumb_rect = desc.thumb_rect();
         let output = emit_segmented_frame(&desc, tokens);
-        assert_eq!(output.primitives.len(), 4);
-        assert_eq!(
-            output.primitives[3].fill_token_or_uv,
-            Token::PRIMARY.raw() as u32
-        );
-        assert!((output.primitives[3].size[1] - 2.0).abs() < 1e-3);
+        assert_eq!(output.primitives.len(), 3);
         assert_eq!(
             output.primitives[1].fill_token_or_uv,
             tokens.selected.raw() as u32
@@ -1403,7 +1425,7 @@ mod tests {
     }
 
     #[test]
-    fn selected_slot_hover_press_disabled_and_focus_avoid_solid_accent_fill() {
+    fn selected_slot_hover_press_disabled_and_focus_follow_tab_active_style() {
         let d = desc().with_selected(1);
         for phase in [
             PointerPhase::Idle,
@@ -1421,23 +1443,38 @@ mod tests {
                     selected: false,
                 },
             );
-            for prim in &out.primitives {
-                let is_large_fill = prim.size[1] > 4.0;
-                if is_large_fill {
-                    assert_ne!(prim.fill_token_or_uv, u32::from(Token::PRIMARY.raw()));
-                    assert_ne!(prim.fill_token_or_uv, u32::from(Token::PRIMARY_HOVER.raw()));
-                    assert_ne!(
-                        prim.fill_token_or_uv,
-                        u32::from(Token::PRIMARY_PRESSED.raw())
-                    );
-                }
-            }
             assert!(out.primitives.iter().any(|p| {
+                p.fill_token_or_uv == u32::from(Token::TAB_ACTIVE_FILL_ADAPTIVE.raw())
+            }));
+            assert!(!out.primitives.iter().any(|p| {
                 (p.size[1] - 2.0).abs() < 1e-3
                     && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
             }));
             assert!(out.focus_visual.is_some());
         }
+
+        let solid_out = emit_segmented(
+            1,
+            &d.clone().with_active_style(TabActiveStyle::SolidAccent),
+            ControlState::default(),
+        );
+        assert!(solid_out.primitives.iter().any(|p| {
+            p.fill_token_or_uv == u32::from(Token::PRIMARY.raw()) && p.size[1] > 4.0
+        }));
+
+        let soft_out = emit_segmented(
+            1,
+            &d.clone()
+                .with_active_style(TabActiveStyle::TranslucentAccentBorder),
+            ControlState::default(),
+        );
+        assert!(soft_out.primitives.iter().any(|p| {
+            p.fill_token_or_uv == u32::from(Token::TAB_ACTIVE_FILL_ACCENT_SOFT.raw())
+        }));
+        assert!(soft_out.primitives.iter().any(|p| {
+            p.border_token_or_tex == u32::from(Token::TAB_ACTIVE_BORDER_ACCENT_SOFT.raw())
+                && p.opacity() > 0.99
+        }));
 
         let disabled_out = emit_segmented(
             1,

@@ -278,8 +278,9 @@ pub use shell_chrome_tabs::{
     shell_chrome_card_radii, shell_chrome_text_style,
 };
 pub use surface_chrome::{
-    OverlayElevationTier, ResolvedSurfaceChrome, SurfaceChrome, SurfaceContext, SurfaceOverride,
-    SurfaceRecipe, SurfaceRole, SurfaceStyle,
+    FloatingSurfaceContext, FloatingSurfaceRecipe, FloatingSurfaceSpec, FloatingTintPreset,
+    OverlayElevationTier, ResolvedFloatingSurface, ResolvedSurfaceChrome, SurfaceChrome,
+    SurfaceContext, SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle, TabActiveStyle,
 };
 pub use surface_fill::{
     CheckerboardDesc, GradientDirection, GradientSurfaceDesc, checkerboard_cell_parity,
@@ -1279,6 +1280,7 @@ pub use button::{ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ButtonWidg
 pub use canvas_toolbar::{
     CanvasTool, CanvasToolbarDesc, CanvasToolbarOutput, CanvasToolbarState, TOOL_BUTTON, TOOL_GAP,
     TOOLBAR_BLUR, TOOLBAR_HEIGHT, ZOOM_RANGE, ZOOM_WIDTH, emit_canvas_toolbar,
+    emit_canvas_toolbar_with_defaults,
 };
 pub use carousel::{CarouselDesc, emit_carousel};
 pub use cascader::{CascaderDesc, CascaderOption, emit_cascader};
@@ -1399,7 +1401,8 @@ pub use floating_panel_frame::{
     FloatingPanelContentLayout, FloatingPanelEvent, FloatingPanelFrameDesc,
     FloatingPanelFrameState, FloatingPanelLayoutMode, FloatingPlacementConfig, SafeInsets,
     ViewportSize, clamp_floating_offset, emit_floating_panel_frame,
-    floating_panel_close_button_node, floating_panel_drag_handle_node,
+    emit_floating_panel_frame_with_defaults, floating_panel_close_button_node,
+    floating_panel_drag_handle_node,
 };
 pub use form::{
     FORM_FIELD_GAP, FORM_INPUT_HEIGHT, FORM_LABEL_GAP, FORM_LINE, FORM_MESSAGE_GAP, FormDesc,
