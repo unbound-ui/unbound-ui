@@ -1,6 +1,7 @@
 pub mod cascade;
 pub mod corner;
 pub mod date_time_format;
+pub mod dirty_flags;
 pub mod floating_metrics;
 pub mod floating_surface;
 pub mod locale;
@@ -11,6 +12,7 @@ pub mod snapping;
 pub mod surface;
 pub mod transition;
 pub mod typography;
+pub mod validation;
 pub mod win11;
 pub mod zoom;
 
@@ -32,6 +34,7 @@ pub use date_time_format::{
     is_global_date_time_format_initialized, month_long_name, month_short_name, parse_iso8601_date,
     parse_rfc3339, set_global_date_time_format, weekday_long_name, weekday_short_name,
 };
+pub use dirty_flags::{ResolvedThemeSnapshot, ThemeDirtyFlags, diff_resolved_theme};
 pub use floating_metrics::{
     FLOATING_MAX_CTRL_HEIGHT, FLOATING_MAX_DOCK_WIDTH, FLOATING_MAX_DPI_SCALE,
     FLOATING_MAX_PANEL_WIDTH, FLOATING_MAX_SEG_HEIGHT, FLOATING_MAX_SPACING,
@@ -86,6 +89,17 @@ pub use transition::{
     ease_out_cubic_bezier, interpolate_color_oklab,
 };
 pub use typography::SectionDensity;
+pub use validation::{
+    ADR_0127_DARK_MAX_CHROMA_U8, ADR_0127_DARK_MIN_TRANSLUCENT_ALPHA,
+    ADR_0127_LIGHT_MIN_TRANSLUCENT_ALPHA, AccessibilityContext, DIAG_L0_CLAMPED,
+    DIAG_L1_DARK_HIGH_SAT_MUDDY, DIAG_L1_LOW_OPACITY_LOW_BLUR, DIAG_L1_METRICS_WRAP_OVERFLOW,
+    DIAG_L1_TAB_ACTIVE_CONTRAST, DIAG_L1_TEXT_CONTRAST, DIAG_L1_TRANSLUCENT_VISIBILITY,
+    DIAG_L1_UI_CONTRAST, DIAG_L2_A11Y_DEGRADED, DiagnosticSeverity, L1_LOW_BLUR_THRESHOLD,
+    L1_LOW_OPACITY_THRESHOLD, L1_MIN_DOCK_INNER_WIDTH, L1_MIN_PANEL_INNER_WIDTH, ThemeDiagnostic,
+    ThemeDiagnostics, ThemeValidationInput, ValidatedThemeResolution, WCAG_TEXT_CONTRAST_MIN,
+    WCAG_UI_CONTRAST_MIN, apply_l2_accessibility_degradation, clamp_floating_surface_recipe_l0,
+    resolve_and_validate, validate_floating_metrics, validate_only, wcag_contrast_ratio,
+};
 pub use win11::Win11AccentPalette;
 pub use zoom::{MAX_APP_ZOOM, MIN_APP_ZOOM, ZoomLayers};
 
