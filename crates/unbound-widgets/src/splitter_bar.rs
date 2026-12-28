@@ -317,7 +317,7 @@ pub fn emit_splitter_bar(
     };
 
     let mut primitives = Vec::with_capacity(4);
-    if desc.show_divider && divider.width() > 0.0 && divider.height() > 0.0 {
+    if (desc.show_divider || active) && divider.width() > 0.0 && divider.height() > 0.0 {
         primitives.push(surface(divider, 0.0, track, desc.z));
     }
 
@@ -527,6 +527,12 @@ impl SplitterBar {
     #[must_use]
     pub const fn with_idle_visible(mut self, idle_visible: bool) -> Self {
         self.desc.idle_visible = idle_visible;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_show_divider(mut self, show_divider: bool) -> Self {
+        self.desc.show_divider = show_divider;
         self
     }
 

@@ -1770,6 +1770,7 @@ pub struct AppRuntime<A: Application> {
     pub(crate) enter_key_suppressed_until_release: bool,
     pub(crate) context_menu_runtime_states: FxHashMap<u64, unbound_widgets::ContextMenuState>,
     pub(crate) collector: SceneCollector,
+    pub(crate) prev_frame_snapshot_source: unbound_widgets::SceneSnapshotSource,
     pub(crate) previous_primitives: Vec<GpuPrimitiveInstance>,
     pub(crate) previous_payloads: Vec<GpuPayload>,
     pub(crate) previous_inspector_params: Vec<unbound_gpu::GpuInspectorParams>,
@@ -7153,6 +7154,10 @@ impl<A: Application> AppRuntime<A> {
             self.scope_shortcut_contexts.clear();
             self.pointer_target_contexts.clear();
             self.asset_hub.begin_bc7_view_pass();
+            if convergence_pass == 0 && !self.collector.primitives.is_empty() {
+                self.prev_frame_snapshot_source
+                    .capture_from(&self.collector);
+            }
             self.collector.begin_frame(ROOT);
             self.compare_diff_params.clear();
             self.collector
@@ -7274,6 +7279,7 @@ impl<A: Application> AppRuntime<A> {
             self.last_frame_text_arena.clear();
             let mut view = ViewBuilder {
                 collector: &mut self.collector,
+                prev_frame_snapshot_source: &self.prev_frame_snapshot_source,
                 compare_diff_params: &mut self.compare_diff_params,
                 ctx: view_ctx,
                 world: &mut self.world,

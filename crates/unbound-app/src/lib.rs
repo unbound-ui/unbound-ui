@@ -401,14 +401,14 @@ pub use overlay_manager::OverlayManager;
 pub use panel_stack::{
     PANEL_STACK_EDGE_AUTOSCROLL_MARGIN_DP, PANEL_STACK_SIDEBAR_GAP, PanelBodySlotHeight,
     PanelLayoutInput, PanelStackBuilder, PanelStackConfig, PanelStackContextMenuCallback,
-    PanelStackHostMenuActionCallback, PanelStackLayoutPlan, PanelStackResizeDrag,
-    PanelStackResizeOp, PanelStackRuntimeState, compute_panel_stack_ghost_bar_rect,
-    compute_panel_stack_insertion_line_rect, compute_panel_stack_layout,
-    panel_stack_body_inner_key, panel_stack_body_slot_key, panel_stack_context_menu_key,
-    panel_stack_ghost_overlay_key, panel_stack_header_chevron_key, panel_stack_header_main_key,
-    panel_stack_header_row_key, panel_stack_header_trailing_key, panel_stack_insertion_line_key,
-    panel_stack_item_key, panel_stack_live_region_key, panel_stack_scroll_key,
-    panel_stack_splitter_key,
+    PanelStackHostMenuActionCallback, PanelStackLayoutPlan, PanelStackOverflowPolicy,
+    PanelStackResizeDrag, PanelStackResizeOp, PanelStackRuntimeState,
+    compute_panel_stack_ghost_bar_rect, compute_panel_stack_insertion_line_rect,
+    compute_panel_stack_layout, compute_panel_stack_layout_with_policy, panel_stack_body_inner_key,
+    panel_stack_body_slot_key, panel_stack_context_menu_key, panel_stack_ghost_overlay_key,
+    panel_stack_header_chevron_key, panel_stack_header_main_key, panel_stack_header_row_key,
+    panel_stack_header_trailing_key, panel_stack_insertion_line_key, panel_stack_item_key,
+    panel_stack_live_region_key, panel_stack_scroll_key, panel_stack_splitter_key,
 };
 pub use performance::{
     DISPLAY_THROTTLE_MS, DroppedFrameSpike, FrameTelemetryInput, IDLE_WAKE_THRESHOLD_MS,

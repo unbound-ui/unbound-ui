@@ -1115,6 +1115,7 @@ pub struct ScrollScopeBeginSpec {
     pub viewport_depth_z: u16,
     pub scrollbar_host_rect: Option<Rect>,
     pub scrollbar_host_node: Option<NodeId>,
+    pub overscroll_behavior: unbound_widgets::OverscrollBehavior,
 }
 
 #[derive(Clone, Debug)]
@@ -1758,6 +1759,7 @@ impl ActiveContentAnimations {
 
 pub struct ViewBuilder<'a> {
     pub(crate) collector: &'a mut SceneCollector,
+    pub(crate) prev_frame_snapshot_source: &'a unbound_widgets::SceneSnapshotSource,
     pub(crate) compare_diff_params: &'a mut Vec<unbound_gpu::GpuCompareDiffParams>,
     pub ctx: ViewContext,
     pub(crate) world: &'a mut UiWorld,

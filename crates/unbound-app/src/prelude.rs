@@ -33,12 +33,13 @@ pub use crate::multi_window_workspace_host::MultiWindowWorkspaceHost;
 pub use crate::panel_stack::{
     PANEL_STACK_EDGE_AUTOSCROLL_MARGIN_DP, PANEL_STACK_SIDEBAR_GAP, PanelBodySlotHeight,
     PanelLayoutInput, PanelStackBuilder, PanelStackConfig, PanelStackContextMenuCallback,
-    PanelStackHostMenuActionCallback, PanelStackLayoutPlan, PanelStackRuntimeState,
-    compute_panel_stack_ghost_bar_rect, compute_panel_stack_insertion_line_rect,
-    compute_panel_stack_layout, panel_stack_body_inner_key, panel_stack_body_slot_key,
-    panel_stack_context_menu_key, panel_stack_ghost_overlay_key, panel_stack_header_main_key,
-    panel_stack_header_row_key, panel_stack_header_trailing_key, panel_stack_insertion_line_key,
-    panel_stack_item_key, panel_stack_live_region_key, panel_stack_scroll_key,
+    PanelStackHostMenuActionCallback, PanelStackLayoutPlan, PanelStackOverflowPolicy,
+    PanelStackRuntimeState, compute_panel_stack_ghost_bar_rect,
+    compute_panel_stack_insertion_line_rect, compute_panel_stack_layout,
+    panel_stack_body_inner_key, panel_stack_body_slot_key, panel_stack_context_menu_key,
+    panel_stack_ghost_overlay_key, panel_stack_header_main_key, panel_stack_header_row_key,
+    panel_stack_header_trailing_key, panel_stack_insertion_line_key, panel_stack_item_key,
+    panel_stack_live_region_key, panel_stack_scroll_key,
 };
 pub use crate::prompt_decisions::{
     PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
@@ -383,7 +384,7 @@ pub use unbound_widgets::{
     LinearOrderNode, LinearOrderOverlay, PersistedReorderLayout, ReorderLayoutOverlay, ReorderNode,
     SanitizeConfig, UserGroupKind,
 };
-pub use unbound_widgets::{PersistKey, ScrollPersistence};
+pub use unbound_widgets::{OverscrollBehavior, PersistKey, ScrollPersistence};
 
 pub use unbound_widgets::{
     MEDIA_DEFAULT_FPS, MEDIA_DEFAULT_PLAYBACK_RATES, MEDIA_DEFAULT_STEP_SECONDS, MEDIA_PREVIEW_GAP,

@@ -251,6 +251,244 @@ fn transform_clip_by_affine(mut clip: GpuClipNode, affine: &Affine2) -> GpuClipN
     clip
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct SceneSnapshotSource {
+    primitives: Vec<GpuPrimitiveInstance>,
+    transforms: Vec<GpuTransform>,
+    clips: Vec<GpuClipNode>,
+    payloads: Vec<GpuPayload>,
+    node_spans: FxHashMap<u64, (u32, u32)>,
+    scroll_clip_indices: Vec<u32>,
+}
+
+impl SceneSnapshotSource {
+    pub fn capture_from(&mut self, collector: &SceneCollector) {
+        self.primitives.clear();
+        self.primitives.extend_from_slice(&collector.primitives);
+        self.transforms.clear();
+        self.transforms.extend_from_slice(&collector.transforms);
+        self.clips.clear();
+        self.clips.extend_from_slice(&collector.clips);
+        self.payloads.clear();
+        self.payloads.extend_from_slice(&collector.payloads);
+        self.node_spans.clear();
+        self.node_spans
+            .extend(collector.node_spans.iter().map(|(&k, &v)| (k, v)));
+        self.scroll_clip_indices.clear();
+        self.scroll_clip_indices.extend(
+            collector
+                .scroll_areas
+                .iter()
+                .map(|area| area.clip_idx)
+                .filter(|&idx| idx != CLIP_NONE),
+        );
+    }
+
+    pub fn clear(&mut self) {
+        self.primitives.clear();
+        self.transforms.clear();
+        self.clips.clear();
+        self.payloads.clear();
+        self.node_spans.clear();
+        self.scroll_clip_indices.clear();
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.primitives.is_empty()
+    }
+
+    #[must_use]
+    pub fn extract_subtree_snapshot(
+        &self,
+        root_key: u64,
+        subtree_keys: &[u64],
+    ) -> Option<ElementPrimitiveSnapshot> {
+        extract_subtree_snapshot_from_parts(
+            &self.primitives,
+            &self.transforms,
+            &self.clips,
+            &self.payloads,
+            &self.node_spans,
+            &self.scroll_clip_indices,
+            root_key,
+            subtree_keys,
+        )
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "内部快照提取共享分片借用避免构造临时中间结构"
+)]
+fn extract_subtree_snapshot_from_parts(
+    primitives: &[GpuPrimitiveInstance],
+    transforms: &[GpuTransform],
+    clips: &[GpuClipNode],
+    payloads: &[GpuPayload],
+    node_spans: &FxHashMap<u64, (u32, u32)>,
+    scroll_clip_indices: &[u32],
+    root_key: u64,
+    subtree_keys: &[u64],
+) -> Option<ElementPrimitiveSnapshot> {
+    let mut seen_spans = FxHashSet::default();
+    let mut spans: Vec<(u32, u32)> = Vec::new();
+    for &k in subtree_keys {
+        if let Some(&(start, end)) = node_spans.get(&k)
+            && start < end
+            && seen_spans.insert((start, end))
+        {
+            spans.push((start, end));
+        }
+    }
+    if spans.is_empty() {
+        return None;
+    }
+    spans.sort_unstable_by_key(|&(start, _)| start);
+
+    let mut raw_prims = Vec::new();
+    for &(start, end) in &spans {
+        let s = usize::try_from(start).ok()?;
+        let e = usize::try_from(end).ok()?;
+        if let Some(slice) = primitives.get(s..e) {
+            raw_prims.extend_from_slice(slice);
+        }
+    }
+    if raw_prims.is_empty() {
+        return None;
+    }
+
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for prim in &raw_prims {
+        let mut r = Rect::new(
+            prim.local_pos[0],
+            prim.local_pos[1],
+            prim.size[0].max(0.0),
+            prim.size[1].max(0.0),
+        );
+        let tf_idx = prim.transform_index();
+        if tf_idx != 0
+            && let Some(tf) = transforms.get(tf_idx as usize)
+        {
+            r = tf.to_affine().transform_rect_bounds(&r);
+        }
+        min_x = min_x.min(r.origin.x);
+        min_y = min_y.min(r.origin.y);
+        max_x = max_x.max(r.max().x);
+        max_y = max_y.max(r.max().y);
+    }
+    if !min_x.is_finite() || !min_y.is_finite() {
+        return None;
+    }
+    let source_bounds = Rect::new(
+        min_x,
+        min_y,
+        (max_x - min_x).max(0.0),
+        (max_y - min_y).max(0.0),
+    );
+    let origin = Vec2::new(source_bounds.origin.x, source_bounds.origin.y);
+
+    let mut ancestor_clips = FxHashSet::default();
+    for &clip_idx in scroll_clip_indices {
+        if clip_idx != CLIP_NONE {
+            ancestor_clips.insert(clip_idx);
+        }
+    }
+    let outer_clip_idx = node_spans
+        .get(&root_key)
+        .copied()
+        .filter(|&(start, end)| start < end)
+        .or_else(|| spans.first().copied())
+        .and_then(|(start, end)| {
+            if start < end {
+                primitives
+                    .get(start as usize)
+                    .map(|p| p.clip_idx)
+                    .filter(|&c| c != CLIP_NONE)
+            } else {
+                None
+            }
+        });
+    if let Some(outer_idx) = outer_clip_idx {
+        ancestor_clips.insert(outer_idx);
+    }
+    let outer_clip_node = outer_clip_idx.and_then(|idx| clips.get(idx as usize));
+
+    let mut out_transforms = vec![GpuTransform::IDENTITY];
+    let mut tf_remap: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut out_clips = Vec::new();
+    let mut clip_remap: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut out_payloads = Vec::new();
+    let mut payload_remap: FxHashMap<u32, u32> = FxHashMap::default();
+
+    for prim in &mut raw_prims {
+        let raw_tf_idx = prim.transform_index();
+        if raw_tf_idx == 0 {
+            prim.local_pos[0] -= origin.x;
+            prim.local_pos[1] -= origin.y;
+        } else if let Some(&mapped) = tf_remap.get(&raw_tf_idx) {
+            let anim_bit = prim.transform_idx & TRANSFORM_ANIMATED_BIT;
+            prim.transform_idx = anim_bit | mapped;
+        } else if let Some(src_tf) = transforms.get(raw_tf_idx as usize) {
+            let mut tf = *src_tf;
+            tf.translation[0] -= origin.x;
+            tf.translation[1] -= origin.y;
+            let mapped = u32::try_from(out_transforms.len()).unwrap_or(TRANSFORM_INDEX_MASK)
+                & TRANSFORM_INDEX_MASK;
+            out_transforms.push(tf);
+            tf_remap.insert(raw_tf_idx, mapped);
+            let anim_bit = prim.transform_idx & TRANSFORM_ANIMATED_BIT;
+            prim.transform_idx = anim_bit | mapped;
+        } else {
+            prim.transform_idx = 0;
+            prim.local_pos[0] -= origin.x;
+            prim.local_pos[1] -= origin.y;
+        }
+
+        if prim.clip_idx != CLIP_NONE {
+            if ancestor_clips.contains(&prim.clip_idx) {
+                prim.clip_idx = CLIP_NONE;
+            } else if let Some(&mapped_clip) = clip_remap.get(&prim.clip_idx) {
+                prim.clip_idx = mapped_clip;
+            } else if let Some(&src_clip) = clips.get(prim.clip_idx as usize) {
+                let normalized =
+                    relax_and_normalize_clip(src_clip, outer_clip_node, source_bounds, origin);
+                let mapped_clip = u32::try_from(out_clips.len()).unwrap_or(CLIP_NONE - 1);
+                out_clips.push(normalized);
+                clip_remap.insert(prim.clip_idx, mapped_clip);
+                prim.clip_idx = mapped_clip;
+            } else {
+                prim.clip_idx = CLIP_NONE;
+            }
+        }
+
+        if WidgetOutput::primitive_uses_payload(prim) {
+            let src_idx = prim.extra_payload_idx;
+            if let Some(&mapped_pl) = payload_remap.get(&src_idx) {
+                prim.extra_payload_idx = mapped_pl;
+            } else if let Some(&src_pl) = payloads.get(src_idx as usize) {
+                let mapped_pl = u32::try_from(out_payloads.len()).unwrap_or(u32::MAX);
+                out_payloads.push(src_pl);
+                payload_remap.insert(src_idx, mapped_pl);
+                prim.extra_payload_idx = mapped_pl;
+            }
+        }
+    }
+
+    Some(ElementPrimitiveSnapshot {
+        primitives: raw_prims,
+        transforms: out_transforms,
+        clips: out_clips,
+        payloads: out_payloads,
+        size: Vec2::new(source_bounds.width(), source_bounds.height()),
+        source_bounds,
+        root_key,
+    })
+}
+
 impl SceneCollector {
     #[must_use]
     pub fn extract_subtree_snapshot(
@@ -258,163 +496,22 @@ impl SceneCollector {
         root_key: u64,
         subtree_keys: &[u64],
     ) -> Option<ElementPrimitiveSnapshot> {
-        let mut seen_spans = FxHashSet::default();
-        let mut spans: Vec<(u32, u32)> = Vec::new();
-        for &k in subtree_keys {
-            if let Some(&(start, end)) = self.node_spans.get(&k)
-                && start < end
-                && seen_spans.insert((start, end))
-            {
-                spans.push((start, end));
-            }
-        }
-        if spans.is_empty() {
-            return None;
-        }
-        spans.sort_unstable_by_key(|&(start, _)| start);
-
-        let mut raw_prims = Vec::new();
-        for &(start, end) in &spans {
-            let s = usize::try_from(start).ok()?;
-            let e = usize::try_from(end).ok()?;
-            if let Some(slice) = self.primitives.get(s..e) {
-                raw_prims.extend_from_slice(slice);
-            }
-        }
-        if raw_prims.is_empty() {
-            return None;
-        }
-
-        let mut min_x = f32::INFINITY;
-        let mut min_y = f32::INFINITY;
-        let mut max_x = f32::NEG_INFINITY;
-        let mut max_y = f32::NEG_INFINITY;
-        for prim in &raw_prims {
-            let mut r = Rect::new(
-                prim.local_pos[0],
-                prim.local_pos[1],
-                prim.size[0].max(0.0),
-                prim.size[1].max(0.0),
-            );
-            let tf_idx = prim.transform_index();
-            if tf_idx != 0
-                && let Some(tf) = self.transforms.get(tf_idx as usize)
-            {
-                r = tf.to_affine().transform_rect_bounds(&r);
-            }
-            min_x = min_x.min(r.origin.x);
-            min_y = min_y.min(r.origin.y);
-            max_x = max_x.max(r.max().x);
-            max_y = max_y.max(r.max().y);
-        }
-        if !min_x.is_finite() || !min_y.is_finite() {
-            return None;
-        }
-        let source_bounds = Rect::new(
-            min_x,
-            min_y,
-            (max_x - min_x).max(0.0),
-            (max_y - min_y).max(0.0),
-        );
-        let origin = Vec2::new(source_bounds.origin.x, source_bounds.origin.y);
-
-        let mut ancestor_clips = FxHashSet::default();
-        for area in &self.scroll_areas {
-            if area.clip_idx != CLIP_NONE {
-                ancestor_clips.insert(area.clip_idx);
-            }
-        }
-        let outer_clip_idx = self
-            .node_spans
-            .get(&root_key)
-            .copied()
-            .filter(|&(start, end)| start < end)
-            .or_else(|| spans.first().copied())
-            .and_then(|(start, end)| {
-                if start < end {
-                    self.primitives
-                        .get(start as usize)
-                        .map(|p| p.clip_idx)
-                        .filter(|&c| c != CLIP_NONE)
-                } else {
-                    None
-                }
-            });
-        if let Some(outer_idx) = outer_clip_idx {
-            ancestor_clips.insert(outer_idx);
-        }
-        let outer_clip_node = outer_clip_idx.and_then(|idx| self.clips.get(idx as usize));
-
-        let mut out_transforms = vec![GpuTransform::IDENTITY];
-        let mut tf_remap: FxHashMap<u32, u32> = FxHashMap::default();
-        let mut out_clips = Vec::new();
-        let mut clip_remap: FxHashMap<u32, u32> = FxHashMap::default();
-        let mut out_payloads = Vec::new();
-        let mut payload_remap: FxHashMap<u32, u32> = FxHashMap::default();
-
-        for prim in &mut raw_prims {
-            let raw_tf_idx = prim.transform_index();
-            if raw_tf_idx == 0 {
-                prim.local_pos[0] -= origin.x;
-                prim.local_pos[1] -= origin.y;
-            } else if let Some(&mapped) = tf_remap.get(&raw_tf_idx) {
-                let anim_bit = prim.transform_idx & TRANSFORM_ANIMATED_BIT;
-                prim.transform_idx = anim_bit | mapped;
-            } else if let Some(src_tf) = self.transforms.get(raw_tf_idx as usize) {
-                let mut tf = *src_tf;
-                tf.translation[0] -= origin.x;
-                tf.translation[1] -= origin.y;
-                let mapped = u32::try_from(out_transforms.len()).unwrap_or(TRANSFORM_INDEX_MASK)
-                    & TRANSFORM_INDEX_MASK;
-                out_transforms.push(tf);
-                tf_remap.insert(raw_tf_idx, mapped);
-                let anim_bit = prim.transform_idx & TRANSFORM_ANIMATED_BIT;
-                prim.transform_idx = anim_bit | mapped;
-            } else {
-                prim.transform_idx = 0;
-                prim.local_pos[0] -= origin.x;
-                prim.local_pos[1] -= origin.y;
-            }
-
-            if prim.clip_idx != CLIP_NONE {
-                if ancestor_clips.contains(&prim.clip_idx) {
-                    prim.clip_idx = CLIP_NONE;
-                } else if let Some(&mapped_clip) = clip_remap.get(&prim.clip_idx) {
-                    prim.clip_idx = mapped_clip;
-                } else if let Some(&src_clip) = self.clips.get(prim.clip_idx as usize) {
-                    let normalized =
-                        relax_and_normalize_clip(src_clip, outer_clip_node, source_bounds, origin);
-                    let mapped_clip = u32::try_from(out_clips.len()).unwrap_or(CLIP_NONE - 1);
-                    out_clips.push(normalized);
-                    clip_remap.insert(prim.clip_idx, mapped_clip);
-                    prim.clip_idx = mapped_clip;
-                } else {
-                    prim.clip_idx = CLIP_NONE;
-                }
-            }
-
-            if WidgetOutput::primitive_uses_payload(prim) {
-                let src_idx = prim.extra_payload_idx;
-                if let Some(&mapped_pl) = payload_remap.get(&src_idx) {
-                    prim.extra_payload_idx = mapped_pl;
-                } else if let Some(&src_pl) = self.payloads.get(src_idx as usize) {
-                    let mapped_pl = u32::try_from(out_payloads.len()).unwrap_or(u32::MAX);
-                    out_payloads.push(src_pl);
-                    payload_remap.insert(src_idx, mapped_pl);
-                    prim.extra_payload_idx = mapped_pl;
-                }
-            }
-        }
-
-        Some(ElementPrimitiveSnapshot {
-            primitives: raw_prims,
-            transforms: out_transforms,
-            clips: out_clips,
-            payloads: out_payloads,
-            size: Vec2::new(source_bounds.width(), source_bounds.height()),
-            source_bounds,
+        let scroll_clip_indices: Vec<u32> = self
+            .scroll_areas
+            .iter()
+            .map(|area| area.clip_idx)
+            .filter(|&idx| idx != CLIP_NONE)
+            .collect();
+        extract_subtree_snapshot_from_parts(
+            &self.primitives,
+            &self.transforms,
+            &self.clips,
+            &self.payloads,
+            &self.node_spans,
+            &scroll_clip_indices,
             root_key,
-        })
+            subtree_keys,
+        )
     }
 }
 

@@ -29,6 +29,7 @@ impl<A: Application> AppRuntime<A> {
             viewport_depth_z,
             scrollbar_host_rect,
             scrollbar_host_node,
+            overscroll_behavior,
         } = spec.as_ref();
         let rect = ctx.rect;
         let state = ctx.state;
@@ -61,8 +62,8 @@ impl<A: Application> AppRuntime<A> {
             let clamped = scroll_desc.clamp_offset(st.offset());
             if (clamped - st.offset()).length() > 0.01 {
                 st.jump_to(&scroll_desc, clamped);
+                st.reveal_scrollbar();
             }
-            st.reveal_scrollbar();
             st.clone()
         };
         let sv_layer = if ZResolver::is_portal(entry.z_base) {
@@ -96,6 +97,7 @@ impl<A: Application> AppRuntime<A> {
         .with_z(scroll_desc.z.saturating_add(1))
         .with_layer(sv_layer)
         .with_host_node(entry.node)
+        .with_overscroll_behavior(*overscroll_behavior)
         .with_synthesize_scrollbar(false);
         self.scroll_areas.push(sv_area);
         let mut sb_pressed = false;

@@ -12,11 +12,10 @@ use unbound_theme::{CornerRole, Token, typography};
 use unbound_widgets::OverlayEntry;
 use unbound_widgets::{
     AlertDesc, ButtonDesc, ButtonSize, ButtonVariant, REORDER_HANDLE_INSET_X,
-    REORDER_HANDLE_SLOT_HEIGHT, REORDER_HANDLE_SLOT_WIDTH, ReorderGhostBarWidget,
-    ReorderHandleSlotWidget, ReorderInsertionLineWidget, SelectDesc, Severity, ShellIconDesc,
-    SwitchDesc, TextInputDesc, reorder_ghost_overlay_key, reorder_handle_key,
-    reorder_insertion_line_key, reorder_item_scope_key, reorder_item_wrapper_key,
-    reorder_live_region_key,
+    REORDER_HANDLE_SLOT_HEIGHT, REORDER_HANDLE_SLOT_WIDTH, ReorderHandleSlotWidget,
+    ReorderInsertionLineWidget, SelectDesc, Severity, ShellIconDesc, SwitchDesc, TextInputDesc,
+    reorder_ghost_overlay_key, reorder_handle_key, reorder_insertion_line_key,
+    reorder_item_scope_key, reorder_item_wrapper_key, reorder_live_region_key,
 };
 
 use crate::event::{SettingsEvent, SettingsViewState};
@@ -1130,24 +1129,22 @@ pub(super) fn render_network_module(
                         if let Some(ghost_rect) = reorder_ctrl.ghost_bar_rect(list_rect.size.x) {
                             let ghost_key =
                                 reorder_ghost_overlay_key(SETTINGS_MIRROR_RULES_LIST_KEY);
-                            let ghost_entry = OverlayEntry::tooltip(
+                            let source_key = list_host.scoped_key(session.item_id);
+                            list_host.mount_drag_snapshot_preview_overlay(
                                 ghost_key,
                                 SETTINGS_MIRROR_RULES_LIST_KEY,
+                                &[source_key],
+                                1,
+                                session.pointer_pos,
                                 ghost_rect,
+                                session.ghost_title.clone(),
+                                None,
                             );
-                            let ghost_title = session.ghost_title.clone();
-                            list_host.overlay_layer(ghost_key, ghost_entry, |ov| {
-                                let mut desc = RawNodeDesc::container()
-                                    .width(Dim::percent(100.0))
-                                    .height(Dim::percent(100.0));
-                                desc.flex_shrink = 0.0;
-                                ov.add_with_layout(
-                                    mix_key(ghost_key, 0x1),
-                                    desc,
-                                    ReorderGhostBarWidget::new(ghost_title),
-                                );
-                            });
                         }
+                    } else {
+                        list_host.clear_drag_snapshot_preview(reorder_ghost_overlay_key(
+                            SETTINGS_MIRROR_RULES_LIST_KEY,
+                        ));
                     }
                                 });
                             },
