@@ -1,0 +1,1115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Unbound-UI 悬浮玻璃样式原型 (Prototype)</title>
+  <style>
+    :root {
+      --accent: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.18);
+      --accent-border: rgba(59, 130, 246, 0.42);
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Menlo, Consolas, monospace;
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    body {
+      position: relative;
+      background: #0d1017;
+      color: #f3f5f8;
+    }
+
+    #stage {
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+      transition: background 0.35s var(--ease-out);
+    }
+
+    .stage-layer {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.35s ease;
+    }
+    .stage-layer.active { opacity: 1; }
+
+    .stage-viewport {
+      background:
+        radial-gradient(circle at 62% 38%, rgba(56, 139, 253, 0.24), transparent 44%),
+        radial-gradient(circle at 28% 72%, rgba(16, 185, 129, 0.16), transparent 40%),
+        linear-gradient(160deg, #10141d 0%, #161c28 52%, #0e121a 100%);
+    }
+    .stage-viewport .grid-bg {
+      position: absolute;
+      inset: 0;
+      background-image:
+        linear-gradient(rgba(255,255,255,0.045) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,0.045) 1px, transparent 1px),
+        linear-gradient(rgba(255,255,255,0.09) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,0.09) 1px, transparent 1px);
+      background-size: 28px 28px, 28px 28px, 140px 140px, 140px 140px;
+      mask-image: radial-gradient(ellipse 80% 75% at 50% 50%, black 45%, transparent 100%);
+    }
+    .viewport-mesh {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-54%, -50%);
+      width: min(520px, 68vw);
+      height: min(360px, 48vh);
+    }
+
+    .stage-media {
+      background:
+        radial-gradient(circle at 22% 30%, #d97706 0%, transparent 45%),
+        radial-gradient(circle at 76% 24%, #2563eb 0%, transparent 48%),
+        radial-gradient(circle at 58% 80%, #be185d 0%, transparent 50%),
+        linear-gradient(135deg, #1b1526 0%, #111827 60%, #1c1917 100%);
+    }
+    .media-stage-content {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 44px;
+      padding: 80px 60px 120px;
+    }
+    .album-art {
+      width: 220px;
+      height: 220px;
+      border-radius: 18px;
+      background:
+        radial-gradient(circle at 30% 25%, #fde68a 0%, #f59e0b 28%, transparent 58%),
+        radial-gradient(circle at 75% 70%, #60a5fa 0%, #3b82f6 35%, transparent 65%),
+        linear-gradient(145deg, #1e1b4b, #312e81 55%, #0f172a);
+      box-shadow: 0 28px 64px rgba(0, 0, 0, 0.55);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      flex-shrink: 0;
+      position: relative;
+      overflow: hidden;
+    }
+    .album-art::after {
+      content: "";
+      position: absolute;
+      inset: 22px;
+      border-radius: 50%;
+      border: 1.5px solid rgba(255,255,255,0.22);
+      background: radial-gradient(circle, rgba(255,255,255,0.24) 0%, transparent 62%);
+    }
+    .lyrics-col {
+      max-width: 360px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .lyric-line {
+      font-size: 22px;
+      font-weight: 600;
+      line-height: 1.35;
+      color: rgba(255, 255, 255, 0.34);
+      letter-spacing: -0.02em;
+    }
+    .lyric-line.current {
+      color: rgba(255, 255, 255, 0.94);
+      font-size: 26px;
+    }
+
+    .stage-canvas {
+      background:
+        radial-gradient(circle at 18% 20%, rgba(59, 130, 246, 0.08), transparent 40%),
+        radial-gradient(circle at 82% 76%, rgba(236, 72, 153, 0.07), transparent 40%),
+        #f2f4f8;
+      color: #181a20;
+    }
+    .stage-canvas .dot-grid {
+      position: absolute;
+      inset: 0;
+      background-image: radial-gradient(rgba(15, 23, 42, 0.14) 1px, transparent 1px);
+      background-size: 22px 22px;
+    }
+    .canvas-artboard {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-56%, -50%);
+      width: min(620px, 72vw);
+      background: #ffffff;
+      border-radius: 16px;
+      padding: 36px 40px;
+      box-shadow: 0 18px 50px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.06);
+      color: #111827;
+    }
+    .canvas-artboard h2 { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 10px; }
+    .canvas-artboard p { font-size: 13.5px; line-height: 1.65; color: #4b5563; margin-bottom: 20px; }
+    .canvas-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    .canvas-swatch {
+      height: 86px; border-radius: 12px; padding: 12px;
+      display: flex; flex-direction: column; justify-content: flex-end;
+      font-size: 12px; font-weight: 600; color: #fff;
+    }
+
+    .stage-nodes { background: linear-gradient(180deg, #13161c 0%, #0f1217 100%); }
+    .stage-nodes .grid-fine {
+      position: absolute; inset: 0;
+      background-image:
+        linear-gradient(rgba(255,255,255,0.035) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,0.035) 1px, transparent 1px);
+      background-size: 24px 24px;
+    }
+    .node-mock {
+      position: absolute; width: 176px; border-radius: 10px;
+      background: #1b202b; border: 1px solid rgba(255,255,255,0.1);
+      box-shadow: 0 12px 28px rgba(0,0,0,0.4); overflow: hidden;
+    }
+    .node-mock-head {
+      padding: 7px 11px; font-size: 11px; font-weight: 600; color: #e5e7eb;
+      display: flex; align-items: center; gap: 6px; border-bottom: 1px solid rgba(255,255,255,0.07);
+    }
+    .node-dot { width: 7px; height: 7px; border-radius: 50%; }
+    .node-mock-body {
+      padding: 9px 11px; display: flex; flex-direction: column; gap: 6px;
+      font-size: 11px; color: #9ca3af; font-family: var(--font-mono);
+    }
+
+    .env-bar {
+      position: fixed; top: 14px; left: 16px; z-index: 40;
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+      max-width: calc(100vw - 32px);
+    }
+    .env-chip-group {
+      display: inline-flex; align-items: center; gap: 2px; padding: 3px;
+      border-radius: 9px; background: rgba(15, 18, 25, 0.78);
+      backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+    }
+    .env-btn {
+      border: none; background: transparent; color: rgba(255, 255, 255, 0.72);
+      font-size: 11.5px; font-weight: 500; padding: 5px 9px; border-radius: 6px;
+      cursor: pointer; transition: background 0.15s, color 0.15s;
+      white-space: nowrap; font-family: inherit;
+    }
+    .env-btn:hover { color: #fff; background: rgba(255,255,255,0.08); }
+    .env-btn.active { background: rgba(255,255,255,0.18); color: #fff; }
+    .env-btn.compare-on { background: #ef4444; color: #fff; }
+
+    #ui-layer { position: fixed; inset: 0; z-index: 20; pointer-events: none; }
+    #ui-layer > * { pointer-events: auto; }
+
+    .glass-surface {
+      position: relative;
+      transition: background 0.28s var(--ease-out), border-color 0.28s var(--ease-out),
+        border-radius 0.28s var(--ease-out), box-shadow 0.28s var(--ease-out),
+        backdrop-filter 0.28s var(--ease-out);
+    }
+
+    [data-variant="A"][data-theme="dark"] {
+      --g-bg: rgba(24, 27, 34, 0.66);
+      --g-bg-panel: rgba(22, 25, 32, 0.72);
+      --g-blur: blur(24px) saturate(165%);
+      --g-border: 1px solid rgba(255, 255, 255, 0.12);
+      --g-shadow: 0 18px 42px rgba(0, 0, 0, 0.44), 0 2px 8px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+      --g-bar-radius: 12px; --g-panel-radius: 14px; --g-ctrl-radius: 8px;
+      --g-text: #f3f6fa; --g-text-muted: rgba(235, 241, 250, 0.62); --g-divider: rgba(255, 255, 255, 0.09);
+      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(255, 255, 255, 0.10);
+      --g-ctrl-active-bg: rgba(59, 130, 246, 0.22); --g-ctrl-active-text: #93c5fd; --g-ctrl-active-border: rgba(96, 165, 250, 0.36);
+      --g-well-bg: rgba(255, 255, 255, 0.045); --g-well-border: rgba(255, 255, 255, 0.07);
+      --g-track: rgba(255, 255, 255, 0.14); --g-bar-pad: 5px; --g-ctrl-h: 32px;
+    }
+    [data-variant="A"][data-theme="light"] {
+      --g-bg: rgba(250, 251, 254, 0.72);
+      --g-bg-panel: rgba(250, 251, 254, 0.78);
+      --g-blur: blur(24px) saturate(175%);
+      --g-border: 1px solid rgba(255, 255, 255, 0.72);
+      --g-shadow: 0 14px 36px rgba(15, 23, 42, 0.13), 0 2px 6px rgba(15, 23, 42, 0.07), 0 0 0 1px rgba(15, 23, 42, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+      --g-bar-radius: 12px; --g-panel-radius: 14px; --g-ctrl-radius: 8px;
+      --g-text: #111827; --g-text-muted: rgba(17, 24, 39, 0.58); --g-divider: rgba(15, 23, 42, 0.09);
+      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(15, 23, 42, 0.065);
+      --g-ctrl-active-bg: rgba(37, 99, 235, 0.13); --g-ctrl-active-text: #1d4ed8; --g-ctrl-active-border: rgba(37, 99, 235, 0.28);
+      --g-well-bg: rgba(15, 23, 42, 0.038); --g-well-border: rgba(15, 23, 42, 0.06);
+      --g-track: rgba(15, 23, 42, 0.13); --g-bar-pad: 5px; --g-ctrl-h: 32px;
+    }
+
+    [data-variant="B"][data-theme="dark"] {
+      --g-bg: rgba(34, 37, 46, 0.56);
+      --g-bg-panel: rgba(30, 33, 42, 0.64);
+      --g-blur: blur(30px) saturate(185%);
+      --g-border: 1px solid rgba(255, 255, 255, 0.15);
+      --g-shadow: 0 22px 52px rgba(0, 0, 0, 0.38), 0 4px 12px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 -1px 0 rgba(255, 255, 255, 0.04);
+      --g-bar-radius: 999px; --g-panel-radius: 20px; --g-ctrl-radius: 999px;
+      --g-text: #f8fafc; --g-text-muted: rgba(241, 245, 249, 0.64); --g-divider: rgba(255, 255, 255, 0.10);
+      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(255, 255, 255, 0.11);
+      --g-ctrl-active-bg: rgba(255, 255, 255, 0.92); --g-ctrl-active-text: #0f172a; --g-ctrl-active-border: transparent;
+      --g-well-bg: rgba(0, 0, 0, 0.22); --g-well-border: rgba(255, 255, 255, 0.06);
+      --g-track: rgba(255, 255, 255, 0.16); --g-bar-pad: 6px; --g-ctrl-h: 34px;
+    }
+    [data-variant="B"][data-theme="light"] {
+      --g-bg: rgba(255, 255, 255, 0.66);
+      --g-bg-panel: rgba(255, 255, 255, 0.74);
+      --g-blur: blur(30px) saturate(190%);
+      --g-border: 1px solid rgba(255, 255, 255, 0.85);
+      --g-shadow: 0 20px 48px rgba(15, 23, 42, 0.12), 0 4px 12px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.06), inset 0 1px 1px rgba(255, 255, 255, 0.95);
+      --g-bar-radius: 999px; --g-panel-radius: 20px; --g-ctrl-radius: 999px;
+      --g-text: #0f172a; --g-text-muted: rgba(15, 23, 42, 0.56); --g-divider: rgba(15, 23, 42, 0.08);
+      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(15, 23, 42, 0.06);
+      --g-ctrl-active-bg: #111827; --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: transparent;
+      --g-well-bg: rgba(15, 23, 42, 0.055); --g-well-border: rgba(15, 23, 42, 0.04);
+      --g-track: rgba(15, 23, 42, 0.12); --g-bar-pad: 6px; --g-ctrl-h: 34px;
+    }
+
+    [data-variant="C"][data-theme="dark"] {
+      --g-bg: rgba(17, 19, 24, 0.78);
+      --g-bg-panel: rgba(15, 17, 22, 0.82);
+      --g-blur: blur(18px) saturate(140%);
+      --g-border: 1px solid rgba(255, 255, 255, 0.11);
+      --g-shadow: 0 12px 30px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+      --g-bar-radius: 8px; --g-panel-radius: 10px; --g-ctrl-radius: 5px;
+      --g-text: #eef1f6; --g-text-muted: rgba(203, 213, 225, 0.58); --g-divider: rgba(255, 255, 255, 0.08);
+      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(255, 255, 255, 0.09);
+      --g-ctrl-active-bg: var(--accent); --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: transparent;
+      --g-well-bg: rgba(255, 255, 255, 0.05); --g-well-border: rgba(255, 255, 255, 0.08);
+      --g-track: rgba(255, 255, 255, 0.10); --g-bar-pad: 4px; --g-ctrl-h: 28px;
+    }
+    [data-variant="C"][data-theme="light"] {
+      --g-bg: rgba(244, 246, 250, 0.84);
+      --g-bg-panel: rgba(244, 246, 250, 0.88);
+      --g-blur: blur(18px) saturate(145%);
+      --g-border: 1px solid rgba(15, 23, 42, 0.12);
+      --g-shadow: 0 10px 26px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      --g-bar-radius: 8px; --g-panel-radius: 10px; --g-ctrl-radius: 5px;
+      --g-text: #0f172a; --g-text-muted: rgba(15, 23, 42, 0.56); --g-divider: rgba(15, 23, 42, 0.10);
+      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(15, 23, 42, 0.07);
+      --g-ctrl-active-bg: var(--accent); --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: transparent;
+      --g-well-bg: rgba(15, 23, 42, 0.05); --g-well-border: rgba(15, 23, 42, 0.09);
+      --g-track: rgba(15, 23, 42, 0.10); --g-bar-pad: 4px; --g-ctrl-h: 28px;
+    }
+
+    [data-variant="D"][data-theme="dark"] {
+      --g-bg: rgba(36, 39, 46, 0.64);
+      --g-bg-panel: rgba(32, 35, 42, 0.70);
+      --g-blur: blur(26px) saturate(155%);
+      --g-border: 1px solid rgba(255, 255, 255, 0.11);
+      --g-shadow: 0 16px 38px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      --g-bar-radius: 10px; --g-panel-radius: 12px; --g-ctrl-radius: 6px;
+      --g-text: #f3f4f6; --g-text-muted: rgba(243, 244, 246, 0.64); --g-divider: rgba(255, 255, 255, 0.08);
+      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(255, 255, 255, 0.08);
+      --g-ctrl-active-bg: rgba(255, 255, 255, 0.10); --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: transparent;
+      --g-well-bg: rgba(255, 255, 255, 0.045); --g-well-border: rgba(255, 255, 255, 0.06);
+      --g-track: rgba(255, 255, 255, 0.15); --g-bar-pad: 5px; --g-ctrl-h: 32px;
+    }
+    [data-variant="D"][data-theme="light"] {
+      --g-bg: rgba(249, 249, 251, 0.76);
+      --g-bg-panel: rgba(247, 248, 251, 0.80);
+      --g-blur: blur(26px) saturate(165%);
+      --g-border: 1px solid rgba(0, 0, 0, 0.08);
+      --g-shadow: 0 14px 34px rgba(0, 0, 0, 0.11), 0 2px 5px rgba(0, 0, 0, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+      --g-bar-radius: 10px; --g-panel-radius: 12px; --g-ctrl-radius: 6px;
+      --g-text: #1b1b1f; --g-text-muted: rgba(27, 27, 31, 0.60); --g-divider: rgba(0, 0, 0, 0.075);
+      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(0, 0, 0, 0.048);
+      --g-ctrl-active-bg: rgba(0, 0, 0, 0.065); --g-ctrl-active-text: #111827; --g-ctrl-active-border: transparent;
+      --g-well-bg: rgba(255, 255, 255, 0.55); --g-well-border: rgba(0, 0, 0, 0.06);
+      --g-track: rgba(0, 0, 0, 0.14); --g-bar-pad: 5px; --g-ctrl-h: 32px;
+    }
+
+    [data-compare="true"][data-theme="dark"] {
+      --g-bg: rgba(44, 44, 44, 0.92); --g-bg-panel: rgba(44, 44, 44, 0.94); --g-blur: blur(16px);
+      --g-border: 1px solid rgba(255, 255, 255, 0.10); --g-shadow: 0 8px 20px rgba(0, 0, 0, 0.36);
+      --g-bar-radius: 8px; --g-panel-radius: 8px; --g-ctrl-radius: 4px;
+      --g-ctrl-bg: rgba(255, 255, 255, 0.065); --g-ctrl-border: rgba(255, 255, 255, 0.12);
+      --g-ctrl-hover: rgba(255, 255, 255, 0.11); --g-ctrl-active-bg: #60cdff;
+      --g-ctrl-active-text: #000000; --g-ctrl-active-border: #60cdff;
+      --g-well-bg: rgba(255, 255, 255, 0.05); --g-well-border: rgba(255, 255, 255, 0.11);
+      --g-bar-pad: 8px; --g-ctrl-h: 34px;
+    }
+    [data-compare="true"][data-theme="light"] {
+      --g-bg: rgba(249, 249, 249, 0.94); --g-bg-panel: rgba(249, 249, 249, 0.96); --g-blur: blur(16px);
+      --g-border: 1px solid rgba(0, 0, 0, 0.09); --g-shadow: 0 8px 20px rgba(0, 0, 0, 0.12);
+      --g-bar-radius: 8px; --g-panel-radius: 8px; --g-ctrl-radius: 4px;
+      --g-ctrl-bg: #ffffff; --g-ctrl-border: rgba(0, 0, 0, 0.14);
+      --g-ctrl-hover: #f3f3f3; --g-ctrl-active-bg: #005fb8;
+      --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: #005fb8;
+      --g-well-bg: #ffffff; --g-well-border: rgba(0, 0, 0, 0.12);
+      --g-bar-pad: 8px; --g-ctrl-h: 34px;
+    }
+
+    .floating-toolbar {
+      position: fixed; top: 64px; left: 50%; transform: translateX(-50%);
+      display: inline-flex; align-items: center; gap: 3px; padding: var(--g-bar-pad);
+      background: var(--g-bg); backdrop-filter: var(--g-blur); -webkit-backdrop-filter: var(--g-blur);
+      border: var(--g-border); border-radius: var(--g-bar-radius); box-shadow: var(--g-shadow);
+      color: var(--g-text); max-width: calc(100vw - 24px);
+    }
+    .tool-cluster { display: inline-flex; align-items: center; gap: 2px; transition: all 0.25s var(--ease-out); }
+    [data-variant="B"][data-compare="false"] .tool-cluster {
+      background: var(--g-well-bg); border: 1px solid var(--g-well-border); padding: 2px; border-radius: 999px;
+    }
+    [data-compare="true"] .tool-cluster { gap: 6px; }
+    .tool-sep { width: 1px; height: 18px; background: var(--g-divider); margin: 0 4px; flex-shrink: 0; }
+    [data-variant="B"][data-compare="false"] .tool-sep { display: none; }
+
+    .tool-btn {
+      position: relative; height: var(--g-ctrl-h); min-width: var(--g-ctrl-h); padding: 0 9px;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      border-radius: var(--g-ctrl-radius); border: 1px solid var(--g-ctrl-border);
+      background: var(--g-ctrl-bg); color: var(--g-text); font-size: 12.5px; font-weight: 500;
+      cursor: pointer; transition: all 0.16s var(--ease-out); font-family: inherit; white-space: nowrap;
+    }
+    .tool-btn svg {
+      width: 15px; height: 15px; stroke: currentColor; fill: none;
+      stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0;
+    }
+    .tool-btn:hover { background: var(--g-ctrl-hover); }
+    .tool-btn.active { background: var(--g-ctrl-active-bg); color: var(--g-ctrl-active-text); border-color: var(--g-ctrl-active-border); }
+    [data-variant="D"][data-compare="false"] .tool-btn.active::after {
+      content: ""; position: absolute; bottom: 2px; left: 50%; transform: translateX(-50%);
+      width: 14px; height: 2.5px; border-radius: 99px; background: var(--accent);
+    }
+    [data-variant="B"][data-compare="false"] .tool-btn.active { box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18); }
+    .kbd-hint { display: none; font-family: var(--font-mono); font-size: 9.5px; opacity: 0.55; margin-left: -2px; }
+    [data-variant="C"][data-compare="false"] .kbd-hint { display: inline; }
+
+    .toolbar-popover {
+      position: absolute; top: calc(100% + 8px); right: 0; width: 196px; padding: 6px;
+      background: var(--g-bg-panel); backdrop-filter: var(--g-blur); -webkit-backdrop-filter: var(--g-blur);
+      border: var(--g-border); border-radius: var(--g-panel-radius); box-shadow: var(--g-shadow);
+      color: var(--g-text); display: none; flex-direction: column; gap: 2px; z-index: 35;
+    }
+    .toolbar-popover.open { display: flex; }
+    .pop-item {
+      display: flex; align-items: center; justify-content: space-between; padding: 7px 10px;
+      border-radius: var(--g-ctrl-radius); border: 1px solid var(--g-ctrl-border);
+      background: var(--g-ctrl-bg); color: var(--g-text); font-size: 12px; cursor: pointer;
+      font-family: inherit; text-align: left;
+    }
+    .pop-item:hover { background: var(--g-ctrl-hover); }
+    .pop-item span.shortcut { font-family: var(--font-mono); font-size: 10.5px; color: var(--g-text-muted); }
+
+    .floating-panel {
+      position: fixed; top: 132px; right: 28px; width: 288px;
+      background: var(--g-bg-panel); backdrop-filter: var(--g-blur); -webkit-backdrop-filter: var(--g-blur);
+      border: var(--g-border); border-radius: var(--g-panel-radius); box-shadow: var(--g-shadow);
+      color: var(--g-text); overflow: hidden;
+    }
+    .panel-header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 12px 9px; border-bottom: 1px solid var(--g-divider); cursor: grab;
+    }
+    .panel-header:active { cursor: grabbing; }
+    .panel-title-wrap { display: flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; letter-spacing: -0.01em; }
+    .drag-dots { display: grid; grid-template-columns: repeat(2, 3px); gap: 2.5px; opacity: 0.42; }
+    .drag-dots span { width: 3px; height: 3px; border-radius: 50%; background: currentColor; }
+    .panel-badge {
+      font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 99px;
+      background: var(--g-well-bg); color: var(--g-text-muted); border: 1px solid var(--g-well-border);
+    }
+    .panel-body { padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+    .panel-section { display: flex; flex-direction: column; gap: 8px; transition: all 0.25s var(--ease-out); }
+    [data-variant="D"][data-compare="false"] .panel-section,
+    [data-variant="B"][data-compare="false"] .panel-section {
+      background: var(--g-well-bg); border: 1px solid var(--g-well-border);
+      border-radius: calc(var(--g-panel-radius) - 6px); padding: 10px;
+    }
+    [data-variant="A"][data-compare="false"] .panel-section + .panel-section,
+    [data-variant="C"][data-compare="false"] .panel-section + .panel-section {
+      padding-top: 10px; border-top: 1px solid var(--g-divider);
+    }
+    [data-compare="true"] .panel-section {
+      background: var(--g-well-bg); border: 1px solid var(--g-well-border); border-radius: 6px; padding: 10px;
+    }
+    .section-label { font-size: 11px; font-weight: 600; color: var(--g-text-muted); display: flex; align-items: center; justify-content: space-between; }
+
+    .seg-row {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; padding: 3px;
+      border-radius: var(--g-ctrl-radius); background: var(--g-well-bg); border: 1px solid var(--g-well-border);
+    }
+    [data-compare="true"] .seg-row { background: transparent; border: none; padding: 0; gap: 6px; }
+    .seg-btn {
+      position: relative; height: 26px; border-radius: calc(var(--g-ctrl-radius) - 2px);
+      border: 1px solid var(--g-ctrl-border); background: var(--g-ctrl-bg); color: var(--g-text-muted);
+      font-size: 11.5px; font-weight: 500; cursor: pointer; transition: all 0.15s; font-family: inherit;
+    }
+    .seg-btn:hover { color: var(--g-text); background: var(--g-ctrl-hover); }
+    .seg-btn.active { background: var(--g-ctrl-active-bg); color: var(--g-ctrl-active-text); border-color: var(--g-ctrl-active-border); }
+    [data-variant="B"][data-compare="false"] .seg-btn { border-radius: 999px; }
+    [data-variant="D"][data-compare="false"] .seg-btn.active::after {
+      content: ""; position: absolute; bottom: 2px; left: 50%; transform: translateX(-50%);
+      width: 14px; height: 2px; border-radius: 99px; background: var(--accent);
+    }
+
+    .slider-row { display: flex; flex-direction: column; gap: 5px; }
+    .slider-head { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--g-text); }
+    .slider-val { font-family: var(--font-mono); font-size: 11px; color: var(--g-text-muted); }
+    .range-wrap { position: relative; height: 20px; display: flex; align-items: center; }
+    .range-input { -webkit-appearance: none; appearance: none; width: 100%; height: 4px; border-radius: 99px; background: var(--g-track); outline: none; cursor: pointer; }
+    .range-input::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none; width: 13px; height: 13px; border-radius: 50%;
+      background: #ffffff; border: 2px solid var(--accent); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); transition: transform 0.12s;
+    }
+    .range-input::-webkit-slider-thumb:hover { transform: scale(1.15); }
+    [data-variant="C"][data-compare="false"] .range-wrap { height: 24px; }
+    [data-variant="C"][data-compare="false"] .range-input { height: 22px; border-radius: 5px; border: 1px solid var(--g-well-border); }
+    [data-variant="C"][data-compare="false"] .range-input::-webkit-slider-thumb { width: 3px; height: 14px; border-radius: 2px; border: none; background: #ffffff; }
+
+    .toggle-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; padding: 2px 0; }
+    .switch {
+      position: relative; width: 34px; height: 19px; border-radius: 99px;
+      border: 1px solid var(--g-divider); background: var(--g-track); cursor: pointer; transition: background 0.18s; padding: 0;
+    }
+    .switch::after {
+      content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px;
+      border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.3); transition: transform 0.18s var(--ease-out);
+    }
+    .switch.on { background: var(--accent); border-color: transparent; }
+    .switch.on::after { transform: translateX(15px); }
+
+    .swatch-row { display: flex; align-items: center; gap: 7px; }
+    .swatch-dot { width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; transition: transform 0.14s, border-color 0.14s; }
+    .swatch-dot:hover { transform: scale(1.12); }
+    .swatch-dot.active { border-color: var(--g-text); transform: scale(1.12); }
+
+    .floating-dock {
+      position: fixed; bottom: 86px; left: 24px; display: flex; align-items: center; gap: 10px;
+      padding: 8px 12px; background: var(--g-bg); backdrop-filter: var(--g-blur); -webkit-backdrop-filter: var(--g-blur);
+      border: var(--g-border); border-radius: var(--g-bar-radius); box-shadow: var(--g-shadow);
+      color: var(--g-text); min-width: 280px; max-width: calc(100vw - 48px);
+    }
+    .dock-thumb {
+      width: 34px; height: 34px; border-radius: calc(var(--g-ctrl-radius) + 1px);
+      background: linear-gradient(135deg, #f59e0b, #3b82f6 65%, #6366f1); flex-shrink: 0; border: 1px solid rgba(255,255,255,0.18);
+    }
+    .dock-meta { flex: 1; min-width: 0; }
+    .dock-title { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .dock-sub { font-size: 11px; color: var(--g-text-muted); display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+    .dock-progress { width: 72px; height: 3px; border-radius: 99px; background: var(--g-track); overflow: hidden; }
+    .dock-progress-fill { height: 100%; width: 44%; background: var(--accent); border-radius: 99px; transition: width 0.25s linear; }
+
+    .spec-card {
+      position: fixed; bottom: 86px; right: 28px; width: 288px;
+      background: rgba(13, 16, 23, 0.84); backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 255, 255, 0.13); border-radius: 12px;
+      color: #e5e7eb; font-size: 11.5px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42); overflow: hidden; z-index: 30;
+    }
+    .spec-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; cursor: pointer; border-bottom: 1px solid rgba(255,255,255,0.08); }
+    .spec-head strong { font-size: 11.5px; color: #fff; }
+    .spec-body { padding: 9px 12px 11px; display: flex; flex-direction: column; gap: 6px; }
+    .spec-card.collapsed .spec-body { display: none; }
+    .spec-desc { color: rgba(229, 231, 235, 0.78); line-height: 1.5; margin-bottom: 2px; }
+    .spec-grid { display: grid; grid-template-columns: 74px 1fr; gap: 4px 8px; font-family: var(--font-mono); font-size: 10.5px; }
+    .spec-k { color: #94a3b8; }
+    .spec-v { color: #f8fafc; }
+
+    .proto-switcher {
+      position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 60;
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 7px; border-radius: 999px;
+      background: #090b10; color: #ffffff; border: 1.5px solid rgba(255, 255, 255, 0.24);
+      box-shadow: 0 12px 34px rgba(0, 0, 0, 0.55);
+    }
+    .proto-tag {
+      font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+      padding: 3px 7px; border-radius: 999px; background: #f59e0b; color: #111827; margin-left: 2px;
+    }
+    .proto-arrow {
+      width: 28px; height: 28px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.08); color: #fff; font-size: 14px; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; transition: background 0.15s;
+    }
+    .proto-arrow:hover { background: rgba(255, 255, 255, 0.2); }
+    .proto-label { min-width: 196px; text-align: center; font-size: 12.5px; font-weight: 600; padding: 0 6px; white-space: nowrap; }
+    .proto-dots { display: inline-flex; gap: 4px; margin-right: 4px; }
+    .proto-dot { width: 6px; height: 6px; border-radius: 50%; background: rgba(255,255,255,0.28); border: none; cursor: pointer; padding: 0; }
+    .proto-dot.active { background: #ffffff; transform: scale(1.2); }
+
+    .proto-toast {
+      position: fixed; top: 16px; right: 16px; z-index: 70; padding: 8px 14px; border-radius: 9px;
+      background: rgba(15, 23, 42, 0.9); color: #fff; border: 1px solid rgba(255, 255, 255, 0.14);
+      font-size: 12px; opacity: 0; transform: translateY(-6px); pointer-events: none; transition: opacity 0.2s, transform 0.2s;
+    }
+    .proto-toast.show { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 820px) {
+      .floating-panel { right: 12px; top: 124px; width: 256px; }
+      .spec-card { display: none; }
+      .floating-dock { left: 12px; bottom: 76px; min-width: 230px; }
+      .tool-label { display: none; }
+      .media-stage-content { flex-direction: column; gap: 20px; }
+      .album-art { width: 140px; height: 140px; }
+      .lyric-line { font-size: 16px; }
+      .lyric-line.current { font-size: 19px; }
+    }
+  </style>
+</head>
+<body data-variant="A" data-theme="dark" data-compare="false">
+  <div id="stage">
+    <div class="stage-layer stage-viewport active" data-stage="viewport">
+      <div class="grid-bg"></div>
+      <svg class="viewport-mesh" viewBox="0 0 520 360" fill="none">
+        <defs>
+          <linearGradient id="gMesh1" x1="80" y1="40" x2="420" y2="310" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.55" />
+            <stop offset="55%" stop-color="#818cf8" stop-opacity="0.28" />
+            <stop offset="100%" stop-color="#34d399" stop-opacity="0.45" />
+          </linearGradient>
+        </defs>
+        <ellipse cx="260" cy="278" rx="160" ry="26" fill="rgba(0,0,0,0.34)" />
+        <polygon points="260,46 392,126 360,256 160,256 128,126" fill="url(#gMesh1)" stroke="rgba(255,255,255,0.34)" stroke-width="1.2" />
+        <line x1="260" y1="46" x2="260" y2="188" stroke="rgba(255,255,255,0.28)" stroke-width="1" />
+        <line x1="128" y1="126" x2="260" y2="188" stroke="rgba(255,255,255,0.25)" stroke-width="1" />
+        <line x1="392" y1="126" x2="260" y2="188" stroke="rgba(255,255,255,0.25)" stroke-width="1" />
+        <line x1="160" y1="256" x2="260" y2="188" stroke="rgba(255,255,255,0.2)" stroke-width="1" />
+        <line x1="360" y1="256" x2="260" y2="188" stroke="rgba(255,255,255,0.2)" stroke-width="1" />
+        <circle cx="260" cy="188" r="5" fill="#60a5fa" />
+        <line x1="260" y1="188" x2="328" y2="188" stroke="#ef4444" stroke-width="2" />
+        <line x1="260" y1="188" x2="260" y2="122" stroke="#22c55e" stroke-width="2" />
+        <line x1="260" y1="188" x2="218" y2="226" stroke="#3b82f6" stroke-width="2" />
+      </svg>
+    </div>
+
+    <div class="stage-layer stage-media" data-stage="media">
+      <div class="media-stage-content">
+        <div class="album-art"></div>
+        <div class="lyrics-col">
+          <div class="lyric-line">夜色穿过高架桥的玻璃幕墙</div>
+          <div class="lyric-line current">悬浮在光影与节奏之间</div>
+          <div class="lyric-line">每一层透明都保持清晰克制</div>
+          <div class="lyric-line">不喧宾夺主，却触手可及</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="stage-layer stage-canvas" data-stage="canvas">
+      <div class="dot-grid"></div>
+      <div class="canvas-artboard">
+        <h2>设计画布与浅色底板测试</h2>
+        <p>检验亮色与暗色玻璃悬浮层在高亮度白底、排版文字和饱和色块上方的轮廓清晰度与对比度，避免“白底上白玻璃边缘消失”的问题。</p>
+        <div class="canvas-cards">
+          <div class="canvas-swatch" style="background: linear-gradient(135deg, #2563eb, #60a5fa);">Accent Blue</div>
+          <div class="canvas-swatch" style="background: linear-gradient(135deg, #059669, #34d399);">Emerald Mint</div>
+          <div class="canvas-swatch" style="background: linear-gradient(135deg, #ea580c, #fb923c);">Warm Amber</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="stage-layer stage-nodes" data-stage="nodes">
+      <div class="grid-fine"></div>
+      <svg style="position:absolute;inset:0;width:100%;height:100%;" fill="none">
+        <path d="M 276 238 C 350 238, 360 318, 434 318" stroke="rgba(96,165,250,0.5)" stroke-width="2" />
+        <path d="M 276 392 C 355 392, 365 344, 434 344" stroke="rgba(52,211,153,0.45)" stroke-width="2" />
+        <path d="M 610 330 C 680 330, 690 264, 760 264" stroke="rgba(251,191,36,0.48)" stroke-width="2" />
+      </svg>
+      <div class="node-mock" style="left:100px;top:186px;">
+        <div class="node-mock-head"><span class="node-dot" style="background:#60a5fa;"></span>Backdrop Pass</div>
+        <div class="node-mock-body"><div>blur_radius: 24.0</div><div>saturate: 1.65</div></div>
+      </div>
+      <div class="node-mock" style="left:100px;top:340px;">
+        <div class="node-mock-head"><span class="node-dot" style="background:#34d399;"></span>Surface Tint</div>
+        <div class="node-mock-body"><div>opacity: 0.68</div><div>specular: 0.14</div></div>
+      </div>
+      <div class="node-mock" style="left:434px;top:266px;">
+        <div class="node-mock-head"><span class="node-dot" style="background:#f59e0b;"></span>Floating Composite</div>
+        <div class="node-mock-body"><div>tier: Island (20px)</div><div>chrome: Subtle</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="env-bar">
+    <div class="env-chip-group" role="group" aria-label="底层背景">
+      <button class="env-btn active" data-stage-btn="viewport">3D 视口</button>
+      <button class="env-btn" data-stage-btn="media">媒体舞台</button>
+      <button class="env-btn" data-stage-btn="canvas">浅色画布</button>
+      <button class="env-btn" data-stage-btn="nodes">节点图</button>
+    </div>
+    <div class="env-chip-group" role="group" aria-label="主题模式">
+      <button class="env-btn active" data-theme-btn="dark">暗色玻璃</button>
+      <button class="env-btn" data-theme-btn="light">亮色玻璃</button>
+    </div>
+    <div class="env-chip-group">
+      <button class="env-btn" id="compareBtn" title="切换对照：把未改造的固定布局 Fluent 控件直接塞进悬浮层">对比：原版固定控件</button>
+    </div>
+  </div>
+
+  <div id="ui-layer">
+    <div class="floating-toolbar glass-surface" id="floatingToolbar">
+      <div class="tool-cluster">
+        <button class="tool-btn active" data-tool="select" title="选择工具 (V)">
+          <svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 2-2 6z"/></svg>
+          <span class="tool-label">选择</span>
+          <span class="kbd-hint">V</span>
+        </button>
+        <button class="tool-btn" data-tool="move" title="平移视图 (H)">
+          <svg viewBox="0 0 24 24"><path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/></svg>
+          <span class="tool-label">平移</span>
+          <span class="kbd-hint">H</span>
+        </button>
+        <button class="tool-btn" data-tool="shape" title="绘制形状 (R)">
+          <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>
+          <span class="tool-label">形状</span>
+          <span class="kbd-hint">R</span>
+        </button>
+        <button class="tool-btn" data-tool="text" title="文本注释 (T)">
+          <svg viewBox="0 0 24 24"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></svg>
+          <span class="tool-label">文本</span>
+          <span class="kbd-hint">T</span>
+        </button>
+      </div>
+      <div class="tool-sep"></div>
+      <div class="tool-cluster">
+        <button class="tool-btn" id="snapBtn" title="吸附网格">
+          <svg viewBox="0 0 24 24"><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>
+        </button>
+        <button class="tool-btn" id="layerBtn" title="叠层透视">
+          <svg viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></svg>
+        </button>
+        <button class="tool-btn" id="moreBtn" title="更多操作">
+          <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>
+        </button>
+      </div>
+      <div class="toolbar-popover glass-surface" id="toolbarPopover">
+        <button class="pop-item" data-pop-action="重置面板位置"><span>重置悬浮面板位置</span><span class="shortcut">⌘0</span></button>
+        <button class="pop-item" data-pop-action="复制样式参数"><span>复制当前 Glass Token</span><span class="shortcut">⌘C</span></button>
+        <button class="pop-item" data-pop-action="切换对照模式"><span>切换原版控件对照</span><span class="shortcut">B</span></button>
+      </div>
+    </div>
+
+    <div class="floating-panel glass-surface" id="floatingPanel">
+      <div class="panel-header" id="panelDragHandle">
+        <div class="panel-title-wrap">
+          <div class="drag-dots"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+          <span>悬浮属性面板</span>
+        </div>
+        <span class="panel-badge" id="activeToolBadge">选择工具</span>
+      </div>
+      <div class="panel-body">
+        <div class="panel-section">
+          <div class="section-label"><span>混合模式</span><span id="blendLabel">正常</span></div>
+          <div class="seg-row" id="blendSeg">
+            <button class="seg-btn active" data-blend="正常">正常</button>
+            <button class="seg-btn" data-blend="滤色">滤色</button>
+            <button class="seg-btn" data-blend="叠加">叠加</button>
+          </div>
+        </div>
+        <div class="panel-section">
+          <div class="section-label"><span>光学参数（实时生效）</span></div>
+          <div class="slider-row">
+            <div class="slider-head"><span>模糊半径 Blur</span><span class="slider-val" id="blurVal">24px</span></div>
+            <div class="range-wrap"><input class="range-input" id="blurSlider" type="range" min="4" max="40" value="24" /></div>
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><span>表面不透明度 Tint</span><span class="slider-val" id="opacityVal">66%</span></div>
+            <div class="range-wrap"><input class="range-input" id="opacitySlider" type="range" min="25" max="92" value="66" /></div>
+          </div>
+        </div>
+        <div class="panel-section">
+          <div class="toggle-row">
+            <span>顶部微高光边（Specular）</span>
+            <button class="switch on" id="specularSwitch" aria-label="顶部微高光边"></button>
+          </div>
+          <div class="toggle-row">
+            <span>自动吸附边缘</span>
+            <button class="switch on" id="edgeSnapSwitch" aria-label="自动吸附边缘"></button>
+          </div>
+          <div class="toggle-row" style="padding-top:4px;">
+            <span>强调色</span>
+            <div class="swatch-row" id="accentSwatches">
+              <button class="swatch-dot active" data-accent="#3b82f6" style="background:#3b82f6;" aria-label="蓝"></button>
+              <button class="swatch-dot" data-accent="#10b981" style="background:#10b981;" aria-label="绿"></button>
+              <button class="swatch-dot" data-accent="#8b5cf6" style="background:#8b5cf6;" aria-label="紫"></button>
+              <button class="swatch-dot" data-accent="#f59e0b" style="background:#f59e0b;" aria-label="琥珀"></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="floating-dock glass-surface" id="floatingDock">
+      <div class="dock-thumb"></div>
+      <div class="dock-meta">
+        <div class="dock-title">Nocturne in Glass</div>
+        <div class="dock-sub">
+          <span id="playTime">01:42</span>
+          <div class="dock-progress"><div class="dock-progress-fill" id="progressFill"></div></div>
+          <span>03:54</span>
+        </div>
+      </div>
+      <button class="tool-btn" id="playBtn" title="播放/暂停" style="padding:0 8px;">
+        <svg id="playIcon" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg>
+      </button>
+      <button class="tool-btn" id="muteBtn" title="静音" style="padding:0 8px;">
+        <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+      </button>
+    </div>
+
+    <div class="spec-card" id="specCard">
+      <div class="spec-head" id="specToggle">
+        <strong id="specTitle">A · 光学建筑玻璃</strong>
+        <span id="specChevron" style="opacity:0.65;">收起 ▾</span>
+      </div>
+      <div class="spec-body">
+        <div class="spec-desc" id="specDesc"></div>
+        <div class="spec-grid" id="specGrid"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="proto-switcher" role="region" aria-label="原型方案切换栏">
+    <span class="proto-tag">Proto</span>
+    <button class="proto-arrow" id="prevVariantBtn" title="上一个方案 (←)">←</button>
+    <div class="proto-label" id="variantLabel">A (光学建筑玻璃)</div>
+    <div class="proto-dots" id="variantDots"></div>
+    <button class="proto-arrow" id="nextVariantBtn" title="下一个方案 (→)">→</button>
+  </div>
+
+  <div class="proto-toast" id="protoToast"></div>
+
+  <script>
+    const VARIANTS = [
+      {
+        key: "A",
+        name: "光学建筑玻璃",
+        desc: "冷静精准的现代工业玻璃：中圆角 + 双层边线（外暗切边 + 顶内微高光），内部控件彻底去框，靠悬停色块建立层次。",
+        defaultBlur: 24,
+        defaultOpacity: { dark: 66, light: 72 },
+        specs: [
+          ["圆角结构", "Toolbar 12px / Panel 14px"],
+          ["光学模糊", "blur(24px) saturate(165%)"],
+          ["边界处理", "外暗线 + 顶部 1px 冷白高光"],
+          ["内部控件", "去框 Subtle，选中轻主题底"]
+        ]
+      },
+      {
+        key: "B",
+        name: "悬浮柔光胶囊",
+        desc: "轻盈有呼吸感的雾面胶囊岛：全圆角工具条 + 内部凹槽分段（Pill Well），选中态化作饱满浮块；拒绝液态玻璃畸变。",
+        defaultBlur: 30,
+        defaultOpacity: { dark: 56, light: 66 },
+        specs: [
+          ["圆角结构", "Toolbar 999px / Panel 20px"],
+          ["光学模糊", "blur(30px) saturate(185%)"],
+          ["边界处理", "柔光外沿 + 大半径低浓投影"],
+          ["内部控件", "内嵌胶囊槽 + 高对比度浮块"]
+        ]
+      },
+      {
+        key: "C",
+        name: "烟熏精密仪表",
+        desc: "面向高密度专业工作台与 3D 视口：利落小圆角、28px 紧凑行高、整条填充式 Scrub 滑块与快捷键提示，压住一切杂乱底图。",
+        defaultBlur: 18,
+        defaultOpacity: { dark: 78, light: 84 },
+        specs: [
+          ["圆角结构", "Toolbar 8px / Panel 10px"],
+          ["光学模糊", "blur(18px) saturate(140%)"],
+          ["边界处理", "清晰硬朗外框 + 紧凑深投影"],
+          ["内部控件", "紧凑 28px + Scrub 填充滑块"]
+        ]
+      },
+      {
+        key: "D",
+        name: "叠层极简雾玻",
+        desc: "与 Fluent 2 固定窗口最无缝衔接的进化方案：外层磨砂壳 + 内层微雾托盘，保留 Fluent 底部强调指示条，同时彻底去框降噪。",
+        defaultBlur: 26,
+        defaultOpacity: { dark: 64, light: 76 },
+        specs: [
+          ["圆角结构", "Toolbar 10px / Panel 12px"],
+          ["光学模糊", "blur(26px) saturate(155%)"],
+          ["边界处理", "柔和轮廓 + 内嵌雾面分组盘"],
+          ["内部控件", "零边框 + Fluent Accent 指示条"]
+        ]
+      }
+    ];
+
+    const state = {
+      variantIdx: 0, theme: "dark", stage: "viewport", compare: false,
+      activeTool: "select", blend: "正常", specular: true, edgeSnap: true,
+      playing: false, progress: 44, muted: false, customBlur: null, customOpacity: null
+    };
+
+    const body = document.body;
+    const blurSlider = document.getElementById("blurSlider");
+    const opacitySlider = document.getElementById("opacitySlider");
+    const blurVal = document.getElementById("blurVal");
+    const opacityVal = document.getElementById("opacityVal");
+    const variantLabel = document.getElementById("variantLabel");
+    const variantDots = document.getElementById("variantDots");
+    const specTitle = document.getElementById("specTitle");
+    const specDesc = document.getElementById("specDesc");
+    const specGrid = document.getElementById("specGrid");
+    const compareBtn = document.getElementById("compareBtn");
+    const toastEl = document.getElementById("protoToast");
+    let toastTimer = null;
+
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove("show"), 1800);
+    }
+
+    function readInitialVariant() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const v = (params.get("variant") || "").toUpperCase();
+        const found = VARIANTS.findIndex(item => item.key === v);
+        if (found >= 0) state.variantIdx = found;
+      } catch (_) {}
+    }
+
+    function syncUrlVariant(key) {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set("variant", key);
+        window.history.replaceState({}, "", url.toString());
+      } catch (_) {}
+    }
+
+    function applyDynamicGlassOverrides() {
+      const surfaces = document.querySelectorAll(".glass-surface");
+      if (state.compare) {
+        surfaces.forEach(el => {
+          el.style.backdropFilter = ""; el.style.webkitBackdropFilter = "";
+          el.style.background = ""; el.style.boxShadow = "";
+        });
+        return;
+      }
+      const v = VARIANTS[state.variantIdx];
+      const blur = state.customBlur ?? v.defaultBlur;
+      const opacity = state.customOpacity ?? v.defaultOpacity[state.theme];
+      const sat = v.key === "B" ? 185 : v.key === "C" ? 140 : v.key === "D" ? 155 : 165;
+      const alpha = (opacity / 100).toFixed(2);
+      const panelAlpha = Math.min(0.95, (opacity + 6) / 100).toFixed(2);
+      const baseRgb = state.theme === "dark"
+        ? (v.key === "B" ? "34, 37, 46" : v.key === "C" ? "17, 19, 24" : v.key === "D" ? "36, 39, 46" : "24, 27, 34")
+        : (v.key === "B" ? "255, 255, 255" : v.key === "C" ? "244, 246, 250" : v.key === "D" ? "249, 249, 251" : "250, 251, 254");
+
+      surfaces.forEach(el => {
+        const isPanel = el.classList.contains("floating-panel") || el.classList.contains("toolbar-popover");
+        el.style.backdropFilter = `blur(${blur}px) saturate(${sat}%)`;
+        el.style.webkitBackdropFilter = `blur(${blur}px) saturate(${sat}%)`;
+        el.style.background = `rgba(${baseRgb}, ${isPanel ? panelAlpha : alpha})`;
+        if (!state.specular) {
+          el.style.boxShadow = state.theme === "dark"
+            ? "0 16px 38px rgba(0,0,0,0.44)"
+            : "0 14px 32px rgba(15,23,42,0.12), 0 0 0 1px rgba(15,23,42,0.08)";
+        } else {
+          el.style.boxShadow = "";
+        }
+      });
+
+      blurSlider.value = blur; opacitySlider.value = opacity;
+      blurVal.textContent = `${blur}px`; opacityVal.textContent = `${opacity}%`;
+    }
+
+    function renderVariant() {
+      const v = VARIANTS[state.variantIdx];
+      body.setAttribute("data-variant", v.key);
+      body.setAttribute("data-theme", state.theme);
+      body.setAttribute("data-compare", String(state.compare));
+      variantLabel.textContent = `${v.key} (${v.name})`;
+      specTitle.textContent = state.compare ? "对照基准 · 原版 Fluent 固定控件" : `${v.key} · ${v.name}`;
+      specDesc.textContent = state.compare
+        ? "未改造的固定布局组件直接放进悬浮层：每个按钮自带独立底色与 1px 边框，形成明显“框套框”和沉重感。"
+        : v.desc;
+      specGrid.innerHTML = (state.compare
+        ? [["常见问题","Box-in-Box 套娃边框"],["体积密度","偏胖 34px + 大内边距"],["材质通透","高不透明灰底，玻璃感弱"],["切换恢复","点击上方红色按钮退出对照"]]
+        : v.specs
+      ).map(([k, val]) => `<div class="spec-k">${k}</div><div class="spec-v">${val}</div>`).join("");
+      variantDots.innerHTML = VARIANTS.map((item, idx) =>
+        `<button class="proto-dot ${idx === state.variantIdx ? "active" : ""}" data-dot-idx="${idx}" title="${item.key}: ${item.name}"></button>`
+      ).join("");
+      compareBtn.classList.toggle("compare-on", state.compare);
+      syncUrlVariant(v.key);
+      applyDynamicGlassOverrides();
+    }
+
+    function stepVariant(delta) {
+      state.variantIdx = (state.variantIdx + delta + VARIANTS.length) % VARIANTS.length;
+      state.customBlur = null; state.customOpacity = null; state.compare = false;
+      renderVariant();
+    }
+
+    document.getElementById("prevVariantBtn").addEventListener("click", () => stepVariant(-1));
+    document.getElementById("nextVariantBtn").addEventListener("click", () => stepVariant(1));
+    variantDots.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-dot-idx]");
+      if (!btn) return;
+      state.variantIdx = Number(btn.getAttribute("data-dot-idx"));
+      state.customBlur = null; state.customOpacity = null; state.compare = false;
+      renderVariant();
+    });
+
+    document.addEventListener("keydown", (e) => {
+      const tag = (document.activeElement && document.activeElement.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || document.activeElement?.isContentEditable) return;
+      if (e.key === "ArrowLeft") { e.preventDefault(); stepVariant(-1); }
+      if (e.key === "ArrowRight") { e.preventDefault(); stepVariant(1); }
+      if (e.key.toLowerCase() === "b") { state.compare = !state.compare; renderVariant(); }
+    });
+
+    document.querySelectorAll("[data-stage-btn]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const target = btn.getAttribute("data-stage-btn");
+        state.stage = target;
+        document.querySelectorAll("[data-stage-btn]").forEach(b => b.classList.toggle("active", b === btn));
+        document.querySelectorAll(".stage-layer").forEach(layer => {
+          layer.classList.toggle("active", layer.getAttribute("data-stage") === target);
+        });
+        if (target === "canvas" && state.theme === "dark") {
+          state.theme = "light"; state.customOpacity = null;
+          document.querySelectorAll("[data-theme-btn]").forEach(b => b.classList.toggle("active", b.getAttribute("data-theme-btn") === "light"));
+          renderVariant();
+        } else if (target !== "canvas" && state.theme === "light") {
+          state.theme = "dark"; state.customOpacity = null;
+          document.querySelectorAll("[data-theme-btn]").forEach(b => b.classList.toggle("active", b.getAttribute("data-theme-btn") === "dark"));
+          renderVariant();
+        }
+      });
+    });
+
+    document.querySelectorAll("[data-theme-btn]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.theme = btn.getAttribute("data-theme-btn"); state.customOpacity = null;
+        document.querySelectorAll("[data-theme-btn]").forEach(b => b.classList.toggle("active", b === btn));
+        renderVariant();
+      });
+    });
+
+    compareBtn.addEventListener("click", () => {
+      state.compare = !state.compare; renderVariant();
+      showToast(state.compare ? "已切换为原版固定 Fluent 控件对照" : "已返回悬浮玻璃原型方案");
+    });
+
+    const toolNames = { select: "选择工具", move: "平移视图", shape: "形状绘制", text: "文本注释" };
+    document.querySelectorAll("[data-tool]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.activeTool = btn.getAttribute("data-tool");
+        document.querySelectorAll("[data-tool]").forEach(b => b.classList.toggle("active", b === btn));
+        document.getElementById("activeToolBadge").textContent = toolNames[state.activeTool];
+      });
+    });
+
+    document.getElementById("snapBtn").addEventListener("click", function() {
+      this.classList.toggle("active"); showToast(this.classList.contains("active") ? "网格吸附已开启" : "网格吸附已关闭");
+    });
+    document.getElementById("layerBtn").addEventListener("click", function() {
+      this.classList.toggle("active"); showToast(this.classList.contains("active") ? "叠层透视已开启" : "叠层透视已关闭");
+    });
+
+    const popover = document.getElementById("toolbarPopover");
+    document.getElementById("moreBtn").addEventListener("click", (e) => { e.stopPropagation(); popover.classList.toggle("open"); });
+    document.addEventListener("click", (e) => { if (!popover.contains(e.target) && e.target.id !== "moreBtn") popover.classList.remove("open"); });
+    popover.addEventListener("click", (e) => {
+      const item = e.target.closest("[data-pop-action]");
+      if (!item) return;
+      const act = item.getAttribute("data-pop-action");
+      popover.classList.remove("open");
+      if (act === "重置面板位置") {
+        const panel = document.getElementById("floatingPanel");
+        panel.style.left = ""; panel.style.top = "132px"; panel.style.right = "28px";
+        showToast("已重置悬浮面板位置");
+      } else if (act === "复制样式参数") {
+        const v = VARIANTS[state.variantIdx];
+        const txt = `Variant ${v.key} (${v.name}) | blur=${blurSlider.value}px | tint=${opacitySlider.value}% | theme=${state.theme}`;
+        try { navigator.clipboard?.writeText(txt); } catch (_) {}
+        showToast(`已复制：${txt}`);
+      } else if (act === "切换对照模式") {
+        state.compare = !state.compare; renderVariant();
+      }
+    });
+
+    document.getElementById("blendSeg").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-blend]");
+      if (!btn) return;
+      state.blend = btn.getAttribute("data-blend");
+      document.getElementById("blendLabel").textContent = state.blend;
+      document.querySelectorAll("#blendSeg .seg-btn").forEach(b => b.classList.toggle("active", b === btn));
+    });
+
+    blurSlider.addEventListener("input", () => { state.customBlur = Number(blurSlider.value); applyDynamicGlassOverrides(); });
+    opacitySlider.addEventListener("input", () => { state.customOpacity = Number(opacitySlider.value); applyDynamicGlassOverrides(); });
+
+    document.getElementById("specularSwitch").addEventListener("click", function() {
+      state.specular = !state.specular; this.classList.toggle("on", state.specular); applyDynamicGlassOverrides();
+    });
+    document.getElementById("edgeSnapSwitch").addEventListener("click", function() {
+      state.edgeSnap = !state.edgeSnap; this.classList.toggle("on", state.edgeSnap);
+    });
+
+    document.getElementById("accentSwatches").addEventListener("click", (e) => {
+      const dot = e.target.closest("[data-accent]");
+      if (!dot) return;
+      document.documentElement.style.setProperty("--accent", dot.getAttribute("data-accent"));
+      document.querySelectorAll(".swatch-dot").forEach(d => d.classList.toggle("active", d === dot));
+    });
+
+    (function setupDrag() {
+      const panel = document.getElementById("floatingPanel");
+      const handle = document.getElementById("panelDragHandle");
+      let dragging = false, startX = 0, startY = 0, origLeft = 0, origTop = 0;
+      handle.addEventListener("pointerdown", (e) => {
+        dragging = true;
+        const rect = panel.getBoundingClientRect();
+        panel.style.right = "auto"; panel.style.left = rect.left + "px"; panel.style.top = rect.top + "px";
+        origLeft = rect.left; origTop = rect.top; startX = e.clientX; startY = e.clientY;
+        handle.setPointerCapture(e.pointerId);
+      });
+      handle.addEventListener("pointermove", (e) => {
+        if (!dragging) return;
+        let nx = Math.max(10, Math.min(window.innerWidth - panel.offsetWidth - 10, origLeft + (e.clientX - startX)));
+        let ny = Math.max(58, Math.min(window.innerHeight - panel.offsetHeight - 72, origTop + (e.clientY - startY)));
+        panel.style.left = nx + "px"; panel.style.top = ny + "px";
+      });
+      handle.addEventListener("pointerup", () => { dragging = false; });
+    })();
+
+    let playInterval = null;
+    const playBtn = document.getElementById("playBtn");
+    const playIcon = document.getElementById("playIcon");
+    const progressFill = document.getElementById("progressFill");
+    const playTime = document.getElementById("playTime");
+
+    function updateTimeText() {
+      const totalSec = Math.round((state.progress / 100) * 234);
+      playTime.textContent = `${String(Math.floor(totalSec / 60)).padStart(2,"0")}:${String(totalSec % 60).padStart(2,"0")}`;
+      progressFill.style.width = `${state.progress}%`;
+    }
+
+    playBtn.addEventListener("click", () => {
+      state.playing = !state.playing; playBtn.classList.toggle("active", state.playing);
+      playIcon.innerHTML = state.playing
+        ? '<rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/>'
+        : '<polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/>';
+      clearInterval(playInterval);
+      if (state.playing) {
+        playInterval = setInterval(() => { state.progress = (state.progress + 1) % 100; updateTimeText(); }, 600);
+      }
+    });
+
+    document.getElementById("muteBtn").addEventListener("click", function() {
+      state.muted = !state.muted; this.classList.toggle("active", state.muted);
+      showToast(state.muted ? "已静音" : "已恢复声音");
+    });
+
+    const specCard = document.getElementById("specCard");
+    document.getElementById("specToggle").addEventListener("click", () => {
+      specCard.classList.toggle("collapsed");
+      document.getElementById("specChevron").textContent = specCard.classList.contains("collapsed") ? "展开 ▸" : "收起 ▾";
+    });
+
+    readInitialVariant();
+    renderVariant();
+    updateTimeText();
+  </script>
+</body>
+</html>
