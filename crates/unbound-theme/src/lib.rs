@@ -11,6 +11,7 @@ pub mod outline;
 pub mod presets;
 pub mod settings_model;
 pub mod snapping;
+pub mod store;
 pub mod surface;
 pub mod theme_file;
 pub mod transition;
@@ -93,6 +94,11 @@ pub use settings_model::{
     resolve_page_transparent_background,
 };
 pub use snapping::{edge_screen, edge_screen_snapped, jitter, snap_error, snap_screen};
+pub use store::{
+    DIAG_THEME_HYDRATE_FALLBACK_FUTURE_VERSION, DIAG_THEME_HYDRATE_FALLBACK_INVALID_JSON,
+    DIAG_THEME_HYDRATE_FALLBACK_MIGRATION_ERROR, ThemeDryRunOutcome, ThemeRevision, ThemeStore,
+    ThemeStoreError, ThemeStoreSnapshot, ThemeUpdateOutcome, safe_theme_file,
+};
 pub use surface::{
     OverlayElevationTier, SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle,
 };
