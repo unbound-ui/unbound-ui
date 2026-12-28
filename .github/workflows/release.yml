@@ -58,6 +58,7 @@ jobs:
       draft: ${{ inputs.draft || false }}
       dry_run: ${{ inputs.dry_run || false }}
       only_if_changed: ${{ github.event_name == 'schedule' }}
+      mode: desktop
       package_name: showcase
       binary_name: showcase
       archive_prefix: unbound-showcase
