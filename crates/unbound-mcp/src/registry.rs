@@ -84,6 +84,10 @@ pub trait ToolProvider: Send + Sync {
 
     fn list_tools(&self) -> Vec<McpToolSpec>;
 
+    fn resolve_tool_alias(&self, _name: &str) -> Option<String> {
+        None
+    }
+
     fn call_tool(&self, name: &str, arguments: Value) -> Result<ToolCallResult, JsonRpcError>;
 }
 
@@ -296,11 +300,25 @@ impl McpToolRegistry {
     #[must_use]
     pub fn resolve_tool(&self, name: &str) -> Option<(McpToolSpec, Arc<dyn ToolProvider>)> {
         let providers = self.providers_snapshot();
-        for provider in providers {
+        for provider in &providers {
             for mut spec in provider.list_tools() {
                 if spec.name == name {
                     apply_provider_defaults(&mut spec, provider.as_ref());
-                    return Some((spec, provider));
+                    return Some((spec, Arc::clone(provider)));
+                }
+            }
+        }
+        let dot_normalized = name.contains('.').then(|| name.replace('.', "_"));
+        for provider in providers {
+            let resolved_name = provider
+                .resolve_tool_alias(name)
+                .or_else(|| dot_normalized.clone());
+            if let Some(target_name) = resolved_name {
+                for mut spec in provider.list_tools() {
+                    if spec.name == target_name {
+                        apply_provider_defaults(&mut spec, provider.as_ref());
+                        return Some((spec, provider));
+                    }
                 }
             }
         }

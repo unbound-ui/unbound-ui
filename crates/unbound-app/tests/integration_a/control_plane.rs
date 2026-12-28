@@ -2336,12 +2336,12 @@ fn custom_commands_introspection_and_mcp_roundtrip() {
             .find(|t| t["name"] == json!(name))
             .unwrap_or_else(|| panic!("MCP tools/list missing `{name}`"))
     };
-    let stats_tool = find_tool("app.get_stats");
+    let stats_tool = find_tool("app_get_stats");
     assert_eq!(stats_tool["inputSchema"], stats_schema);
     assert_eq!(stats_tool["annotations"]["readOnlyHint"], json!(true));
     assert_eq!(stats_tool["annotations"]["destructiveHint"], json!(false));
 
-    let set_note_tool = find_tool("app.set_note");
+    let set_note_tool = find_tool("app_set_note");
     assert_eq!(set_note_tool["inputSchema"], set_note_schema);
     assert_eq!(set_note_tool["annotations"]["readOnlyHint"], json!(false));
     assert_eq!(
@@ -2349,10 +2349,15 @@ fn custom_commands_introspection_and_mcp_roundtrip() {
         json!(false)
     );
 
-    let reset_tool = find_tool("app.reset_all");
+    let reset_tool = find_tool("app_reset_all");
     assert_eq!(reset_tool["inputSchema"], reset_schema);
     assert_eq!(reset_tool["annotations"]["readOnlyHint"], json!(false));
     assert_eq!(reset_tool["annotations"]["destructiveHint"], json!(true));
+
+    assert!(
+        tools.iter().all(|t| t["name"] != json!("app.get_stats")),
+        "MCP tools/list must export dot-to-underscore names instead of raw dotted names"
+    );
 
     let parse_mcp_tool_payload = |body: &str| -> Value {
         let rpc: Value = serde_json::from_str(body).expect("mcp rpc json");
@@ -3051,14 +3056,21 @@ fn ui_control_tool_provider_gated_by_mcp_capability_tier() {
         .filter_map(|t| t["name"].as_str())
         .collect();
     assert!(
-        tool_names_off
-            .iter()
-            .all(|name| matches!(*name, "dnd_inject" | "clock_advance")),
+        tool_names_off.iter().all(|name| matches!(
+            *name,
+            "dnd_inject" | "clock_advance" | "job_status" | "job_list" | "job_cancel"
+        )),
         "UiControl tools must be hidden when tier is disabled: {body_list_off}"
     );
     gateway
         .mcp_policy()
         .disable_tier(&unbound_mcp::McpCapabilityTier::Admin);
+    gateway
+        .mcp_policy()
+        .disable_tier(&unbound_mcp::McpCapabilityTier::ReadOnly);
+    gateway
+        .mcp_policy()
+        .disable_tier(&unbound_mcp::McpCapabilityTier::Write);
     let (st_list_none, body_list_none) = raw_http_request(
         &addr,
         "POST",
@@ -3074,7 +3086,7 @@ fn ui_control_tool_provider_gated_by_mcp_capability_tier() {
             .as_array()
             .expect("tools array")
             .is_empty(),
-        "all tools must be hidden once both UiControl and Admin tiers are disabled: {body_list_none}"
+        "all tools must be hidden once UiControl, Admin, ReadOnly, and Write tiers are disabled: {body_list_none}"
     );
 
     let (st_call_off, body_call_off) = raw_http_request(
@@ -3489,4 +3501,496 @@ fn inspect_detects_a11y_missing_semantics_and_ignores_annotated_and_builtin_cont
         modal_a11y.is_empty(),
         "dismissible modal scrim must have zero a11y_missing_semantics: {modal_a11y:?}"
     );
+}
+
+#[test]
+fn issue_2973_command_risk_three_tier_mcp_policy_enforcement() {
+    use unbound_app::CommandRisk;
+    use unbound_app::capability::{CapabilitySpec, InvocationActor};
+
+    let dir = temp_runtime_dir("issue_2973_risk_tiers");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("risk-tier-test")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_transport(ControlPlaneTransport::LoopbackHttp)
+        .with_no_auth(true)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
+
+    gw.register_capability(
+        CapabilitySpec::new(
+            "notes.read",
+            "Read notes",
+            CommandRisk::ReadOnly,
+            json!({ "type": "object", "properties": {} }),
+        )
+        .expect("notes.read spec")
+        .with_alias("app.read_notes")
+        .expect("notes.read alias"),
+        Arc::new(
+            |ctx: &unbound_app::capability::InvocationContext, _params: Value| {
+                Ok(json!({ "op": "read", "actor": format!("{:?}", ctx.actor) }))
+            },
+        ),
+    )
+    .expect("register notes.read");
+    gw.register_capability(
+        CapabilitySpec::new(
+            "notes.write",
+            "Write note",
+            CommandRisk::Mutating,
+            json!({ "type": "object", "properties": {} }),
+        )
+        .expect("notes.write spec"),
+        Arc::new(
+            |_ctx: &unbound_app::capability::InvocationContext, _params: Value| {
+                Ok(json!({ "op": "write" }))
+            },
+        ),
+    )
+    .expect("register notes.write");
+    gw.register_capability(
+        CapabilitySpec::new(
+            "notes.purge",
+            "Purge all notes",
+            CommandRisk::Destructive,
+            json!({ "type": "object", "properties": {} }),
+        )
+        .expect("notes.purge spec"),
+        Arc::new(
+            |_ctx: &unbound_app::capability::InvocationContext, _params: Value| {
+                Ok(json!({ "op": "purge" }))
+            },
+        ),
+    )
+    .expect("register notes.purge");
+
+    let apply_tiers = |read_only: bool, write: bool, admin: bool| {
+        let section = unbound_settings_core::McpSection {
+            read_only_enabled: read_only,
+            write_enabled: write,
+            ui_control_enabled: false,
+            admin_enabled: admin,
+            ..Default::default()
+        };
+        gw.apply_mcp_settings(&section, None);
+    };
+
+    let mcp_call = |tool: &str| -> Value {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": tool, "arguments": {} }
+        });
+        let (st, body) = raw_http_request(
+            &addr,
+            "POST",
+            "/mcp",
+            Some(&addr),
+            None,
+            Some(&req.to_string()),
+        );
+        assert_eq!(st, 200);
+        serde_json::from_str(&body).expect("parse mcp json")
+    };
+
+    let mcp_list_names = || -> Vec<String> {
+        let (st, body) = raw_http_request(
+            &addr,
+            "POST",
+            "/mcp",
+            Some(&addr),
+            None,
+            Some(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#),
+        );
+        assert_eq!(st, 200);
+        let parsed: Value = serde_json::from_str(&body).expect("parse tools/list");
+        parsed["result"]["tools"]
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+
+    apply_tiers(true, false, false);
+    let ro_names = mcp_list_names();
+    assert!(ro_names.contains(&"notes_read".to_owned()));
+    assert!(!ro_names.contains(&"notes_write".to_owned()));
+    assert!(!ro_names.contains(&"notes_purge".to_owned()));
+    let ok_read = mcp_call("notes_read");
+    assert!(ok_read["error"].is_null());
+    let text = ok_read["result"]["content"][0]["text"]
+        .as_str()
+        .expect("read text");
+    let read_val: Value = serde_json::from_str(text).expect("read payload");
+    assert_eq!(
+        read_val["actor"],
+        json!(format!("{:?}", InvocationActor::Agent))
+    );
+    assert!(mcp_call("app.read_notes")["error"].is_null());
+    assert_eq!(mcp_call("notes_write")["error"]["code"], json!(-32001));
+    assert_eq!(mcp_call("notes_purge")["error"]["code"], json!(-32001));
+
+    apply_tiers(false, true, false);
+    let write_names = mcp_list_names();
+    assert!(!write_names.contains(&"notes_read".to_owned()));
+    assert!(write_names.contains(&"notes_write".to_owned()));
+    assert!(!write_names.contains(&"notes_purge".to_owned()));
+    assert_eq!(mcp_call("notes_read")["error"]["code"], json!(-32001));
+    assert_eq!(mcp_call("app.read_notes")["error"]["code"], json!(-32001));
+    assert!(mcp_call("notes_write")["error"].is_null());
+    assert_eq!(mcp_call("notes_purge")["error"]["code"], json!(-32001));
+
+    apply_tiers(false, false, true);
+    let admin_names = mcp_list_names();
+    assert!(!admin_names.contains(&"notes_read".to_owned()));
+    assert!(!admin_names.contains(&"notes_write".to_owned()));
+    assert!(admin_names.contains(&"notes_purge".to_owned()));
+    assert_eq!(mcp_call("notes_read")["error"]["code"], json!(-32001));
+    assert_eq!(mcp_call("notes_write")["error"]["code"], json!(-32001));
+    assert!(mcp_call("notes_purge")["error"].is_null());
+
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn issue_2973_unified_capability_bridge_non_app_namespace_and_errors() {
+    use unbound_app::CommandRisk;
+    use unbound_app::capability::{CapabilityError, CapabilitySpec, InvocationContext};
+
+    let dir = temp_runtime_dir("issue_2973_unified_bridge");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("unified-bridge-test")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_transport(ControlPlaneTransport::LoopbackHttp)
+        .with_no_auth(true)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
+
+    gw.register_capability(
+        CapabilitySpec::new(
+            "notes.create",
+            "Create a note item",
+            CommandRisk::Mutating,
+            json!({
+                "type": "object",
+                "required": ["title"],
+                "properties": { "title": { "type": "string" } }
+            }),
+        )
+        .expect("notes.create spec")
+        .with_group("notes")
+        .with_alias("app.create_note")
+        .expect("notes.create alias"),
+        Arc::new(|ctx: &InvocationContext, params: Value| {
+            let title = params
+                .get("title")
+                .and_then(Value::as_str)
+                .ok_or_else(|| CapabilityError::invalid_input("missing `title`"))?;
+            if title == "conflict" {
+                return Err(CapabilityError::revision_conflict(
+                    "stale revision",
+                    ctx.expected_revision,
+                    Some(2),
+                ));
+            }
+            Ok(json!({
+                "created": title,
+                "actor": format!("{:?}", ctx.actor),
+                "expectedRevision": ctx.expected_revision,
+            }))
+        }),
+    )
+    .expect("register notes.create");
+
+    let (st_cmds, body_cmds) = raw_http_request(&addr, "GET", "/commands", Some(&addr), None, None);
+    assert_eq!(st_cmds, 200, "GET /commands failed: {body_cmds}");
+    let cmds: Value = serde_json::from_str(&body_cmds).expect("parse commands");
+    let cmds_arr = cmds.as_array().expect("commands array");
+    let note_cmd = cmds_arr
+        .iter()
+        .find(|c| c["name"] == json!("notes.create"))
+        .expect("notes.create in GET /commands");
+    assert_eq!(note_cmd["mcpName"], json!("notes_create"));
+    assert_eq!(note_cmd["namespace"], json!("notes"));
+    assert_eq!(note_cmd["aliases"], json!(["app.create_note"]));
+    assert!(cmds_arr.iter().any(|c| c["name"] == json!("job.status")));
+    assert!(cmds_arr.iter().any(|c| c["name"] == json!("job.cancel")));
+    assert!(cmds_arr.iter().any(|c| c["name"] == json!("job.list")));
+
+    let (st_ext, body_ext) = raw_http_request(
+        &addr,
+        "POST",
+        "/ext/notes.create",
+        Some(&addr),
+        None,
+        Some(r#"{"params":{"title":"via-ext"},"expectedRevision":7}"#),
+    );
+    assert_eq!(st_ext, 200, "POST /ext/notes.create failed: {body_ext}");
+    let ext_json: Value = serde_json::from_str(&body_ext).expect("parse ext");
+    assert_eq!(ext_json["created"], json!("via-ext"));
+    assert_eq!(ext_json["actor"], json!("Cli"));
+    assert_eq!(ext_json["expectedRevision"], json!(7));
+
+    let (st_alias, body_alias) = raw_http_request(
+        &addr,
+        "POST",
+        "/ext",
+        Some(&addr),
+        None,
+        Some(r#"{"method":"app.create_note","params":{"title":"via-alias"}}"#),
+    );
+    assert_eq!(st_alias, 200, "POST /ext alias failed: {body_alias}");
+    let alias_json: Value = serde_json::from_str(&body_alias).expect("parse alias");
+    assert_eq!(alias_json["created"], json!("via-alias"));
+
+    let (st_run, body_run) = raw_http_request(
+        &addr,
+        "POST",
+        "/commands/run",
+        Some(&addr),
+        None,
+        Some(r#"{"id":"notes.create","params":{"title":"via-run"}}"#),
+    );
+    assert_eq!(st_run, 200, "POST /commands/run failed: {body_run}");
+    let run_json: Value = serde_json::from_str(&body_run).expect("parse run");
+    assert_eq!(run_json["created"], json!("via-run"));
+
+    let (st_conflict, body_conflict) = raw_http_request(
+        &addr,
+        "POST",
+        "/ext/notes.create",
+        Some(&addr),
+        None,
+        Some(r#"{"params":{"title":"conflict"},"expectedRevision":1}"#),
+    );
+    assert_eq!(
+        st_conflict, 409,
+        "conflict should return 409: {body_conflict}"
+    );
+    let conflict_json: Value = serde_json::from_str(&body_conflict).expect("parse conflict");
+    assert_eq!(conflict_json["code"], json!("revision_conflict"));
+    assert_eq!(conflict_json["jsonRpcCode"], json!(-32009));
+    assert_eq!(conflict_json["retryable"], json!(true));
+
+    let (st_mcp_err, body_mcp_err) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        None,
+        Some(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"notes_create","arguments":{"title":"conflict","expectedRevision":1}}}"#,
+        ),
+    );
+    assert_eq!(st_mcp_err, 200);
+    let mcp_err_rpc: Value = serde_json::from_str(&body_mcp_err).expect("parse mcp err");
+    assert_eq!(mcp_err_rpc["result"]["isError"], json!(true));
+    let mcp_err_text = mcp_err_rpc["result"]["content"][0]["text"]
+        .as_str()
+        .expect("mcp err text");
+    let mcp_err_payload: Value = serde_json::from_str(mcp_err_text).expect("mcp err payload");
+    assert_eq!(mcp_err_payload["code"], json!("revision_conflict"));
+    assert_eq!(mcp_err_payload["jsonRpcCode"], json!(-32009));
+
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn issue_2973_async_job_capability_lifecycle_over_http_and_mcp() {
+    use std::sync::{Mutex, mpsc};
+    use unbound_app::CommandRisk;
+    use unbound_app::capability::{CapabilitySpec, ExecutionMode, InvocationContext};
+
+    let dir = temp_runtime_dir("issue_2973_async_jobs");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("async-jobs-test")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_transport(ControlPlaneTransport::LoopbackHttp)
+        .with_no_auth(true)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
+
+    gw.register_async_capability(
+        CapabilitySpec::new(
+            "export.render_report",
+            "Generate async report",
+            CommandRisk::Mutating,
+            json!({
+                "type": "object",
+                "properties": { "name": { "type": "string" } }
+            }),
+        )
+        .expect("export.render_report spec")
+        .with_execution_mode(ExecutionMode::AsyncJob),
+        Arc::new(
+            |_ctx: &InvocationContext, params: Value, _cancel, reporter| {
+                reporter.set_progress(0.5);
+                reporter.set_stage("building");
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("default");
+                Ok(json!({ "report": format!("{name}.pdf") }))
+            },
+        ),
+    )
+    .expect("register export.render_report");
+
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let started_tx = Mutex::new(Some(started_tx));
+    gw.register_async_capability(
+        CapabilitySpec::new(
+            "export.slow_task",
+            "Cancellable slow async task",
+            CommandRisk::Mutating,
+            json!({ "type": "object", "properties": {} }),
+        )
+        .expect("export.slow_task spec")
+        .with_execution_mode(ExecutionMode::AsyncJob),
+        Arc::new(
+            move |_ctx: &InvocationContext, _params: Value, cancel, reporter| {
+                reporter.set_stage("waiting");
+                if let Ok(mut guard) = started_tx.lock()
+                    && let Some(tx) = guard.take()
+                {
+                    let _ = tx.send(());
+                }
+                for _ in 0..200 {
+                    if cancel.is_cancelled() {
+                        return Ok(json!({ "aborted": true }));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(json!({ "completed": true }))
+            },
+        ),
+    )
+    .expect("register export.slow_task");
+
+    let (st_submit, body_submit) = raw_http_request(
+        &addr,
+        "POST",
+        "/ext/export.render_report",
+        Some(&addr),
+        None,
+        Some(r#"{"params":{"name":"quarterly"}}"#),
+    );
+    assert_eq!(st_submit, 200, "submit async job failed: {body_submit}");
+    let handle: Value = serde_json::from_str(&body_submit).expect("parse job handle");
+    let job_id = handle["jobId"].as_str().expect("jobId string").to_owned();
+    assert_eq!(handle["capability"], json!("export.render_report"));
+
+    let mut final_status = Value::Null;
+    for _ in 0..100 {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "job_status", "arguments": { "job_id": job_id } }
+        });
+        let (st, body) = raw_http_request(
+            &addr,
+            "POST",
+            "/mcp",
+            Some(&addr),
+            None,
+            Some(&req.to_string()),
+        );
+        assert_eq!(st, 200);
+        let rpc: Value = serde_json::from_str(&body).expect("parse status rpc");
+        let text = rpc["result"]["content"][0]["text"]
+            .as_str()
+            .expect("status text");
+        let snap: Value = serde_json::from_str(text).expect("parse snapshot");
+        if snap["state"] == json!("succeeded") {
+            final_status = snap;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(final_status["state"], json!("succeeded"));
+    assert_eq!(final_status["result"], json!({ "report": "quarterly.pdf" }));
+
+    let (st_slow, body_slow) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        None,
+        Some(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"export_slow_task","arguments":{}}}"#,
+        ),
+    );
+    assert_eq!(st_slow, 200, "submit slow job via mcp failed: {body_slow}");
+    let slow_rpc: Value = serde_json::from_str(&body_slow).expect("parse slow rpc");
+    let slow_handle: Value = serde_json::from_str(
+        slow_rpc["result"]["content"][0]["text"]
+            .as_str()
+            .expect("slow handle text"),
+    )
+    .expect("parse slow handle");
+    let slow_id = slow_handle["jobId"]
+        .as_str()
+        .expect("slow jobId")
+        .to_owned();
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("slow job started");
+
+    let cancel_req = json!({ "params": { "job_id": slow_id } });
+    let (st_cancel, body_cancel) = raw_http_request(
+        &addr,
+        "POST",
+        "/ext/job.cancel",
+        Some(&addr),
+        None,
+        Some(&cancel_req.to_string()),
+    );
+    assert_eq!(st_cancel, 200, "job.cancel failed: {body_cancel}");
+
+    let mut cancelled_snap = Value::Null;
+    for _ in 0..100 {
+        let status_req = json!({ "params": { "job_id": slow_id } });
+        let (st, body) = raw_http_request(
+            &addr,
+            "POST",
+            "/ext/job.status",
+            Some(&addr),
+            None,
+            Some(&status_req.to_string()),
+        );
+        assert_eq!(st, 200);
+        let snap: Value = serde_json::from_str(&body).expect("parse slow status");
+        if snap["state"] == json!("cancelled") {
+            cancelled_snap = snap;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(cancelled_snap["state"], json!("cancelled"));
+
+    let (st_list, body_list) = raw_http_request(
+        &addr,
+        "POST",
+        "/ext/job.list",
+        Some(&addr),
+        None,
+        Some(r#"{"params":{}}"#),
+    );
+    assert_eq!(st_list, 200, "job.list failed: {body_list}");
+    let list_json: Value = serde_json::from_str(&body_list).expect("parse job.list");
+    let jobs_arr = list_json["jobs"].as_array().expect("jobs array");
+    assert!(jobs_arr.iter().any(|j| j["jobId"] == json!(job_id)));
+    assert!(jobs_arr.iter().any(|j| j["jobId"] == json!(slow_id)));
+
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Weak;
 
 use serde_json::{Value, json};
@@ -6,6 +7,7 @@ use unbound_mcp::{
     ToolProvider,
 };
 
+use crate::capability::{CapabilityError, CapabilitySpec, InvocationActor};
 use crate::gesture::StagedGestureAction;
 
 use super::bridge::BridgeCommand;
@@ -22,10 +24,47 @@ use super::render_protocol::{
     RenderSetDiagnosticModeRequest,
 };
 use super::server::{
-    GatewayState, execute_on_window, execute_screenshot, extract_optional_window_target,
-    extract_screenshot_scope, extract_window_target, list_commands_with_custom,
-    try_call_gateway_extension,
+    GatewayState, capability_error_payload, execute_on_window, execute_screenshot,
+    extract_optional_window_target, extract_screenshot_scope, extract_window_target,
+    list_commands_with_custom, try_call_gateway_extension, try_invoke_gateway_capability,
+    try_invoke_gateway_capability_spec,
 };
+
+#[must_use]
+pub const fn command_risk_to_mcp_tier(risk: CommandRisk) -> McpCapabilityTier {
+    match risk {
+        CommandRisk::ReadOnly => McpCapabilityTier::ReadOnly,
+        CommandRisk::Mutating => McpCapabilityTier::Write,
+        CommandRisk::Destructive => McpCapabilityTier::Admin,
+    }
+}
+
+#[must_use]
+pub fn capability_spec_to_mcp_tool(mcp_name: String, spec: &CapabilitySpec) -> McpToolSpec {
+    let input_schema = if spec.input_schema.is_object() {
+        spec.input_schema.clone()
+    } else {
+        json!({ "type": "object", "properties": {} })
+    };
+    let mut tool = McpToolSpec::new(
+        mcp_name,
+        format!("[risk: {}] {}", spec.risk.as_str(), spec.description),
+        input_schema,
+        command_risk_to_mcp_tier(spec.risk),
+    )
+    .with_annotations(ToolAnnotations {
+        read_only_hint: Some(spec.risk == CommandRisk::ReadOnly),
+        destructive_hint: Some(spec.risk == CommandRisk::Destructive),
+        ..Default::default()
+    });
+    if let Some(namespace) = spec.namespace() {
+        tool = tool.with_namespace(namespace);
+    }
+    if let Some(ref group) = spec.group {
+        tool = tool.with_group(group.clone());
+    }
+    tool
+}
 
 #[derive(Clone)]
 pub struct UiControlToolProvider {
@@ -54,29 +93,21 @@ impl ToolProvider for UiControlToolProvider {
 
     fn list_tools(&self) -> Vec<McpToolSpec> {
         let mut specs = builtin_ui_control_specs();
+        let builtin_names: HashSet<String> = specs.iter().map(|s| s.name.clone()).collect();
         if let Some(state) = self.state.upgrade() {
-            for cmd in state.custom_commands_snapshot() {
-                let input_schema = if cmd.params_schema.is_object() {
-                    cmd.params_schema
-                } else {
-                    json!({ "type": "object", "properties": {} })
-                };
-                specs.push(
-                    McpToolSpec::new(
-                        cmd.name,
-                        format!("[risk: {}] {}", cmd.risk.as_str(), cmd.description),
-                        input_schema,
-                        McpCapabilityTier::UiControl,
-                    )
-                    .with_annotations(ToolAnnotations {
-                        read_only_hint: Some(cmd.risk == CommandRisk::ReadOnly),
-                        destructive_hint: Some(cmd.risk == CommandRisk::Destructive),
-                        ..Default::default()
-                    }),
-                );
+            for (mcp_name, cap_spec) in state.mcp_capability_entries() {
+                if builtin_names.contains(&mcp_name) {
+                    continue;
+                }
+                specs.push(capability_spec_to_mcp_tool(mcp_name, &cap_spec));
             }
         }
         specs
+    }
+
+    fn resolve_tool_alias(&self, name: &str) -> Option<String> {
+        let state = self.state.upgrade()?;
+        state.resolve_mcp_tool_alias(name)
     }
 
     fn call_tool(&self, name: &str, arguments: Value) -> Result<ToolCallResult, JsonRpcError> {
@@ -696,6 +727,20 @@ fn call_ui_control_tool(
                 .map(str::to_owned)
                 .ok_or_else(|| JsonRpcError::invalid_params("missing `id`"))?;
             let settle = args.get("settle").and_then(Value::as_bool).unwrap_or(true);
+            let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
+            let expected_revision = args
+                .get("expectedRevision")
+                .or_else(|| args.get("expected_revision"))
+                .and_then(Value::as_u64);
+            if let Some(outcome) = try_invoke_gateway_capability(
+                state,
+                &id,
+                InvocationActor::Agent,
+                expected_revision,
+                &params,
+            ) {
+                return Ok(mcp_capability_result(outcome));
+            }
             mcp_window_call(state, &target, BridgeCommand::RunCommand { id, settle })
         }
         "call_extension" => {
@@ -706,6 +751,19 @@ fn call_ui_control_tool(
                 .ok_or_else(|| JsonRpcError::invalid_params("missing `method`"))?;
             let params = args.get("params").cloned().unwrap_or(Value::Null);
             let settle = args.get("settle").and_then(Value::as_bool).unwrap_or(true);
+            let expected_revision = args
+                .get("expectedRevision")
+                .or_else(|| args.get("expected_revision"))
+                .and_then(Value::as_u64);
+            if let Some(outcome) = try_invoke_gateway_capability(
+                state,
+                &method,
+                InvocationActor::Agent,
+                expected_revision,
+                &params,
+            ) {
+                return Ok(mcp_capability_result(outcome));
+            }
             if let Some(outcome) = try_call_gateway_extension(state, &method, &params) {
                 return Ok(ToolCallResult::from_json_result(outcome));
             }
@@ -1083,24 +1141,34 @@ fn call_ui_control_tool(
             Ok(ToolCallResult::json(&val))
         }
         other => {
-            let custom_spec = state
-                .custom_commands_snapshot()
-                .into_iter()
-                .find(|spec| spec.name == other);
-            if let Some(spec) = custom_spec {
-                let has_settle_prop = schema_declares_property(&spec.params_schema, "settle");
-                let has_window_prop = schema_declares_property(&spec.params_schema, "window");
-                let has_params_prop = schema_declares_property(&spec.params_schema, "params");
+            if let Some(spec) = state.resolve_capability_for_mcp(other) {
+                let has_settle_prop = schema_declares_property(&spec.input_schema, "settle");
+                let has_window_prop = schema_declares_property(&spec.input_schema, "window");
+                let has_params_prop = schema_declares_property(&spec.input_schema, "params");
+                let has_expected_rev_prop =
+                    schema_declares_property(&spec.input_schema, "expectedRevision")
+                        || schema_declares_property(&spec.input_schema, "expected_revision");
                 let settle = if has_settle_prop {
                     true
                 } else {
                     args.get("settle").and_then(Value::as_bool).unwrap_or(true)
                 };
+                let expected_revision = if has_expected_rev_prop {
+                    None
+                } else {
+                    args.get("expectedRevision")
+                        .or_else(|| args.get("expected_revision"))
+                        .and_then(Value::as_u64)
+                };
                 let is_envelope_only = args.as_object().is_some_and(|map| {
                     map.contains_key("params")
-                        && map
-                            .keys()
-                            .all(|k| k == "params" || k == "window" || k == "settle")
+                        && map.keys().all(|k| {
+                            k == "params"
+                                || k == "window"
+                                || k == "settle"
+                                || k == "expectedRevision"
+                                || k == "expected_revision"
+                        })
                 });
                 let params = if !has_params_prop && is_envelope_only {
                     args.get("params").cloned().unwrap_or(Value::Null)
@@ -1113,17 +1181,24 @@ fn call_ui_control_tool(
                         if !has_settle_prop {
                             map.remove("settle");
                         }
+                        if !has_expected_rev_prop {
+                            map.remove("expectedRevision");
+                            map.remove("expected_revision");
+                        }
                     }
                     obj
                 };
-                if let Some(outcome) = try_call_gateway_extension(state, other, &params) {
-                    return Ok(ToolCallResult::from_json_result(outcome));
+                let ctx = state.next_invocation_context(InvocationActor::Agent, expected_revision);
+                if let Some(outcome) =
+                    try_invoke_gateway_capability_spec(state, &spec, &ctx, &params)
+                {
+                    return Ok(mcp_capability_result(outcome));
                 }
                 mcp_window_call(
                     state,
                     &target,
                     BridgeCommand::CallExtension {
-                        method: other.to_owned(),
+                        method: spec.name,
                         params,
                         settle,
                     },
@@ -1176,5 +1251,19 @@ fn mcp_render_result(result: Result<Value, Box<RenderErrorPayload>>) -> ToolCall
     match result {
         Ok(val) => ToolCallResult::json(&val),
         Err(err) => mcp_render_error(&err),
+    }
+}
+
+fn mcp_capability_error(err: &CapabilityError) -> ToolCallResult {
+    let payload = capability_error_payload(err);
+    let text = serde_json::to_string_pretty(&payload)
+        .unwrap_or_else(|_| format!("{}: {}", err.code(), err.message()));
+    ToolCallResult::error(text)
+}
+
+fn mcp_capability_result(result: Result<Value, CapabilityError>) -> ToolCallResult {
+    match result {
+        Ok(val) => ToolCallResult::json(&val),
+        Err(err) => mcp_capability_error(&err),
     }
 }

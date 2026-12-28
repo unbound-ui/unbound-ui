@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -12,6 +12,10 @@ use unbound_mcp::{
     McpDispatcher, McpPolicyStore, McpToolRegistry, constant_time_eq, is_valid_ipc_host,
 };
 
+use crate::capability::{
+    CapabilityError, CapabilityHandler, CapabilityRegistry, CapabilityResult, CapabilitySpec,
+    ExecutionMode, InvocationActor, InvocationContext,
+};
 use crate::gesture::StagedGestureAction;
 use crate::testing::{DesktopCompositeMetadata, DesktopWindowCompositeEntry};
 
@@ -19,6 +23,7 @@ use super::bridge::{
     BridgeCommand, BridgeResponse, ControlBridge, DEFAULT_BRIDGE_TIMEOUT, encode_rgba_png,
 };
 use super::ipc::IpcListener;
+use super::jobs::{CancellationToken, JobManager, JobProgressReporter};
 use super::mcp_provider::parse_clipboard_request;
 use super::protocol::{
     ClipboardRequest, ConsoleEntryJson, ConsoleQueryResponse, ControlCommandSpec, ControlStatus,
@@ -43,6 +48,19 @@ pub type GatewayExtensionCallback = Arc<
         + Sync
         + 'static,
 >;
+
+pub type AsyncCapabilityHandler = Arc<
+    dyn Fn(&InvocationContext, Value, CancellationToken, JobProgressReporter) -> CapabilityResult
+        + Send
+        + Sync
+        + 'static,
+>;
+
+#[derive(Clone)]
+pub(crate) enum RegisteredCapabilityHandler {
+    Sync(Arc<dyn CapabilityHandler>),
+    Async(AsyncCapabilityHandler),
+}
 
 #[derive(Clone)]
 pub(crate) struct GatewayWindowEntry {
@@ -70,6 +88,10 @@ pub(crate) struct GatewayState {
     pub(crate) desktop_screenshot: Mutex<Option<DesktopScreenshotCallback>>,
     pub(crate) gateway_extension: RwLock<Option<GatewayExtensionCallback>>,
     pub(crate) custom_commands: Arc<RwLock<Vec<ControlCommandSpec>>>,
+    pub(crate) capability_registry: RwLock<CapabilityRegistry>,
+    pub(crate) capability_handlers: RwLock<HashMap<String, RegisteredCapabilityHandler>>,
+    pub(crate) job_manager: JobManager,
+    pub(crate) next_invocation_id: AtomicU64,
     pub(crate) repro_steps: Mutex<Vec<ReproStep>>,
     pub(crate) mcp_registry: Arc<McpToolRegistry>,
     pub(crate) mcp_policy: McpPolicyStore,
@@ -99,11 +121,75 @@ impl GatewayState {
             .and_then(|guard| guard.clone())
     }
 
+    pub(crate) fn init_builtin_jobs(
+        registry: &mut CapabilityRegistry,
+        handlers: &mut HashMap<String, RegisteredCapabilityHandler>,
+        job_manager: &JobManager,
+    ) {
+        let _ = job_manager.register_builtin_capabilities(registry);
+        for (name, handler) in job_manager.builtin_handlers() {
+            handlers.insert(name.to_owned(), RegisteredCapabilityHandler::Sync(handler));
+        }
+    }
+
     pub(crate) fn custom_commands_snapshot(&self) -> Vec<ControlCommandSpec> {
         self.custom_commands
             .read()
             .map(|g| g.clone())
             .unwrap_or_default()
+    }
+
+    pub(crate) fn capability_specs_snapshot(&self) -> Vec<CapabilitySpec> {
+        self.capability_registry
+            .read()
+            .map(|reg| reg.list().into_iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn mcp_capability_entries(&self) -> Vec<(String, CapabilitySpec)> {
+        self.capability_registry
+            .read()
+            .map(|reg| {
+                reg.mcp_tool_entries()
+                    .into_iter()
+                    .map(|(mcp_name, spec)| (mcp_name, spec.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn resolve_capability(&self, name: &str) -> Option<CapabilitySpec> {
+        self.capability_registry
+            .read()
+            .ok()
+            .and_then(|reg| reg.get(name).cloned())
+    }
+
+    pub(crate) fn resolve_capability_for_mcp(&self, name: &str) -> Option<CapabilitySpec> {
+        self.capability_registry.read().ok().and_then(|reg| {
+            reg.get_by_mcp_name(name)
+                .or_else(|| reg.get(name))
+                .filter(|spec| spec.exposure.mcp)
+                .cloned()
+        })
+    }
+
+    pub(crate) fn resolve_mcp_tool_alias(&self, name: &str) -> Option<String> {
+        self.resolve_capability_for_mcp(name)
+            .map(|spec| spec.mcp_tool_name())
+    }
+
+    pub(crate) fn next_invocation_context(
+        &self,
+        actor: InvocationActor,
+        expected_revision: Option<u64>,
+    ) -> InvocationContext {
+        let seq = self.next_invocation_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let ctx = InvocationContext::new(actor, format!("inv-{seq}"));
+        match expected_revision {
+            Some(rev) => ctx.with_expected_revision(rev),
+            None => ctx,
+        }
     }
 
     pub(crate) fn windows_snapshot(&self) -> Vec<WindowSummary> {
@@ -870,6 +956,21 @@ fn handle_connection<S: Read + Write>(
                 return Ok(());
             };
             let settle = body.get("settle").and_then(Value::as_bool).unwrap_or(true);
+            let params = body.get("params").cloned().unwrap_or_else(|| json!({}));
+            let expected_revision = body
+                .get("expectedRevision")
+                .or_else(|| body.get("expected_revision"))
+                .and_then(Value::as_u64);
+            if let Some(outcome) = try_invoke_gateway_capability(
+                state,
+                &id,
+                InvocationActor::Cli,
+                expected_revision,
+                &params,
+            ) {
+                write_capability_http_result(&mut stream, outcome);
+                return Ok(());
+            }
             dispatch_window_json(
                 &mut stream,
                 state,
@@ -902,6 +1003,20 @@ fn handle_connection<S: Read + Write>(
             };
             let params = body.get("params").cloned().unwrap_or(Value::Null);
             let settle = body.get("settle").and_then(Value::as_bool).unwrap_or(true);
+            let expected_revision = body
+                .get("expectedRevision")
+                .or_else(|| body.get("expected_revision"))
+                .and_then(Value::as_u64);
+            if let Some(outcome) = try_invoke_gateway_capability(
+                state,
+                &method,
+                InvocationActor::Cli,
+                expected_revision,
+                &params,
+            ) {
+                write_capability_http_result(&mut stream, outcome);
+                return Ok(());
+            }
             if let Some(outcome) = try_call_gateway_extension(state, &method, &params) {
                 match outcome {
                     Ok(val) => write_json(&mut stream, 200, "OK", &val),
@@ -2058,25 +2173,166 @@ pub(crate) fn list_commands_with_custom(
     state: &GatewayState,
     target: &WindowTarget,
 ) -> Result<Value, String> {
-    let mut val = execute_on_window(state, target, BridgeCommand::ListCommands)?;
-    let custom = state.custom_commands_snapshot();
+    let mut val = if state.windows_snapshot().is_empty() {
+        json!([])
+    } else {
+        execute_on_window(state, target, BridgeCommand::ListCommands)?
+    };
+    let capabilities = state.capability_specs_snapshot();
     if let Some(arr) = val.as_array_mut() {
-        for spec in custom {
+        for spec in capabilities {
+            if !(spec.exposure.cli || spec.exposure.host_ipc || spec.exposure.palette) {
+                continue;
+            }
+            let namespace = spec.namespace().unwrap_or("app");
+            let group = spec.group.as_deref().unwrap_or(namespace);
             arr.push(json!({
                 "id": spec.name,
                 "name": spec.name,
+                "mcpName": spec.mcp_tool_name(),
                 "title": spec.description,
                 "description": spec.description,
-                "group": "app",
+                "group": group,
+                "namespace": namespace,
                 "shortcut": Value::Null,
                 "context": Value::Null,
                 "source": "extension",
                 "risk": spec.risk,
-                "paramsSchema": spec.params_schema,
+                "executionMode": spec.execution_mode,
+                "aliases": spec.aliases,
+                "paramsSchema": spec.input_schema,
+                "outputSchema": spec.output_schema,
             }));
         }
     }
     Ok(val)
+}
+
+pub(crate) fn capability_error_payload(err: &CapabilityError) -> Value {
+    let mut payload = json!({
+        "code": err.code(),
+        "error": err.message(),
+        "jsonRpcCode": err.json_rpc_code(),
+        "retryable": err.is_retryable(),
+    });
+    if let Ok(details) = serde_json::to_value(err) {
+        payload["details"] = details;
+    }
+    payload
+}
+
+fn capability_error_http_status(err: &CapabilityError) -> (u16, &'static str) {
+    match err {
+        CapabilityError::NotFound { .. } => (404, "Not Found"),
+        CapabilityError::InvalidInput { .. } => (400, "Bad Request"),
+        CapabilityError::PermissionDenied { .. } => (403, "Forbidden"),
+        CapabilityError::RevisionConflict { .. } => (409, "Conflict"),
+        CapabilityError::Busy { .. } => (429, "Too Many Requests"),
+        CapabilityError::Internal { .. } => (500, "Internal Server Error"),
+    }
+}
+
+fn write_capability_http_result<W: Write>(stream: &mut W, outcome: Result<Value, CapabilityError>) {
+    match outcome {
+        Ok(val) => write_json(stream, 200, "OK", &val),
+        Err(err) => {
+            let (status, reason) = capability_error_http_status(&err);
+            write_json(stream, status, reason, &capability_error_payload(&err));
+        }
+    }
+}
+
+pub(crate) fn try_invoke_gateway_capability_spec(
+    state: &GatewayState,
+    spec: &CapabilitySpec,
+    ctx: &InvocationContext,
+    params: &Value,
+) -> Option<Result<Value, CapabilityError>> {
+    let handler = state
+        .capability_handlers
+        .read()
+        .ok()
+        .and_then(|guard| guard.get(&spec.name).cloned());
+
+    if let Some(registered) = handler {
+        return Some(match registered {
+            RegisteredCapabilityHandler::Sync(h) => {
+                if spec.execution_mode == ExecutionMode::AsyncJob {
+                    let ctx_clone = ctx.clone();
+                    let params_clone = params.clone();
+                    state
+                        .job_manager
+                        .submit(spec.name.clone(), move |_cancel, _reporter| {
+                            h.invoke(&ctx_clone, params_clone)
+                        })
+                        .and_then(|handle| {
+                            serde_json::to_value(handle).map_err(|err| {
+                                CapabilityError::internal(format!(
+                                    "failed to serialize job handle: {err}"
+                                ))
+                            })
+                        })
+                } else {
+                    h.invoke(ctx, params.clone())
+                }
+            }
+            RegisteredCapabilityHandler::Async(h) => {
+                let ctx_clone = ctx.clone();
+                let params_clone = params.clone();
+                state
+                    .job_manager
+                    .submit(spec.name.clone(), move |cancel, reporter| {
+                        h(&ctx_clone, params_clone, cancel, reporter)
+                    })
+                    .and_then(|handle| {
+                        serde_json::to_value(handle).map_err(|err| {
+                            CapabilityError::internal(format!(
+                                "failed to serialize job handle: {err}"
+                            ))
+                        })
+                    })
+            }
+        });
+    }
+
+    if let Some(cb) = state.gateway_extension() {
+        if let Some(res) = cb(&spec.name, params.clone()) {
+            return Some(match res {
+                Ok(result) => Ok(json!({
+                    "ok": true,
+                    "result": result,
+                    "settledFrames": 0
+                })),
+                Err(err) => Err(CapabilityError::invalid_input(err)),
+            });
+        }
+        for alias in &spec.aliases {
+            if let Some(res) = cb(alias, params.clone()) {
+                return Some(match res {
+                    Ok(result) => Ok(json!({
+                        "ok": true,
+                        "result": result,
+                        "settledFrames": 0
+                    })),
+                    Err(err) => Err(CapabilityError::invalid_input(err)),
+                });
+            }
+        }
+    }
+
+    None
+}
+
+pub(crate) fn try_invoke_gateway_capability(
+    state: &GatewayState,
+    method: &str,
+    actor: InvocationActor,
+    expected_revision: Option<u64>,
+    params: &Value,
+) -> Option<Result<Value, CapabilityError>> {
+    let spec = state.resolve_capability(method)?;
+    let ctx = state.next_invocation_context(actor, expected_revision);
+    try_invoke_gateway_capability_spec(state, &spec, &ctx, params)
 }
 
 pub(crate) fn try_call_gateway_extension(
@@ -2084,13 +2340,20 @@ pub(crate) fn try_call_gateway_extension(
     method: &str,
     params: &Value,
 ) -> Option<Result<Value, String>> {
-    if !method.starts_with("app.") {
-        return Some(Err(format!(
-            "extension method `{method}` must start with `app.`"
-        )));
-    }
+    let resolved_name = state.resolve_capability(method).map(|s| s.name);
+    let call_name = match resolved_name.as_deref() {
+        Some(canonical) => canonical,
+        None => {
+            if !method.starts_with("app.") {
+                return Some(Err(format!(
+                    "extension method `{method}` is not registered in capability registry and must start with `app.`"
+                )));
+            }
+            method
+        }
+    };
     let cb = state.gateway_extension()?;
-    match cb(method, params.clone()) {
+    match cb(call_name, params.clone()) {
         Some(Ok(result)) => Some(Ok(json!({
             "ok": true,
             "result": result,
@@ -2428,6 +2691,14 @@ mod tests {
             Arc::clone(&mcp_registry),
             mcp_policy.clone(),
         ));
+        let job_manager = crate::control_plane::jobs::JobManager::with_defaults();
+        let mut capability_registry = crate::capability::CapabilityRegistry::new();
+        let mut capability_handlers = HashMap::new();
+        GatewayState::init_builtin_jobs(
+            &mut capability_registry,
+            &mut capability_handlers,
+            &job_manager,
+        );
         let state = Arc::new(GatewayState {
             app_name: "test-app".to_owned(),
             addr: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
@@ -2442,6 +2713,10 @@ mod tests {
             desktop_screenshot: Mutex::new(None),
             gateway_extension: RwLock::new(None),
             custom_commands: Arc::new(RwLock::new(Vec::new())),
+            capability_registry: RwLock::new(capability_registry),
+            capability_handlers: RwLock::new(capability_handlers),
+            job_manager,
+            next_invocation_id: std::sync::atomic::AtomicU64::new(0),
             repro_steps: Mutex::new(Vec::new()),
             mcp_registry: Arc::clone(&mcp_registry),
             mcp_policy,
@@ -2573,5 +2848,117 @@ mod tests {
         many_headers.push_str("\r\n");
         let mut cursor = std::io::Cursor::new(many_headers.into_bytes());
         assert!(super::read_http_request(&mut cursor).is_err());
+    }
+
+    #[test]
+    fn command_risk_maps_strictly_to_three_mcp_tiers_without_flattening() {
+        use crate::capability::CapabilitySpec;
+        use crate::control_plane::mcp_provider::{
+            capability_spec_to_mcp_tool, command_risk_to_mcp_tier,
+        };
+        use crate::control_plane::protocol::CommandRisk;
+        use unbound_mcp::McpCapabilityTier;
+
+        assert_eq!(
+            command_risk_to_mcp_tier(CommandRisk::ReadOnly),
+            McpCapabilityTier::ReadOnly
+        );
+        assert_eq!(
+            command_risk_to_mcp_tier(CommandRisk::Mutating),
+            McpCapabilityTier::Write
+        );
+        assert_eq!(
+            command_risk_to_mcp_tier(CommandRisk::Destructive),
+            McpCapabilityTier::Admin
+        );
+
+        let ro_spec = CapabilitySpec::new(
+            "notes.read",
+            "Read a note",
+            CommandRisk::ReadOnly,
+            json!({ "type": "object", "properties": {} }),
+        )
+        .expect("ro spec")
+        .with_group("notes");
+        let ro_tool = capability_spec_to_mcp_tool(ro_spec.mcp_tool_name(), &ro_spec);
+        assert_eq!(ro_tool.name, "notes_read");
+        assert_eq!(ro_tool.required_tier, McpCapabilityTier::ReadOnly);
+        assert_eq!(ro_tool.namespace.as_deref(), Some("notes"));
+        assert_eq!(ro_tool.group.as_deref(), Some("notes"));
+        let ro_ann = ro_tool.annotations.expect("ro annotations");
+        assert_eq!(ro_ann.read_only_hint, Some(true));
+        assert_eq!(ro_ann.destructive_hint, Some(false));
+
+        let mut_spec = CapabilitySpec::new(
+            "notes.write",
+            "Write a note",
+            CommandRisk::Mutating,
+            json!({ "type": "object", "properties": {} }),
+        )
+        .expect("mut spec");
+        let mut_tool = capability_spec_to_mcp_tool(mut_spec.mcp_tool_name(), &mut_spec);
+        assert_eq!(mut_tool.name, "notes_write");
+        assert_eq!(mut_tool.required_tier, McpCapabilityTier::Write);
+        let mut_ann = mut_tool.annotations.expect("mut annotations");
+        assert_eq!(mut_ann.read_only_hint, Some(false));
+        assert_eq!(mut_ann.destructive_hint, Some(false));
+
+        let del_spec = CapabilitySpec::new(
+            "notes.purge",
+            "Purge all notes",
+            CommandRisk::Destructive,
+            json!({ "type": "object", "properties": {} }),
+        )
+        .expect("del spec");
+        let del_tool = capability_spec_to_mcp_tool(del_spec.mcp_tool_name(), &del_spec);
+        assert_eq!(del_tool.name, "notes_purge");
+        assert_eq!(del_tool.required_tier, McpCapabilityTier::Admin);
+        let del_ann = del_tool.annotations.expect("del annotations");
+        assert_eq!(del_ann.read_only_hint, Some(false));
+        assert_eq!(del_ann.destructive_hint, Some(true));
+    }
+
+    #[test]
+    fn dummy_gateway_auto_mounts_job_capabilities_with_exact_tiers() {
+        use unbound_mcp::McpCapabilityTier;
+
+        let state = dummy_gateway_state();
+        let tools = state.mcp_registry.list_all_tools();
+
+        let find = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("missing builtin job tool `{name}`"))
+        };
+        assert_eq!(
+            find("job_status").required_tier,
+            McpCapabilityTier::ReadOnly
+        );
+        assert_eq!(find("job_list").required_tier, McpCapabilityTier::ReadOnly);
+        assert_eq!(find("job_cancel").required_tier, McpCapabilityTier::Write);
+
+        let list_resp = state
+            .mcp_dispatcher
+            .handle_value(json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": { "name": "job_list", "arguments": {} }
+            }))
+            .expect("job_list rpc response");
+        assert!(list_resp["error"].is_null(), "job_list error: {list_resp}");
+
+        state.mcp_policy.disable_tier(&McpCapabilityTier::Write);
+        let cancel_denied = state
+            .mcp_dispatcher
+            .handle_value(json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": { "name": "job_cancel", "arguments": { "job_id": "job_0000000000000001" } }
+            }))
+            .expect("job_cancel denied response");
+        assert_eq!(cancel_denied["error"]["code"], json!(-32001));
     }
 }
