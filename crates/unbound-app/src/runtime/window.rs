@@ -951,6 +951,26 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
+    #[must_use]
+    pub const fn force_active_appearance(&self) -> bool {
+        self.ctx.force_active_appearance
+    }
+
+    #[must_use]
+    pub const fn effective_window_active(&self) -> bool {
+        self.ctx.effective_window_active()
+    }
+
+    pub fn set_force_active_appearance(&mut self, force: bool) -> DirtyFlags {
+        if self.ctx.force_active_appearance != force {
+            self.ctx.force_active_appearance = force;
+            self.mark(DirtyFlags::CHROME_PAINT);
+            DirtyFlags::CHROME_PAINT
+        } else {
+            DirtyFlags::NONE
+        }
+    }
+
     pub fn sync_window_always_on_top(&mut self, topmost: bool) {
         if self.ctx.window_always_on_top != topmost {
             self.ctx.window_always_on_top = topmost;

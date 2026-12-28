@@ -1660,6 +1660,20 @@ pub(crate) struct WindowAppearanceHost<'a> {
     pub(crate) applied_icon_dark: &'a mut Option<bool>,
 }
 
+pub(crate) fn sync_runtime_appearance_ledger<A: Application>(
+    appearance: &mut WindowAppearance,
+    runtime: &AppRuntime<A>,
+    caps: AppearanceCaps,
+    theme: ThemeKind,
+) -> AppearanceDiff {
+    let intent = runtime.backdrop_intent();
+    appearance.set_host_clear_alpha(runtime.clear_alpha());
+    appearance.set_backdrop_strength(runtime.backdrop_strength());
+    appearance.set_window_active(runtime.window_active());
+    appearance.set_force_active_appearance(runtime.force_active_appearance());
+    appearance.set_intent(intent, caps, theme)
+}
+
 impl WindowAppearanceHost<'_> {
     pub(crate) fn apply_appearance_diff(&mut self, window: &NativeWindow, diff: AppearanceDiff) {
         crate::appearance::apply_appearance_diff_to_window(&diff, window);
@@ -1696,11 +1710,7 @@ impl WindowAppearanceHost<'_> {
             unbound_platform::accent_policy_export_available(),
         );
         let theme = theme_driver.effective_backdrop_theme();
-        self.appearance.set_host_clear_alpha(runtime.clear_alpha());
-        self.appearance
-            .set_backdrop_strength(runtime.backdrop_strength());
-        self.appearance.set_window_active(runtime.window_active());
-        let diff = self.appearance.set_intent(intent, caps, theme);
+        let diff = sync_runtime_appearance_ledger(self.appearance, runtime, caps, theme);
         self.apply_appearance_diff(window, diff);
         let is_dark = is_dark_window_icon_theme(theme);
         if *self.applied_icon_dark != Some(is_dark) {
@@ -4755,5 +4765,104 @@ mod tests {
         assert!(super::drive_take_popup_sync_requests(&mut driver).is_empty());
         assert!(super::drive_take_pending_floating_syncs(&mut driver).is_empty());
         assert!(super::drive_take_pending_shield_syncs(&mut driver).is_empty());
+    }
+
+    #[test]
+    fn sync_runtime_appearance_ledger_propagates_force_active_appearance_lock() {
+        struct DummyApp;
+        impl crate::Application for DummyApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut crate::AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: crate::AppEvent,
+                _ctx: &mut crate::AppContext,
+            ) -> crate::EventOutcome {
+                crate::EventOutcome::default()
+            }
+            fn view(&mut self, _state: &Self::State, _view: &mut crate::ViewBuilder<'_>) {}
+        }
+
+        let mut runtime = crate::AppRuntime::new(DummyApp, unbound_math::Vec2::new(800.0, 600.0));
+        runtime.set_backdrop_intent(crate::appearance::AppearanceIntent::AccentTint(0xCC1E_1E1E));
+        let caps = crate::appearance::AppearanceCaps::new(Some(22621), true, true);
+        let mut appearance = crate::appearance::WindowAppearance::new();
+
+        assert!(!runtime.force_active_appearance());
+        assert!(runtime.window_active());
+        assert!(runtime.effective_window_active());
+
+        let _ = super::sync_runtime_appearance_ledger(
+            &mut appearance,
+            &runtime,
+            caps,
+            unbound_theme::ThemeKind::Dark,
+        );
+        assert!((appearance.applied_clear_alpha() - 0.0).abs() < 1e-6);
+
+        let lock_flags = runtime.set_force_active_appearance(true);
+        assert_eq!(lock_flags, crate::DirtyFlags::CHROME_PAINT);
+        assert!(!lock_flags.needs_layout());
+        assert!(!lock_flags.needs_rebuild());
+        assert_eq!(
+            runtime.set_force_active_appearance(true),
+            crate::DirtyFlags::NONE
+        );
+
+        let _ = runtime.set_window_active(false);
+        let _ = runtime.set_window_focused(false);
+        assert!(!runtime.window_active());
+        assert!(!runtime.context().window_focused);
+        assert!(runtime.effective_window_active());
+
+        let _ = super::sync_runtime_appearance_ledger(
+            &mut appearance,
+            &runtime,
+            caps,
+            unbound_theme::ThemeKind::Dark,
+        );
+        assert!(appearance.force_active_appearance());
+        assert!(!appearance.window_active());
+        assert!(appearance.effective_window_active());
+        assert!((appearance.applied_clear_alpha() - 0.0).abs() < 1e-6);
+
+        let unlock_flags = runtime.set_force_active_appearance(false);
+        assert_eq!(unlock_flags, crate::DirtyFlags::CHROME_PAINT);
+        assert!(!runtime.effective_window_active());
+        assert!(runtime.has_pending_dirty());
+
+        let _ = super::sync_runtime_appearance_ledger(
+            &mut appearance,
+            &runtime,
+            caps,
+            unbound_theme::ThemeKind::Dark,
+        );
+        assert!(!appearance.force_active_appearance());
+        assert!(!appearance.effective_window_active());
+        assert!((appearance.applied_clear_alpha() - 1.0).abs() < 1e-6);
+
+        let _ = runtime.set_force_active_appearance(true);
+        let self_drawn_caps = crate::appearance::AppearanceCaps::new(Some(19045), true, false);
+        runtime.set_backdrop_intent(crate::appearance::AppearanceIntent::Material(Some(
+            unbound_platform::WindowBackdropMaterial::Mica,
+        )));
+        let mut self_drawn_appearance = crate::appearance::WindowAppearance::new();
+        let _ = super::sync_runtime_appearance_ledger(
+            &mut self_drawn_appearance,
+            &runtime,
+            self_drawn_caps,
+            unbound_theme::ThemeKind::Dark,
+        );
+        assert!(self_drawn_appearance.self_drawn_opacity() > 0.0);
+
+        let _ = runtime.set_force_active_appearance(false);
+        let _ = super::sync_runtime_appearance_ledger(
+            &mut self_drawn_appearance,
+            &runtime,
+            self_drawn_caps,
+            unbound_theme::ThemeKind::Dark,
+        );
+        assert_eq!(self_drawn_appearance.self_drawn_opacity(), 0.0);
     }
 }

@@ -1380,6 +1380,20 @@ impl<A: Application> WindowContext<A> {
         self.runtime.request_full_rebuild();
     }
 
+    #[must_use]
+    pub const fn force_active_appearance(&self) -> bool {
+        self.runtime.force_active_appearance()
+    }
+
+    #[must_use]
+    pub const fn effective_window_active(&self) -> bool {
+        self.runtime.effective_window_active()
+    }
+
+    pub fn set_force_active_appearance(&mut self, force: bool) -> DirtyFlags {
+        self.runtime.set_force_active_appearance(force)
+    }
+
     fn sync_appearance(&mut self, window: &NativeWindow) {
         WindowAppearanceHost {
             appearance: &mut self.appearance,
@@ -10162,7 +10176,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                                 [lm_w as f32, lm_h as f32],
                                 lm_elapsed,
                                 lm_visible,
-                                ctx.runtime.window_active(),
+                                ctx.runtime.effective_window_active(),
                                 lm_policy.reduced_motion,
                                 lm_anim_decorative,
                             );
