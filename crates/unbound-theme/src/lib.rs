@@ -5,6 +5,7 @@ pub mod dirty_flags;
 pub mod floating_metrics;
 pub mod floating_surface;
 pub mod locale;
+pub mod migration;
 pub mod outline;
 pub mod presets;
 pub mod settings_model;
@@ -53,6 +54,10 @@ pub use floating_surface::{
     TabActiveTokens, apply_floating_glass_tokens,
 };
 pub use locale::{AUTO_LOCALE_TAG, Locale, global_locale, set_global_locale};
+pub use migration::{
+    DIAG_THEME_MIGRATION_STEP_APPLIED, MigrationStep, ThemeMigrationError, ThemeMigrationOutcome,
+    ThemeMigrator, migrate_and_parse_theme_file, migrate_theme_json, migrate_theme_json_str,
+};
 pub use outline::{
     DEFAULT_FOCUS_RING_INNER_BASE_WIDTH, DEFAULT_FOCUS_RING_OUTER_BASE_WIDTH,
     DEFAULT_OUTLINE_OUTSET_GAP, DEFAULT_OUTLINE_PRIMARY_WIDTH, FOCUS_RING_SCALE_REFERENCE_WIDTH,
