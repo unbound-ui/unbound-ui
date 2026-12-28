@@ -197,6 +197,7 @@ impl<'a> ViewBuilder<'a> {
             style,
             persistence,
             adaptive,
+            overscroll_behavior,
         } = config;
         let default_full_size = || {
             let mut d = RawNodeDesc::container()
@@ -311,6 +312,7 @@ impl<'a> ViewBuilder<'a> {
                 viewport_depth_z: container_depth_z_offset(self.z_base, self.depth),
                 scrollbar_host_rect: None,
                 scrollbar_host_node: None,
+                overscroll_behavior,
             })),
             z_base: self.z_base,
             depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),

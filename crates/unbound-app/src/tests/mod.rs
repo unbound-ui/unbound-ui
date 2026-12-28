@@ -639,6 +639,196 @@ fn virtual_list_fixed_in_flex_grow_column_bounds_viewport_and_scrolls_down() {
 }
 
 #[test]
+fn scroll_view_noop_reclamp_does_not_reveal_scrollbar() {
+    struct SimpleScrollApp;
+
+    const SCROLL_KEY: u64 = 0x5343_524F_0001;
+
+    impl Application for SimpleScrollApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.scroll_view(
+                SCROLL_KEY,
+                ScrollViewConfig::vertical().layout(
+                    RawNodeDesc::container()
+                        .width(Dim::px(240.0))
+                        .height(Dim::px(160.0)),
+                ),
+                |sv| {
+                    sv.container(
+                        SCROLL_KEY + 1,
+                        RawNodeDesc::container()
+                            .width(Dim::px(240.0))
+                            .height(Dim::px(600.0)),
+                        |_| {},
+                    );
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(SimpleScrollApp, Vec2::new(240.0, 160.0));
+    let _ = rt.frame(0.016);
+    let _ = rt.frame(0.016);
+    let opacity = rt.with_state::<unbound_widgets::ScrollState, _>(SCROLL_KEY, |st| {
+        st.bar_opacity()
+    });
+    assert_eq!(
+        opacity, 0.0,
+        "noop reclamp on idle frame must not reveal scrollbar: opacity={opacity}"
+    );
+}
+
+#[test]
+fn scroll_view_and_fixed_virtual_list_overscroll_contain_stops_bubbling_while_auto_chains() {
+    use unbound_widgets::{FixedVirtualList, OverscrollBehavior};
+
+    struct NestedScrollApp {
+        inner_behavior: OverscrollBehavior,
+        use_virtual_list: bool,
+    }
+
+    const OUTER_KEY: u64 = 0x5343_524F_1001;
+    const INNER_KEY: u64 = 0x5343_524F_1002;
+
+    impl Application for NestedScrollApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.scroll_view(
+                OUTER_KEY,
+                ScrollViewConfig::vertical().layout(
+                    RawNodeDesc::container()
+                        .width(Dim::px(300.0))
+                        .height(Dim::px(240.0)),
+                ),
+                |outer| {
+                    if self.use_virtual_list {
+                        let list = FixedVirtualList::new(20, 30.0)
+                            .with_overscroll_behavior(self.inner_behavior);
+                        outer.virtual_list_fixed(
+                            INNER_KEY,
+                            RawNodeDesc::container()
+                                .width(Dim::px(260.0))
+                                .height(Dim::px(120.0)),
+                            &list,
+                            |row, idx, _| {
+                                row.container(
+                                    INNER_KEY + 100 + idx as u64,
+                                    RawNodeDesc::container()
+                                        .width(Dim::px(240.0))
+                                        .height(Dim::px(30.0)),
+                                    |_| {},
+                                );
+                            },
+                        );
+                    } else {
+                        outer.scroll_view(
+                            INNER_KEY,
+                            ScrollViewConfig::vertical()
+                                .with_overscroll_behavior(self.inner_behavior)
+                                .layout(
+                                    RawNodeDesc::container()
+                                        .width(Dim::px(260.0))
+                                        .height(Dim::px(120.0)),
+                                ),
+                            |inner| {
+                                inner.container(
+                                    INNER_KEY + 1,
+                                    RawNodeDesc::container()
+                                        .width(Dim::px(260.0))
+                                        .height(Dim::px(400.0)),
+                                    |_| {},
+                                );
+                            },
+                        );
+                    }
+                    outer.container(
+                        OUTER_KEY + 2,
+                        RawNodeDesc::container()
+                            .width(Dim::px(260.0))
+                            .height(Dim::px(600.0)),
+                        |_| {},
+                    );
+                },
+            );
+        }
+    }
+
+    for use_virtual_list in [false, true] {
+        let mut rt_contain = AppRuntime::new(
+            NestedScrollApp {
+                inner_behavior: OverscrollBehavior::Contain,
+                use_virtual_list,
+            },
+            Vec2::new(300.0, 240.0),
+        );
+        let _ = rt_contain.frame(0.016);
+        let _ = rt_contain.frame(0.016);
+        let inner_rect = rt_contain.widget_rect(INNER_KEY).expect("inner rect");
+        let pos = Vec2::new(inner_rect.origin.x + 20.0, inner_rect.origin.y + 20.0);
+        for _ in 0..25 {
+            let _ = rt_contain.wheel(pos, Vec2::new(0.0, -4.0));
+            let _ = rt_contain.frame(0.016);
+        }
+        let outer_y_contain = rt_contain
+            .with_state::<unbound_widgets::ScrollState, _>(OUTER_KEY, |st| st.offset().y);
+        assert_eq!(
+            outer_y_contain, 0.0,
+            "OverscrollBehavior::Contain must block wheel bubbling at boundary (virtual={use_virtual_list})"
+        );
+
+        let mut rt_auto = AppRuntime::new(
+            NestedScrollApp {
+                inner_behavior: OverscrollBehavior::Auto,
+                use_virtual_list,
+            },
+            Vec2::new(300.0, 240.0),
+        );
+        let _ = rt_auto.frame(0.016);
+        let _ = rt_auto.frame(0.016);
+        let inner_rect_auto = rt_auto.widget_rect(INNER_KEY).expect("inner rect auto");
+        let pos_auto = Vec2::new(
+            inner_rect_auto.origin.x + 20.0,
+            inner_rect_auto.origin.y + 20.0,
+        );
+        for _ in 0..25 {
+            let _ = rt_auto.wheel(pos_auto, Vec2::new(0.0, -4.0));
+            let _ = rt_auto.frame(0.016);
+        }
+        let outer_y_auto = rt_auto
+            .with_state::<unbound_widgets::ScrollState, _>(OUTER_KEY, |st| st.offset().y);
+        assert!(
+            outer_y_auto > 0.0,
+            "OverscrollBehavior::Auto must still allow wheel bubbling at boundary (virtual={use_virtual_list})"
+        );
+    }
+}
+
+#[test]
 fn overlay_layer_z_places_tooltip_in_topmost_and_shares_popup_stack_order() {
     use unbound_abi::LayerTier;
     use unbound_widgets::overlay::OverlayKind;

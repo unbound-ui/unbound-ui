@@ -230,6 +230,7 @@ mod tests {
                 viewport_depth_z: 1,
                 scrollbar_host_rect: None,
                 scrollbar_host_node: None,
+                overscroll_behavior: unbound_widgets::OverscrollBehavior::Auto,
             })),
             z_base: 0,
             depth_z: 0,

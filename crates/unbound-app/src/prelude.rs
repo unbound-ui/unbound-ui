@@ -383,7 +383,7 @@ pub use unbound_widgets::{
     LinearOrderNode, LinearOrderOverlay, PersistedReorderLayout, ReorderLayoutOverlay, ReorderNode,
     SanitizeConfig, UserGroupKind,
 };
-pub use unbound_widgets::{PersistKey, ScrollPersistence};
+pub use unbound_widgets::{OverscrollBehavior, PersistKey, ScrollPersistence};
 
 pub use unbound_widgets::{
     MEDIA_DEFAULT_FPS, MEDIA_DEFAULT_PLAYBACK_RATES, MEDIA_DEFAULT_STEP_SECONDS, MEDIA_PREVIEW_GAP,

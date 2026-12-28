@@ -1747,7 +1747,26 @@ impl ScrollState {
         let moving = self
             .spring
             .step_with_category(dt, policy, MotionCategory::Scrolling);
-        self.offset = desc.clamp_offset(self.spring.value());
+        let raw = self.spring.value();
+        let clamped = desc.clamp_offset(raw);
+        let max_offset = desc.max_offset();
+        if (clamped.x - raw.x).abs() > f32::EPSILON {
+            self.spring.x.value = clamped.x;
+            if (clamped.x <= 0.0 && self.spring.x.velocity < 0.0)
+                || (clamped.x >= max_offset.x && self.spring.x.velocity > 0.0)
+            {
+                self.spring.x.velocity = 0.0;
+            }
+        }
+        if (clamped.y - raw.y).abs() > f32::EPSILON {
+            self.spring.y.value = clamped.y;
+            if (clamped.y <= 0.0 && self.spring.y.velocity < 0.0)
+                || (clamped.y >= max_offset.y && self.spring.y.velocity > 0.0)
+            {
+                self.spring.y.velocity = 0.0;
+            }
+        }
+        self.offset = clamped;
         moving
     }
 
@@ -3789,5 +3808,48 @@ mod tests {
             h_thumb.fill_token_or_uv,
             u32::from(Token::SCROLLBAR_THUMB.raw())
         );
+    }
+
+    #[test]
+    fn step_with_policy_clamps_spring_value_and_zeros_outward_velocity_at_bounds() {
+        let mut desc = ScrollViewDesc::new(
+            Rect::new(0.0, 0.0, 200.0, 200.0),
+            Vec2::new(400.0, 500.0),
+        );
+        desc.axis = ScrollAxis::Both;
+        let max_off = desc.max_offset();
+        let mut state = ScrollState::new();
+        state.jump_to(&desc, max_off);
+
+        state.spring.x.value = max_off.x + 24.0;
+        state.spring.x.velocity = 180.0;
+        state.spring.y.value = max_off.y + 36.0;
+        state.spring.y.velocity = 240.0;
+        let _ = state.step_with_policy(&desc, 0.016, MotionPolicy::normal());
+        assert_eq!(state.offset(), max_off);
+        assert_eq!(state.spring.x.value, max_off.x);
+        assert_eq!(state.spring.y.value, max_off.y);
+        assert_eq!(state.spring.x.velocity, 0.0);
+        assert_eq!(state.spring.y.velocity, 0.0);
+
+        for _ in 0..8 {
+            state.wheel_by(&desc, Vec2::new(-120.0, -120.0));
+            let _ = state.step_with_policy(&desc, 0.016, MotionPolicy::normal());
+            assert_eq!(state.offset(), max_off);
+            assert!(state.spring.y.value <= max_off.y + f32::EPSILON);
+            assert!(state.spring.y.velocity <= 0.0);
+        }
+
+        state.jump_to(&desc, Vec2::ZERO);
+        state.spring.x.value = -15.0;
+        state.spring.x.velocity = -90.0;
+        state.spring.y.value = -20.0;
+        state.spring.y.velocity = -150.0;
+        let _ = state.step_with_policy(&desc, 0.016, MotionPolicy::normal());
+        assert_eq!(state.offset(), Vec2::ZERO);
+        assert_eq!(state.spring.x.value, 0.0);
+        assert_eq!(state.spring.y.value, 0.0);
+        assert_eq!(state.spring.x.velocity, 0.0);
+        assert_eq!(state.spring.y.velocity, 0.0);
     }
 }

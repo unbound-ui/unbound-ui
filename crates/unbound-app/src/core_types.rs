@@ -1334,6 +1334,7 @@ pub struct ScrollViewConfig {
     pub style: unbound_widgets::ScrollBarStyle,
     pub persistence: unbound_widgets::ScrollPersistence,
     pub adaptive: bool,
+    pub overscroll_behavior: unbound_widgets::OverscrollBehavior,
 }
 
 impl Default for ScrollViewConfig {
@@ -1345,6 +1346,7 @@ impl Default for ScrollViewConfig {
             style: unbound_widgets::ScrollBarStyle::DEFAULT,
             persistence: unbound_widgets::ScrollPersistence::Ephemeral,
             adaptive: false,
+            overscroll_behavior: unbound_widgets::OverscrollBehavior::Auto,
         }
     }
 }
@@ -1380,6 +1382,15 @@ impl ScrollViewConfig {
     #[must_use]
     pub const fn visibility(mut self, visibility: unbound_widgets::ScrollBarVisibility) -> Self {
         self.visibility = visibility;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_overscroll_behavior(
+        mut self,
+        behavior: unbound_widgets::OverscrollBehavior,
+    ) -> Self {
+        self.overscroll_behavior = behavior;
         self
     }
 

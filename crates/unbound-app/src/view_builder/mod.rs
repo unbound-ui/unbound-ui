@@ -1115,6 +1115,7 @@ pub struct ScrollScopeBeginSpec {
     pub viewport_depth_z: u16,
     pub scrollbar_host_rect: Option<Rect>,
     pub scrollbar_host_node: Option<NodeId>,
+    pub overscroll_behavior: unbound_widgets::OverscrollBehavior,
 }
 
 #[derive(Clone, Debug)]

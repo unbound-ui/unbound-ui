@@ -19,6 +19,7 @@ pub struct FixedVirtualList {
     row_height: f32,
     gap: f32,
     padding: Edges,
+    overscroll_behavior: crate::OverscrollBehavior,
 }
 
 impl FixedVirtualList {
@@ -34,7 +35,22 @@ impl FixedVirtualList {
             row_height,
             gap: 0.0,
             padding: Edges::ZERO,
+            overscroll_behavior: crate::OverscrollBehavior::Auto,
         }
+    }
+
+    #[must_use]
+    pub const fn with_overscroll_behavior(
+        mut self,
+        behavior: crate::OverscrollBehavior,
+    ) -> Self {
+        self.overscroll_behavior = behavior;
+        self
+    }
+
+    #[must_use]
+    pub const fn overscroll_behavior(&self) -> crate::OverscrollBehavior {
+        self.overscroll_behavior
     }
 
     #[must_use]

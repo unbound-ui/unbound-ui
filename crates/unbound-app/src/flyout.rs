@@ -1127,6 +1127,7 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
                         viewport_depth_z,
                         scrollbar_host_rect: None,
                         scrollbar_host_node: Some(self.flyout_node),
+                        overscroll_behavior: unbound_widgets::OverscrollBehavior::Auto,
                     })),
                     z_base: self.flyout_z,
                     depth_z: crate::container_depth_z_offset(
