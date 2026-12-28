@@ -635,3 +635,96 @@ fn vertical_tab_strip_resize_edge_uses_emit_splitter_bar_contract() {
         "dragging vertical strip resize splitter must draw 2px Token::PRIMARY"
     );
 }
+
+#[test]
+fn split_pane_idle_visible_defaults_true_and_hides_chrome_when_disabled() {
+    let rect = Rect::new(0.0, 0.0, 400.0, 240.0);
+    let default_desc = SplitPaneDesc::horizontal(rect);
+    assert!(default_desc.idle_visible);
+    let default_widget = unbound_widgets::SplitPane::horizontal();
+    assert!(default_widget.desc.idle_visible);
+
+    let hidden_widget = unbound_widgets::SplitPane::with_rect(rect, ScrollAxis::Horizontal)
+        .with_idle_visible(false);
+    assert!(!hidden_widget.desc.idle_visible);
+
+    let hidden_desc = default_desc.clone().with_idle_visible(false);
+    let idle_state = SplitPaneState::new(0.5);
+    let idle_out = emit_split_pane(
+        9001,
+        &hidden_desc,
+        &idle_state,
+        ControlState::default(),
+        SplitPaneTokens::standard(),
+    );
+    assert!(!idle_out.primitives.is_empty());
+    assert!(
+        idle_out
+            .primitives
+            .iter()
+            .all(|p| p.fill_token_or_uv == Token::NONE.raw() as u32),
+        "idle split pane with idle_visible=false must hide track and grip primitives"
+    );
+    let hit = idle_out
+        .hit
+        .expect("idle_visible=false must preserve splitter hit region");
+    assert_eq!(hit.cursor, Some(CursorKind::ResizeEastWest));
+    let a11y = idle_out
+        .a11y
+        .expect("idle_visible=false must preserve splitter a11y node");
+    assert_eq!(a11y.role, Role::Splitter);
+    assert_eq!(a11y.label, "Split pane divider");
+
+    let hover_out = emit_split_pane(
+        9001,
+        &hidden_desc,
+        &idle_state,
+        ControlState {
+            phase: PointerPhase::Hovered,
+            ..ControlState::default()
+        },
+        SplitPaneTokens::standard(),
+    );
+    assert_eq!(hover_out.primitives.len(), idle_out.primitives.len());
+    assert!(
+        hover_out
+            .primitives
+            .iter()
+            .any(|p| p.fill_token_or_uv == Token::PRIMARY.raw() as u32),
+        "hovering idle_visible=false split pane must reveal active indicator"
+    );
+
+    let mut drag_state = SplitPaneState::new(0.5);
+    drag_state.dragging = true;
+    let drag_out = emit_split_pane(
+        9001,
+        &hidden_desc,
+        &drag_state,
+        ControlState::default(),
+        SplitPaneTokens::standard(),
+    );
+    assert_eq!(drag_out.primitives.len(), idle_out.primitives.len());
+    assert!(
+        drag_out
+            .primitives
+            .iter()
+            .any(|p| p.fill_token_or_uv == Token::PRIMARY.raw() as u32),
+        "dragging idle_visible=false split pane must reveal active indicator"
+    );
+
+    let visible_out = emit_split_pane(
+        9002,
+        &default_desc,
+        &idle_state,
+        ControlState::default(),
+        SplitPaneTokens::standard(),
+    );
+    assert!(
+        visible_out
+            .primitives
+            .iter()
+            .any(|p| p.fill_token_or_uv != Token::NONE.raw() as u32),
+        "default split pane must remain visible when idle"
+    );
+}
+

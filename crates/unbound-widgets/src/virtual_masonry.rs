@@ -338,7 +338,7 @@ pub fn emit_virtual_masonry(
                 radii: [desc.radius; 4],
                 corner_n: 2.0,
             })
-            .with_cursor(CursorKind::Pointer)
+            .with_cursor(CursorKind::Default)
     });
 
     let mut a11y = A11yNode::new(Role::Grid, "Virtual masonry", rect)

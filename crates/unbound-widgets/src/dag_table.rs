@@ -1555,7 +1555,7 @@ pub fn emit_dag_table(
             out.with_sub_control(
                 r_key,
                 HitRegion::new(r_key, CONTROL_LAYER, u32::from(desc.z) + 5, clipped_row)
-                    .with_cursor(CursorKind::Pointer),
+                    .with_cursor(CursorKind::Default),
                 row_a11y,
                 false,
             );

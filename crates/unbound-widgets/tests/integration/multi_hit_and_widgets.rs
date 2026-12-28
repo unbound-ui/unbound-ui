@@ -437,3 +437,258 @@ fn autocomplete_shapes_suggestions_and_selects_items_and_generic_table_scrolls()
     );
     assert_eq!(table_state.first_row_index(table_desc.row_height, 10, 4), 2);
 }
+
+#[test]
+fn row_widgets_default_to_default_cursor_and_keep_direct_actions_pointer() {
+    use accesskit::Role;
+    use unbound_input::CursorKind;
+    use unbound_widgets::ergonomics::UiWidget;
+    use unbound_widgets::generic_data_table::{
+        DataColumnSpec, GenericDataTableDesc, emit_generic_data_table,
+    };
+    use unbound_widgets::grid_view::{GridViewDesc, emit_grid_view};
+    use unbound_widgets::{
+        DagInputNode, DagLayoutEngine, DagNodeId, DagTableDesc, DagTableRow, DagTableState,
+        RowEmphasis, emit_dag_table,
+    };
+    use unbound_widgets::items_view::{ItemsViewDesc, emit_items_view};
+    use unbound_widgets::list_box::{ListBoxDesc, emit_list_box};
+    use unbound_widgets::scroll::ScrollPersistence;
+    use unbound_widgets::table::{ColumnSpec, TableDesc, TableRow, TableState, emit_table};
+    use unbound_widgets::tree_table::{TreeTableDesc, TreeTableState, emit_tree_table};
+    use unbound_widgets::tree_view::{
+        TreeRow, TreeViewDesc, TreeViewRow, TreeViewTokens, emit_tree_row,
+    };
+    use unbound_widgets::virtual_grid::{VirtualGridDesc, VirtualGridState, emit_virtual_grid};
+    use unbound_widgets::virtual_masonry::{
+        VirtualMasonryDesc, VirtualMasonryState, emit_virtual_masonry,
+    };
+
+    let rect = Rect::new(0.0, 0.0, 400.0, 240.0);
+    let control = ControlState::default();
+
+    let tree_desc = TreeViewDesc::new(rect);
+    let tree_row = TreeViewRow {
+        row: TreeRow {
+            id: 1,
+            logical_id: 1,
+            depth: 0,
+            has_children: true,
+            expanded: false,
+            is_loaded: true,
+            is_loading: false,
+        },
+        item: 0,
+        rect: Rect::new(0.0, 0.0, 400.0, 28.0),
+    };
+    let tree_out = emit_tree_row(
+        &tree_desc,
+        &tree_row,
+        false,
+        control,
+        &[],
+        TreeViewTokens::standard(),
+    );
+    assert_eq!(
+        tree_out.hit.expect("tree row hit").cursor,
+        Some(CursorKind::Default)
+    );
+    let toggle_key = tree_out
+        .sub_a11y
+        .iter()
+        .find(|(_, node)| node.role == Role::Button)
+        .map(|(key, _)| *key)
+        .expect("tree branch toggle button a11y");
+    let toggle_hit = tree_out
+        .sub_hits
+        .iter()
+        .find(|hit| hit.node == toggle_key)
+        .expect("tree branch toggle hit");
+    assert_eq!(toggle_hit.cursor, Some(CursorKind::Pointer));
+
+    let list_desc = ListBoxDesc::new(rect, ["Alpha", "Beta"]);
+    let list_out = emit_list_box(10, &list_desc, control, &mut []);
+    assert_eq!(
+        list_out.hit.expect("list box hit").cursor,
+        Some(CursorKind::Default)
+    );
+    assert!(
+        !list_out.sub_hits.is_empty()
+            && list_out
+                .sub_hits
+                .iter()
+                .all(|hit| hit.cursor == Some(CursorKind::Default))
+    );
+
+    let items_desc = ItemsViewDesc::new(rect, 3);
+    let items_out = emit_items_view(20, &items_desc, control, &mut []);
+    assert_eq!(
+        items_out.hit.expect("items view hit").cursor,
+        Some(CursorKind::Default)
+    );
+    assert!(
+        !items_out.sub_hits.is_empty()
+            && items_out
+                .sub_hits
+                .iter()
+                .all(|hit| hit.cursor == Some(CursorKind::Default))
+    );
+
+    let grid_desc = GridViewDesc::new(rect, 2, 2);
+    let grid_out = emit_grid_view(30, &grid_desc, control, &mut []);
+    assert_eq!(
+        grid_out.hit.expect("grid view hit").cursor,
+        Some(CursorKind::Default)
+    );
+    assert!(
+        !grid_out.sub_hits.is_empty()
+            && grid_out
+                .sub_hits
+                .iter()
+                .all(|hit| hit.cursor == Some(CursorKind::Default))
+    );
+
+    let table_desc = TableDesc::new(rect, vec![ColumnSpec::new("Name", 160.0)]);
+    let table_state = TableState::new();
+    let table_rows = [TableRow {
+        index: 0,
+        glyphs: &[],
+    }];
+    let table_out = emit_table(40, &table_desc, &table_state, &table_rows, &[], control);
+    assert_eq!(
+        table_out.hit.expect("table root hit").cursor,
+        Some(CursorKind::Default)
+    );
+    let table_row_key = table_out
+        .sub_a11y
+        .iter()
+        .find(|(_, node)| node.role == Role::Row)
+        .map(|(key, _)| *key)
+        .expect("table row a11y");
+    let table_row_hit = table_out
+        .sub_hits
+        .iter()
+        .find(|hit| hit.node == table_row_key)
+        .expect("table row hit");
+    assert_eq!(table_row_hit.cursor, Some(CursorKind::Default));
+    let header_key = table_out
+        .sub_a11y
+        .iter()
+        .find(|(_, node)| node.role == Role::ColumnHeader)
+        .map(|(key, _)| *key)
+        .expect("table header a11y");
+    let header_hit = table_out
+        .sub_hits
+        .iter()
+        .find(|hit| hit.node == header_key)
+        .expect("table header hit");
+    assert_eq!(header_hit.cursor, Some(CursorKind::Pointer));
+
+    let data_grid_desc = DataGridDesc::new(rect, (0, 0), false);
+    let data_grid_out = emit_data_grid(50, &data_grid_desc, control, &[]);
+    assert_eq!(
+        data_grid_out.hit.expect("data grid root hit").cursor,
+        Some(CursorKind::Default)
+    );
+    assert!(
+        !data_grid_out.sub_hits.is_empty()
+            && data_grid_out
+                .sub_hits
+                .iter()
+                .all(|hit| hit.cursor == Some(CursorKind::Default))
+    );
+
+    let tree_table_desc = TreeTableDesc::new(rect, vec![ColumnSpec::new("Name", 160.0)]);
+    let tree_table_state = TreeTableState::new();
+    let tree_table_out = emit_tree_table(60, &tree_table_desc, &tree_table_state, control);
+    assert_eq!(
+        tree_table_out.hit.expect("tree table hit").cursor,
+        Some(CursorKind::Default)
+    );
+
+    let vgrid_desc = VirtualGridDesc::new(rect, 4);
+    let vgrid_state = VirtualGridState::new();
+    let vgrid_out = emit_virtual_grid(70, &vgrid_desc, &vgrid_state, control, &[]);
+    assert_eq!(
+        vgrid_out.hit.expect("virtual grid root hit").cursor,
+        Some(CursorKind::Default)
+    );
+    let vgrid_cell_key = vgrid_out
+        .sub_a11y
+        .iter()
+        .find(|(_, node)| node.role == Role::Cell)
+        .map(|(key, _)| *key)
+        .expect("virtual grid cell a11y");
+    let vgrid_cell_hit = vgrid_out
+        .sub_hits
+        .iter()
+        .find(|hit| hit.node == vgrid_cell_key)
+        .expect("virtual grid cell hit");
+    assert_eq!(vgrid_cell_hit.cursor, Some(CursorKind::Default));
+
+    let masonry_desc = VirtualMasonryDesc::new(rect, 2);
+    let masonry_state = VirtualMasonryState::new();
+    let masonry_out = emit_virtual_masonry(80, &masonry_desc, &masonry_state, control);
+    assert_eq!(
+        masonry_out.hit.expect("virtual masonry hit").cursor,
+        Some(CursorKind::Default)
+    );
+
+    let mut dag_engine = DagLayoutEngine::new();
+    let dag_parents: [DagNodeId; 0] = [];
+    dag_engine.push_batch(&[DagInputNode::new(DagNodeId(1), &dag_parents)]);
+    let dag_layout = dag_engine.into_result();
+    let dag_desc = DagTableDesc::new(
+        rect,
+        vec![ColumnSpec::new("Summary", 180.0)],
+        ScrollPersistence::Ephemeral,
+    );
+    let dag_state = DagTableState::new();
+    let dag_rows: Vec<DagTableRow<'_>> = dag_layout
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(index, layout)| DagTableRow {
+            index,
+            layout,
+            emphasis: RowEmphasis::Normal,
+            cell_glyphs: &[],
+        })
+        .collect();
+    let dag_out = emit_dag_table(
+        90,
+        &dag_desc,
+        &dag_state,
+        dag_layout.rows.len(),
+        dag_layout.max_lanes,
+        &dag_rows,
+        &[],
+        control,
+    );
+    assert_eq!(
+        dag_out.hit.expect("dag table root hit").cursor,
+        Some(CursorKind::Default)
+    );
+    let dag_row_key = dag_out
+        .sub_a11y
+        .iter()
+        .find(|(_, node)| node.role == Role::Row)
+        .map(|(key, _)| *key)
+        .expect("dag row a11y");
+    let dag_row_hit = dag_out
+        .sub_hits
+        .iter()
+        .find(|hit| hit.node == dag_row_key)
+        .expect("dag row hit");
+    assert_eq!(dag_row_hit.cursor, Some(CursorKind::Default));
+
+    let gdt_cols = vec![DataColumnSpec::new("id", "ID", 80.0)];
+    let gdt_desc = GenericDataTableDesc::table(gdt_cols, 4);
+    let gdt_state = gdt_desc.initial_state();
+    let gdt_out = emit_generic_data_table(100, &gdt_desc, &gdt_state, control, &[]);
+    assert_eq!(
+        gdt_out.hit.expect("generic data table hit").cursor,
+        Some(CursorKind::Default)
+    );
+}
+
