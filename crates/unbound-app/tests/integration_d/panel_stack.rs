@@ -2610,3 +2610,173 @@ fn panel_stack_trailing_hover_visibility_geometry_and_zero_leading_indent() {
         "trailing chevron header must emit zero a11y_missing_semantics diagnostics"
     );
 }
+
+#[test]
+fn hover_only_header_reserves_height_and_toggles_hit_focus_without_layout_jitter() {
+    struct HoverOnlyStackApp {
+        scope: UiStateScope,
+    }
+
+    impl Application for HoverOnlyStackApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let config = PanelStackConfig::new(self.scope.clone(), ScrollPersistence::Ephemeral)
+                .with_variant(PanelStackVariant::Card)
+                .with_dividers(false)
+                .with_resizable_panels(true)
+                .with_chevron_placement(ChevronPlacement::Trailing);
+
+            let mut root_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(280.0))
+                .height(Dim::px(480.0));
+            root_desc.flex_shrink = 0.0;
+
+            ui.container(20, root_desc, |root| {
+                root.panel_stack(STACK_KEY, config, |stack| {
+                    stack.panel(
+                        PanelStackItem::new("alpha", "Alpha")
+                            .with_sizing(PanelSizing::flex_weighted(1.0, 80.0))
+                            .with_header_visibility(
+                                unbound_widgets::PanelHeaderVisibility::HoverOnly,
+                            )
+                            .with_default_expanded(true),
+                        |body| {
+                            body.add_with_layout(
+                                BODY_BTN_A_KEY,
+                                RawNodeDesc::container()
+                                    .width(Dim::px(120.0))
+                                    .height(Dim::px(28.0)),
+                                ButtonDesc::new(Rect::ZERO, "Alpha body"),
+                            );
+                        },
+                    );
+                    stack.panel(
+                        PanelStackItem::new("beta", "Beta")
+                            .with_sizing(PanelSizing::flex_weighted(1.0, 80.0))
+                            .with_default_expanded(true),
+                        |body| {
+                            body.add_with_layout(
+                                BODY_BTN_B_KEY,
+                                RawNodeDesc::container()
+                                    .width(Dim::px(120.0))
+                                    .height(Dim::px(28.0)),
+                                ButtonDesc::new(Rect::ZERO, "Beta body"),
+                            );
+                        },
+                    );
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        HoverOnlyStackApp {
+            scope: UiStateScope::Ephemeral,
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    let _ = rt.frame(0.0);
+
+    let item_key = panel_stack_item_key(STACK_KEY, "alpha");
+    let row_key = panel_stack_header_row_key(STACK_KEY, "alpha");
+    let main_key = panel_stack_header_main_key(STACK_KEY, "alpha");
+    let chevron_key = unbound_app::panel_stack_header_chevron_key(STACK_KEY, "alpha");
+    let body_key = panel_stack_body_slot_key(STACK_KEY, "alpha");
+    let splitter_key = unbound_app::panel_stack_splitter_key(STACK_KEY, "alpha", "beta");
+
+    let idle_item_rect = rt.widget_rect(item_key).expect("alpha item rect at rest");
+    let idle_row_rect = rt.widget_rect(row_key).expect("alpha header row rect at rest");
+    let idle_body_rect = rt.widget_rect(body_key).expect("alpha body rect at rest");
+    assert!(
+        idle_row_rect.height() > 0.0,
+        "HoverOnly header must reserve non-zero height while hidden"
+    );
+
+    let idle_row_flags = rt
+        .world()
+        .get(rt.world().find_key(row_key).expect("header row node"))
+        .expect("header row data")
+        .desc
+        .flags;
+    assert_ne!(idle_row_flags & NodeFlags::POINTER_THROUGH.bits(), 0);
+    assert_eq!(idle_row_flags & NodeFlags::INTERACTIVE.bits(), 0);
+
+    let idle_main_flags = rt
+        .world()
+        .get(rt.world().find_key(main_key).expect("header main node"))
+        .expect("header main data")
+        .desc
+        .flags;
+    assert_ne!(idle_main_flags & NodeFlags::POINTER_THROUGH.bits(), 0);
+    assert_eq!(idle_main_flags & NodeFlags::INTERACTIVE.bits(), 0);
+    assert_eq!(idle_main_flags & NodeFlags::FOCUSABLE.bits(), 0);
+
+    let idle_chevron_flags = rt
+        .world()
+        .get(rt.world().find_key(chevron_key).expect("chevron node"))
+        .expect("chevron data")
+        .desc
+        .flags;
+    assert_ne!(idle_chevron_flags & NodeFlags::POINTER_THROUGH.bits(), 0);
+    assert_eq!(idle_chevron_flags & NodeFlags::INTERACTIVE.bits(), 0);
+
+    rt.pointer_move(idle_body_rect.center());
+    let _ = rt.frame(0.016);
+
+    let hovered_item_rect = rt.widget_rect(item_key).expect("alpha item rect hovered");
+    let hovered_body_rect = rt.widget_rect(body_key).expect("alpha body rect hovered");
+    assert_eq!(hovered_item_rect.height(), idle_item_rect.height());
+    assert_eq!(hovered_body_rect.origin.y, idle_body_rect.origin.y);
+    assert_eq!(hovered_body_rect.height(), idle_body_rect.height());
+
+    let hovered_row_flags = rt
+        .world()
+        .get(rt.world().find_key(row_key).expect("hovered header row node"))
+        .expect("hovered header row data")
+        .desc
+        .flags;
+    assert_ne!(hovered_row_flags & NodeFlags::INTERACTIVE.bits(), 0);
+    assert_eq!(hovered_row_flags & NodeFlags::POINTER_THROUGH.bits(), 0);
+
+    let hovered_main_flags = rt
+        .world()
+        .get(rt.world().find_key(main_key).expect("hovered header main node"))
+        .expect("hovered header main data")
+        .desc
+        .flags;
+    assert_ne!(hovered_main_flags & NodeFlags::INTERACTIVE.bits(), 0);
+    assert_ne!(hovered_main_flags & NodeFlags::FOCUSABLE.bits(), 0);
+
+    let splitter_rect = rt
+        .widget_rect(splitter_key)
+        .expect("splitter hot zone must exist when show_dividers is false");
+    rt.pointer_move(splitter_rect.center());
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.cursor(),
+        unbound_input::CursorKind::ResizeNorthSouth,
+        "splitter with show_dividers=false must retain resize cursor hit zone"
+    );
+
+    rt.pointer_move(Vec2::new(790.0, 590.0));
+    let _ = rt.frame(0.016);
+
+    let unhovered_item_rect = rt.widget_rect(item_key).expect("alpha item rect unhovered");
+    let unhovered_body_rect = rt.widget_rect(body_key).expect("alpha body rect unhovered");
+    assert_eq!(unhovered_item_rect.height(), idle_item_rect.height());
+    assert_eq!(unhovered_body_rect.origin.y, idle_body_rect.origin.y);
+    assert_eq!(unhovered_body_rect.height(), idle_body_rect.height());
+}

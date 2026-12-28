@@ -3600,12 +3600,9 @@ impl<A: Application> AppRuntime<A> {
                 if let Some(stopper) = self
                     .last_click_consumed_target
                     .or(self.last_pointer_down_stopped_node)
+                    && let Some(pos) = path.iter().position(|&node| node == stopper)
                 {
-                    if let Some(pos) = path.iter().position(|&node| node == stopper) {
-                        path.truncate(pos + 1);
-                    } else {
-                        return DirtyFlags::NONE;
-                    }
+                    path.truncate(pos + 1);
                 }
                 self.dispatch_bubbling_with_path("DoubleClick", target, path, |ancestor| {
                     AppEvent::DoubleClick {
