@@ -82,7 +82,6 @@ use crate::panel_stack::PanelStackResizeOp;
 use crate::panel_stack::PanelStackRuntimeState;
 use crate::panel_stack::compute_panel_stack_ghost_bar_rect;
 use crate::panel_stack::compute_panel_stack_insertion_line_rect;
-use crate::panel_stack::compute_panel_stack_layout;
 use crate::panel_stack::panel_stack_body_inner_key;
 use crate::panel_stack::panel_stack_body_slot_key;
 use crate::panel_stack::panel_stack_context_menu_key;
@@ -4456,7 +4455,7 @@ impl<'a> ViewBuilder<'a> {
                 viewport_depth_z: container_depth_z_offset(self.z_base, self.depth),
                 scrollbar_host_rect: None,
                 scrollbar_host_node: None,
-                overscroll_behavior: list.overscroll_behavior(),
+                overscroll_behavior: unbound_widgets::OverscrollBehavior::Auto,
             })),
             z_base: self.z_base,
             depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
@@ -5170,10 +5169,9 @@ impl<'a> ViewBuilder<'a> {
                 }
 
                 let drag_overlay = if unbound_widgets::is_panel_stack_dragging(&ps.state) {
-                    let source_title = ps
-                        .state
-                        .drag
-                        .source_id()
+                    let source_id = ps.state.drag.source_id().map(str::to_owned);
+                    let source_title = source_id
+                        .as_deref()
                         .and_then(|sid| items_meta.iter().find(|it| it.id == sid))
                         .map(|it| it.title.clone());
                     let pointer = Some(ps.state.drag.current_pointer());
@@ -5182,7 +5180,7 @@ impl<'a> ViewBuilder<'a> {
                         .drag
                         .drop_target()
                         .map(|t| (t.target_id.clone(), t.placement));
-                    Some((source_title, pointer, drop_target))
+                    Some((source_id, source_title, pointer, drop_target))
                 } else {
                     None
                 };
@@ -5838,7 +5836,7 @@ impl<'a> ViewBuilder<'a> {
             ),
         };
 
-        if let Some((source_title, pointer, drop_target)) = drag_overlay_info {
+        if let Some((source_id, source_title, pointer, drop_target)) = drag_overlay_info {
             if let Some((target_id, placement)) = drop_target {
                 let target_eff_key = self.scoped_key(panel_stack_item_key(key, &target_id));
                 if let Some(target_rect) = self.widget_rect(target_eff_key) {
@@ -5864,23 +5862,23 @@ impl<'a> ViewBuilder<'a> {
             }
             if let (Some(title), Some(ptr)) = (source_title, pointer) {
                 let ghost_rect = compute_panel_stack_ghost_bar_rect(ptr, stack_rect.width());
-                let ghost_entry = unbound_widgets::overlay::OverlayEntry::tooltip(
+                let source_keys: Vec<u64> = source_id
+                    .as_deref()
+                    .map(|sid| vec![self.scoped_key(panel_stack_item_key(key, sid))])
+                    .unwrap_or_default();
+                self.mount_drag_snapshot_preview_overlay(
                     ghost_overlay_raw_key,
                     effective_key,
+                    &source_keys,
+                    1,
+                    ptr,
                     ghost_rect,
+                    title,
+                    None,
                 );
-                self.overlay_layer(ghost_overlay_raw_key, ghost_entry, |ov| {
-                    let mut desc = RawNodeDesc::container()
-                        .width(Dim::percent(100.0))
-                        .height(Dim::percent(100.0));
-                    desc.flex_shrink = 0.0;
-                    ov.add_with_layout(
-                        mix_key(ghost_overlay_raw_key, 0x1),
-                        desc,
-                        unbound_widgets::ReorderGhostBarWidget::new(title),
-                    );
-                });
             }
+        } else {
+            self.clear_drag_snapshot_preview(ghost_overlay_raw_key);
         }
 
         if let Some((menu_desc, menu_state)) = context_menu_snapshot {

@@ -5059,73 +5059,174 @@ pub fn emit_navigation_view(
         }
 
         if let Some(source_id) = state.drag_session.source_id() {
-            let ghost_label = layout
+            let source_row = layout
                 .rows
                 .iter()
-                .find(|r| r.reorder_key.as_deref() == Some(source_id))
-                .map(|r| match &r.kind {
-                    NavigationViewRowKind::Item { item, .. }
-                    | NavigationViewRowKind::FooterItem { item } => item.content.as_str(),
-                    NavigationViewRowKind::Header { content } => content.as_str(),
-                    NavigationViewRowKind::Separator { .. } => "Separator",
-                    NavigationViewRowKind::Settings => {
-                        desc.settings_label.as_deref().unwrap_or("Settings")
-                    }
-                })
-                .unwrap_or("Item");
+                .find(|r| r.reorder_key.as_deref() == Some(source_id));
             let ptr = state.drag_session.current_pointer();
-            let ghost_w = if layout.is_top {
-                128.0
-            } else {
-                (active_pane_rect.width() - 16.0).clamp(80.0, 240.0)
-            };
-            let ghost_rect = Rect::new(
-                ptr.x - ghost_w * 0.5,
-                ptr.y - NAVIGATION_VIEW_ITEM_HEIGHT * 0.5,
-                ghost_w,
-                NAVIGATION_VIEW_ITEM_HEIGHT,
-            );
-            let ghost_opacity = if state
-                .motion_policy
-                .should_snap_for(MotionCategory::Movement, false)
-            {
-                0.92
-            } else {
-                0.72
-            };
-            out.surfaces.push(
-                SurfaceChrome::overlay(ghost_rect, active_z + 10)
-                    .with_node(node)
-                    .with_radius(4.0)
-                    .with_border_token(Token::PRIMARY)
-                    .with_elevation(OverlayElevationTier::Tooltip)
-                    .with_opacity(ghost_opacity)
-                    .with_override_opt(desc.surface_override),
-            );
-            let ghost_start = out.primitives.len();
-            let text_r = Rect::new(
-                ghost_rect.origin.x + 12.0,
-                ghost_rect.origin.y,
-                (ghost_rect.width() - 24.0).max(0.0),
-                ghost_rect.height(),
-            );
-            let gq = text_ctx.shape_line_styled(
-                ghost_label,
-                text_r,
-                14.0,
-                500,
-                None,
-                AlignX::Left,
-                AlignY::Middle,
-            );
-            glyphs(
-                &gq,
-                Token::TEXT_PRIMARY,
-                active_z + 11,
-                &mut out.primitives,
-                &mut out.payloads,
-            );
-            apply_opacity_since(&mut out.primitives, ghost_start, ghost_opacity);
+            let mut rendered_snapshot = false;
+            if let Some(row) = source_row {
+                let mut row_out = WidgetOutput::default();
+                emit_navigation_row(
+                    node,
+                    row,
+                    layout.is_top,
+                    1.0,
+                    None,
+                    None,
+                    effective_selected,
+                    None,
+                    None,
+                    None,
+                    desc.settings_label.as_deref().unwrap_or("Settings"),
+                    false,
+                    active_z + 10,
+                    text_ctx,
+                    &mut row_out,
+                );
+                if !row_out.primitives.is_empty() || !row_out.icons.is_empty() {
+                    let source_bounds = row.rect;
+                    let origin = source_bounds.origin;
+                    let mut normalized_prims = row_out.primitives;
+                    for prim in &mut normalized_prims {
+                        prim.local_pos[0] -= origin.x;
+                        prim.local_pos[1] -= origin.y;
+                        prim.clip_idx = unbound_gpu::CLIP_NONE;
+                    }
+                    let snapshot = crate::snapshot::ElementPrimitiveSnapshot {
+                        primitives: normalized_prims,
+                        transforms: vec![unbound_gpu::GpuTransform::IDENTITY],
+                        clips: Vec::new(),
+                        payloads: row_out.payloads,
+                        size: source_bounds.size,
+                        source_bounds,
+                        root_key: node,
+                    };
+                    let config = crate::snapshot::DragSnapshotCompositeConfig::default();
+                    let composite =
+                        crate::snapshot::compose_drag_snapshot(&snapshot, &[], 1, &config);
+                    if !composite.primitives.is_empty() || !row_out.icons.is_empty() {
+                        let hud_spec = crate::drag_hud::DragFeedbackHudSpec::tab_drag("");
+                        let layout_cfg = crate::drag_hud::DragCompositeLayoutConfig::default();
+                        let composite_layout = crate::drag_hud::DragCompositeLayout::solve(
+                            ptr,
+                            desc.rect,
+                            composite.envelope_size,
+                            1,
+                            &hud_spec,
+                            &layout_cfg,
+                            active_z + 10,
+                        );
+                        let comp_out = crate::drag_hud::emit_drag_composite_with_surface_override(
+                            crate::drag_hud::DragPreviewSource::Snapshot(&composite),
+                            &hud_spec,
+                            &composite_layout,
+                            crate::drag_hud::DragHudTokens::default(),
+                            Some(text_ctx),
+                            desc.surface_override,
+                        );
+                        let payload_base = u32::try_from(out.payloads.len()).unwrap_or(0);
+                        let clip_base = u32::try_from(out.clips.len()).unwrap_or(0);
+                        let transform_base = u32::try_from(out.transforms.len()).unwrap_or(0);
+                        out.payloads.extend(comp_out.payloads);
+                        out.clips.extend(comp_out.clips);
+                        out.transforms.extend(comp_out.transforms);
+                        for mut prim in comp_out.primitives {
+                            if WidgetOutput::primitive_uses_payload(&prim) {
+                                prim.extra_payload_idx =
+                                    prim.extra_payload_idx.saturating_add(payload_base);
+                            }
+                            if prim.clip_idx != unbound_gpu::CLIP_NONE {
+                                prim.clip_idx = prim.clip_idx.saturating_add(clip_base);
+                            }
+                            let tf_idx = prim.transform_index();
+                            if tf_idx != 0 {
+                                let anim_bit =
+                                    prim.transform_idx & unbound_gpu::data::TRANSFORM_ANIMATED_BIT;
+                                prim.transform_idx = anim_bit
+                                    | (tf_idx.saturating_add(transform_base)
+                                        & unbound_gpu::data::TRANSFORM_INDEX_MASK);
+                            }
+                            out.primitives.push(prim);
+                        }
+                        out.surfaces.extend(comp_out.surfaces);
+                        let icon_dx = composite_layout.preview_rect.origin.x - origin.x;
+                        let icon_dy = composite_layout.preview_rect.origin.y - origin.y;
+                        for mut cmd in row_out.icons {
+                            cmd.rect.origin.x += icon_dx;
+                            cmd.rect.origin.y += icon_dy;
+                            cmd.options.z = composite_layout.preview_z.saturating_add(1);
+                            out.icons.push(cmd);
+                        }
+                        rendered_snapshot = true;
+                    }
+                }
+            }
+            if !rendered_snapshot {
+                let ghost_label = source_row
+                    .map(|r| match &r.kind {
+                        NavigationViewRowKind::Item { item, .. }
+                        | NavigationViewRowKind::FooterItem { item } => item.content.as_str(),
+                        NavigationViewRowKind::Header { content } => content.as_str(),
+                        NavigationViewRowKind::Separator { .. } => "Separator",
+                        NavigationViewRowKind::Settings => {
+                            desc.settings_label.as_deref().unwrap_or("Settings")
+                        }
+                    })
+                    .unwrap_or("Item");
+                let ghost_w = if layout.is_top {
+                    128.0
+                } else {
+                    (active_pane_rect.width() - 16.0).clamp(80.0, 240.0)
+                };
+                let ghost_rect = Rect::new(
+                    ptr.x - ghost_w * 0.5,
+                    ptr.y - NAVIGATION_VIEW_ITEM_HEIGHT * 0.5,
+                    ghost_w,
+                    NAVIGATION_VIEW_ITEM_HEIGHT,
+                );
+                let ghost_opacity = if state
+                    .motion_policy
+                    .should_snap_for(MotionCategory::Movement, false)
+                {
+                    0.92
+                } else {
+                    0.72
+                };
+                out.surfaces.push(
+                    SurfaceChrome::overlay(ghost_rect, active_z + 10)
+                        .with_node(node)
+                        .with_radius(4.0)
+                        .with_border_token(Token::PRIMARY)
+                        .with_elevation(OverlayElevationTier::Tooltip)
+                        .with_opacity(ghost_opacity)
+                        .with_override_opt(desc.surface_override),
+                );
+                let ghost_start = out.primitives.len();
+                let text_r = Rect::new(
+                    ghost_rect.origin.x + 12.0,
+                    ghost_rect.origin.y,
+                    (ghost_rect.width() - 24.0).max(0.0),
+                    ghost_rect.height(),
+                );
+                let gq = text_ctx.shape_line_styled(
+                    ghost_label,
+                    text_r,
+                    14.0,
+                    500,
+                    None,
+                    AlignX::Left,
+                    AlignY::Middle,
+                );
+                glyphs(
+                    &gq,
+                    Token::TEXT_PRIMARY,
+                    active_z + 11,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
+                apply_opacity_since(&mut out.primitives, ghost_start, ghost_opacity);
+            }
         }
     }
 
@@ -7608,6 +7709,95 @@ mod tests {
         assert_eq!(
             builtin_state.hovered_item_id,
             Some(NAVIGATION_VIEW_SETTINGS_ID)
+        );
+    }
+
+    #[test]
+    fn navigation_view_drag_emits_snapshot_preview_and_cleans_up_on_cancel() {
+        let mut item_a = NavigationViewItem::new(1, "Home")
+            .with_icon(NavigationViewIcon::Shell(FluentIcon::Home))
+            .with_reorder_key("nav.home");
+        item_a.draggable = true;
+        let mut item_b = NavigationViewItem::new(2, "Library")
+            .with_icon(NavigationViewIcon::Shell(FluentIcon::Folder))
+            .with_reorder_key("nav.library");
+        item_b.draggable = true;
+        let desc = NavigationViewDesc::new(
+            Rect::new(0.0, 0.0, 960.0, 640.0),
+            vec![
+                NavigationViewMenuItem::item(item_a),
+                NavigationViewMenuItem::item(item_b),
+            ],
+        )
+        .with_allow_reorder(true);
+        let mut state = NavigationViewState::from_desc(&desc);
+        let layout = desc.compute_layout(&state);
+        let home_row = layout
+            .rows
+            .iter()
+            .find(|r| r.reorder_key.as_deref() == Some("nav.home"))
+            .expect("home row");
+        let library_row = layout
+            .rows
+            .iter()
+            .find(|r| r.reorder_key.as_deref() == Some("nav.library"))
+            .expect("library row");
+
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+            caret_blink_visible: false,
+        };
+
+        let idle_out = desc.emit_laid_out(
+            700,
+            desc.rect,
+            ControlState::default(),
+            &state,
+            &mut text_ctx,
+        );
+        let idle_icon_count = idle_out.icons.len();
+        let idle_prim_count = idle_out.primitives.len();
+
+        let _ = state.handle_pointer_down(&desc, &layout, home_row.rect.center(), 10);
+        let _ = state.handle_pointer_move(&desc, &layout, library_row.rect.center(), 20);
+        assert!(
+            state.drag_session.source_id().is_some(),
+            "navigation view drag session must become active after crossing drag threshold"
+        );
+
+        let dragging_out = desc.emit_laid_out(
+            700,
+            desc.rect,
+            ControlState::default(),
+            &state,
+            &mut text_ctx,
+        );
+        assert!(
+            dragging_out.primitives.len() > idle_prim_count,
+            "active navigation view drag must emit original row snapshot primitives"
+        );
+        assert!(
+            dragging_out.icons.len() > idle_icon_count,
+            "active navigation view drag must include original row icon in snapshot preview"
+        );
+
+        assert!(state.cancel_drag());
+        let after_cancel_out = desc.emit_laid_out(
+            700,
+            desc.rect,
+            ControlState::default(),
+            &state,
+            &mut text_ctx,
+        );
+        assert_eq!(
+            after_cancel_out.icons.len(),
+            idle_icon_count,
+            "cancelled navigation view drag must clean up preview icons"
         );
     }
 }

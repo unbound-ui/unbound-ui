@@ -919,9 +919,10 @@ impl UiWidget for ReorderGhostBarWidget {
         rect: Rect,
         _control: ControlState,
         _state: &Self::State,
-        _text_ctx: &mut TextCtx<'_>,
+        text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
-        let mut primitives: Vec<GpuPrimitiveInstance> = Vec::with_capacity(2);
+        let mut primitives: Vec<GpuPrimitiveInstance> = Vec::with_capacity(8);
+        let mut payloads = Vec::new();
         primitives.push(primitive::outlined(
             rect,
             REORDER_GHOST_BAR_RADIUS,
@@ -948,8 +949,29 @@ impl UiWidget for ReorderGhostBarWidget {
             self.z + 1,
             &mut icons,
         );
+        let text_left = grip_rect.max().x + 8.0;
+        let text_width = (rect.max().x - text_left - 12.0).max(0.0);
+        if !self.title.is_empty() && text_width > 1.0 {
+            let text_rect = Rect::new(text_left, rect.origin.y, text_width, rect.size.y);
+            let quads = text_ctx.shape_line_ellipsized(
+                &self.title,
+                text_rect,
+                14.0,
+                500,
+                crate::AlignX::Left,
+                crate::AlignY::Middle,
+            );
+            primitive::glyphs(
+                &quads,
+                Token::TEXT_PRIMARY,
+                self.z + 1,
+                &mut primitives,
+                &mut payloads,
+            );
+        }
         WidgetOutput {
             primitives,
+            payloads,
             icons,
             a11y: Some(
                 A11yNode::new(Role::Status, format!("Dragging {}", self.title), rect)
@@ -1146,6 +1168,38 @@ mod tests {
         assert!((iconless.grip_opacity(rest) - REORDER_HANDLE_REST_OPACITY).abs() < f32::EPSILON);
         assert!(
             (iconless.grip_opacity(hovered) - REORDER_HANDLE_ACTIVE_OPACITY).abs() < f32::EPSILON
+        );
+    }
+
+    #[test]
+    fn reorder_ghost_bar_emits_title_glyph_primitives() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+            caret_blink_visible: false,
+        };
+        let widget = ReorderGhostBarWidget::new("Inspector Panel Title");
+        let output = widget.emit_laid_out(
+            99,
+            Rect::new(0.0, 0.0, 260.0, REORDER_GHOST_BAR_HEIGHT),
+            ControlState::default(),
+            &(),
+            &mut text_ctx,
+        );
+        assert!(
+            !output.icons.is_empty(),
+            "fallback ghost bar must still emit drag handle icon"
+        );
+        assert!(
+            output
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == unbound_gpu::PrimType::Glyph),
+            "fallback ghost bar must render title text glyph primitives"
         );
     }
 }

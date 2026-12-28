@@ -23,7 +23,7 @@ use unbound_widgets::overlay::{PlacedPopup, Placement, place_adaptive_popup};
 use unbound_widgets::shortcut_hint::{ShortcutHintDesc, emit_shortcut_hint};
 use unbound_widgets::{
     ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ControlState, REORDER_HANDLE_INSET_X,
-    REORDER_HANDLE_SLOT_HEIGHT, REORDER_HANDLE_SLOT_WIDTH, ReorderDirection, ReorderGhostBarWidget,
+    REORDER_HANDLE_SLOT_HEIGHT, REORDER_HANDLE_SLOT_WIDTH, ReorderDirection,
     ReorderHandleSlotWidget, ReorderInsertionLineWidget, ReorderOutcome, ReorderableListController,
     SegmentedDesc, SelectDesc, ShellIconDesc, SurfaceChrome, SwitchDesc, TextCtx, UiWidget,
     WidgetOutput, reorder_command_intent_key, reorder_ghost_overlay_key, reorder_grab_cancel_key,
@@ -1681,20 +1681,21 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
             }
             if let Some(ghost_rect) = controller.ghost_bar_rect(list_rect.size.x) {
                 let ghost_key = reorder_ghost_overlay_key(raw_list_key);
-                let ghost_entry = OverlayEntry::tooltip(ghost_key, raw_list_key, ghost_rect);
-                let ghost_title = session.ghost_title.clone();
-                self.view.overlay_layer(ghost_key, ghost_entry, |ov| {
-                    let mut desc = RawNodeDesc::container()
-                        .width(Dim::percent(100.0))
-                        .height(Dim::percent(100.0));
-                    desc.flex_shrink = 0.0;
-                    ov.add_with_layout(
-                        mix_key(ghost_key, 0x1),
-                        desc,
-                        ReorderGhostBarWidget::new(ghost_title),
-                    );
-                });
+                let source_key = self.view.scoped_key(session.item_id);
+                self.view.mount_drag_snapshot_preview_overlay(
+                    ghost_key,
+                    raw_list_key,
+                    &[source_key],
+                    1,
+                    session.pointer_pos,
+                    ghost_rect,
+                    session.ghost_title.clone(),
+                    None,
+                );
             }
+        } else {
+            self.view
+                .clear_drag_snapshot_preview(reorder_ghost_overlay_key(raw_list_key));
         }
 
         node

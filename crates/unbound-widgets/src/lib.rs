@@ -105,7 +105,7 @@ pub use selection_indicator::{
 pub use snapshot::{
     DEFAULT_FEATHER_EXTENT_DP, DEFAULT_MAX_MULTI_SELECT_SAMPLES, DEFAULT_SNAPSHOT_ENVELOPE_SIZE,
     DragSnapshotComposite, DragSnapshotCompositeConfig, DragSnapshotLayerStyle,
-    ElementPrimitiveSnapshot, compose_drag_snapshot,
+    ElementPrimitiveSnapshot, SceneSnapshotSource, compose_drag_snapshot,
 };
 
 #[cfg(feature = "parity-fixtures")]

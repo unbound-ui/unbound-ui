@@ -2921,3 +2921,150 @@ fn compress_to_viewport_omits_outer_scroll_and_sidebar_borderless_emits_zero_idl
         "header click must still toggle collapse under extreme viewport compression"
     );
 }
+
+#[test]
+fn panel_stack_drag_mounts_snapshot_preview_and_cleans_up_on_cancel() {
+    let mut rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.drag_snapshot_preview",
+        ))),
+        Vec2::new(360.0, 600.0),
+    );
+    let _ = rt.frame(0.016);
+
+    let alpha_hdr = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("alpha header");
+    let beta_item = rt
+        .widget_rect(panel_stack_item_key(STACK_KEY, "beta"))
+        .expect("beta item");
+    let start = rect_center(alpha_hdr);
+    let drag_target = Vec2::new(start.x, beta_item.origin.y + 12.0);
+
+    let _ = rt.pointer_move(start);
+    let _ = rt.pointer_down(start, PointerButton::Left);
+    let _ = rt.pointer_move(drag_target);
+    let _ = rt.frame(0.016);
+
+    let ghost_key = panel_stack_ghost_overlay_key(STACK_KEY);
+    assert!(
+        rt.overlays()
+            .stack()
+            .entries()
+            .iter()
+            .any(|e| e.node == ghost_key),
+        "dragging a panel must mount the snapshot preview overlay"
+    );
+    let child_key = unbound_app::mix_key(ghost_key, 0x1);
+    let span = rt
+        .scene()
+        .node_spans
+        .get(&child_key)
+        .copied()
+        .expect("snapshot preview child must emit primitives");
+    assert!(
+        span.1 > span.0,
+        "snapshot preview overlay must contain non-empty snapshot primitives"
+    );
+
+    let _ = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.016);
+
+    assert!(
+        !rt.overlays()
+            .stack()
+            .entries()
+            .iter()
+            .any(|e| e.node == ghost_key),
+        "Escape cancel must remove the drag snapshot preview overlay"
+    );
+    assert!(
+        !rt.scene().node_spans.contains_key(&child_key),
+        "cancelled drag must leave zero residual preview primitives in scene"
+    );
+}
+
+#[test]
+fn drag_snapshot_preview_oversized_and_multi_select_degradation() {
+    let mut rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.drag_snapshot_degradation",
+        ))),
+        Vec2::new(480.0, 640.0),
+    );
+    let _ = rt.frame(0.016);
+
+    let mut source = unbound_widgets::SceneSnapshotSource::default();
+    source.capture_from(rt.scene());
+    assert!(!source.is_empty());
+
+    let collect_keys = |root_key: u64| -> Vec<u64> {
+        let mut keys = vec![root_key];
+        if let Some(root_node) = rt.world().find_key(root_key) {
+            let mut stack = vec![root_node];
+            while let Some(nid) = stack.pop() {
+                if let Some(nd) = rt.world().get(nid) {
+                    if nd.desc.key != root_key {
+                        keys.push(nd.desc.key);
+                    }
+                    let mut child = nd.first_child;
+                    while child != unbound_world::no_node() {
+                        stack.push(child);
+                        child = rt
+                            .world()
+                            .get(child)
+                            .map_or(unbound_world::no_node(), |c| c.next_sibling);
+                    }
+                }
+            }
+        }
+        keys
+    };
+
+    let alpha_root = panel_stack_item_key(STACK_KEY, "alpha");
+    let beta_root = panel_stack_item_key(STACK_KEY, "beta");
+    let alpha_snap = source
+        .extract_subtree_snapshot(alpha_root, &collect_keys(alpha_root))
+        .expect("alpha panel subtree snapshot");
+    let beta_snap = source
+        .extract_subtree_snapshot(beta_root, &collect_keys(beta_root))
+        .expect("beta panel subtree snapshot");
+
+    let tight_cfg = unbound_widgets::DragSnapshotCompositeConfig {
+        envelope_size: [180.0, 60.0],
+        ..Default::default()
+    };
+    let oversized = unbound_widgets::compose_drag_snapshot(&alpha_snap, &[], 1, &tight_cfg);
+    assert!(
+        oversized.envelope_size.x <= 180.0 + f32::EPSILON
+            && oversized.envelope_size.y <= 60.0 + f32::EPSILON,
+        "oversized snapshot must crop to 1:1 envelope"
+    );
+    assert!(
+        oversized.feather.right_dp > 0.0 || oversized.feather.bottom_dp > 0.0,
+        "oversized snapshot must enable right/bottom feathering"
+    );
+
+    let default_cfg = unbound_widgets::DragSnapshotCompositeConfig::default();
+    let multi =
+        unbound_widgets::compose_drag_snapshot(&alpha_snap, &[beta_snap], 12_345, &default_cfg);
+    assert_eq!(multi.sampled_count, 2);
+    assert_eq!(multi.synthesized_backplate_count, 1);
+
+    let hud_spec = unbound_widgets::DragFeedbackHudSpec::tab_drag("");
+    let layout_cfg = unbound_widgets::DragCompositeLayoutConfig::default();
+    let solved = unbound_widgets::DragCompositeLayout::solve(
+        Vec2::new(120.0, 120.0),
+        Rect::new(0.0, 0.0, 800.0, 600.0),
+        multi.envelope_size,
+        12_345,
+        &hud_spec,
+        &layout_cfg,
+        1400,
+    );
+    let badge = solved
+        .count_badge
+        .as_ref()
+        .expect("multi-select drag must produce count badge");
+    assert_eq!(badge.text, "9999+");
+}

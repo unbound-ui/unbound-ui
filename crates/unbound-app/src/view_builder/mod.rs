@@ -1759,6 +1759,7 @@ impl ActiveContentAnimations {
 
 pub struct ViewBuilder<'a> {
     pub(crate) collector: &'a mut SceneCollector,
+    pub(crate) prev_frame_snapshot_source: &'a unbound_widgets::SceneSnapshotSource,
     pub(crate) compare_diff_params: &'a mut Vec<unbound_gpu::GpuCompareDiffParams>,
     pub ctx: ViewContext,
     pub(crate) world: &'a mut UiWorld,

@@ -149,6 +149,7 @@ impl<A: Application> AppRuntime<A> {
             enter_key_suppressed_until_release: false,
             context_menu_runtime_states: FxHashMap::default(),
             collector,
+            prev_frame_snapshot_source: unbound_widgets::SceneSnapshotSource::default(),
             previous_primitives: Vec::new(),
             previous_payloads: Vec::new(),
             previous_inspector_params: Vec::new(),

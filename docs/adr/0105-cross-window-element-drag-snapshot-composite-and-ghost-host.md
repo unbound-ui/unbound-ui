@@ -30,6 +30,11 @@
    - `MainLoopHeartbeat` 追踪 `MainLoopPhase`（含事件派发、连续重绘与 `ModalLoop`）与推进时间戳，修复连续重绘路径未刷新心跳导致看门狗误判卡死的问题。
    - `MainLoopModalGuard`（RAII 守卫，支持嵌套计数与 panic unwind 自动恢复）强制包裹 Win32 OLE `DoDragDrop`、原生/自绘菜单及模态循环入口，使心跳看门狗在 OS 合法接管消息泵期间识别 `modal_depth > 0` 而暂停假死告警，并在退出后立即恢复正常检测。
 
+5. **窗内重排原样子树快照预览与兜底标题绘制**：
+   - `AppRuntime` 在每帧清空 `SceneCollector` 之前将上一帧已提交场景缓冲至 `SceneSnapshotSource`，`ViewBuilder` 通过 `capture_element_snapshot`、`capture_drag_snapshot_composite`、`mount_drag_snapshot_preview_overlay` 与 `clear_drag_snapshot_preview` 为窗内重排提供零冷启动原样子树快照预览。
+   - `PanelStack`、`ReorderableList`（含设置页可排序卡片组与网络镜像规则列表）以及 `NavigationView` 统一接入 `DragPreviewSource::Snapshot` + `DragCompositeLayout::solve` 管线，自动复用 `420×320dp` 1:1 裁切与 `32dp` 右/底羽化、`K = 3` 多选叠牌与 `"9999+"` 计数徽标，并在拖拽取消或结束时清理快照缓存与浮层节点。
+   - 当源子树快照尚未生成或为空时，自动降级至 `ReorderGhostBarWidget`，其 `emit_laid_out` 使用 `text_ctx.shape_line_ellipsized` 真实绘制拖拽把手与省略号标题文本，保证兜底路径仍具备完整可读反馈。
+
 ## Considered Options
 
 - **对超大元素快照做等比缩小以塞入 `420×320dp` 框内**：会导致文字与精细图标模糊失真，无法做到“原样拖拽”；改用 1:1 裁切配合右/下 `32dp` 透明羽化兼顾清晰度与视觉边界提示。
@@ -42,4 +47,4 @@
 - 跨控件、跨 Tab 与跨窗口拖拽均复用同一套 `ElementPrimitiveSnapshot` → `SharedSnapshotTexture` → `DragCompositeLayout` → 常驻 `DragProxy` 管线，消除多套局部拖拽渲染分叉。
 - Win32 透明/分层幽灵窗必须使用无 `CS_OWNDC`/`CS_CLASSDC` 的专用窗口类，任何新增透明原生辅助窗均须遵守此约束。
 - 外部应用或新控件只需接入 `extract_subtree_snapshot` 与 `DragCompositeLayout::solve`，即可自动获得 `K = 3` 叠牌、`420×320dp` 羽化、防遮挡徽章/HUD 与跨窗零拷贝预览，无需自行处理多屏坐标、OLE 延迟切出或模态心跳守卫。
-- 关联规格追踪：Ref #1110、#1111、#1112、#1113、#1114、#1115；承接 ADR-0051。
+- 关联规格追踪：Ref #1110、#1111、#1112、#1113、#1114、#1115、#2965、#2966；承接 ADR-0051。

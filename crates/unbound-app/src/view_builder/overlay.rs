@@ -767,4 +767,215 @@ impl<'a> ViewBuilder<'a> {
             LoadingOverlayWidget::new(desc, policy).with_shared_phase(shared_phase),
         )
     }
+
+    #[must_use]
+    pub fn capture_element_snapshot(
+        &self,
+        root_key: u64,
+    ) -> Option<unbound_widgets::ElementPrimitiveSnapshot> {
+        let mut subtree_keys = vec![root_key];
+        if let Some(root_node) = self.world.find_key(root_key) {
+            let mut stack = vec![root_node];
+            while let Some(node_id) = stack.pop() {
+                if let Some(node_data) = self.world.get(node_id) {
+                    if node_data.desc.key != root_key {
+                        subtree_keys.push(node_data.desc.key);
+                    }
+                    let mut child = node_data.first_child;
+                    while child != unbound_world::no_node() {
+                        stack.push(child);
+                        child = self
+                            .world
+                            .get(child)
+                            .map_or(unbound_world::no_node(), |c| c.next_sibling);
+                    }
+                }
+            }
+        }
+        self.prev_frame_snapshot_source
+            .extract_subtree_snapshot(root_key, &subtree_keys)
+            .or_else(|| {
+                self.collector
+                    .extract_subtree_snapshot(root_key, &subtree_keys)
+            })
+    }
+
+    #[must_use]
+    pub fn capture_drag_snapshot_composite(
+        &self,
+        source_keys: &[u64],
+        total_count: usize,
+        config: &unbound_widgets::DragSnapshotCompositeConfig,
+    ) -> Option<unbound_widgets::DragSnapshotComposite> {
+        let mut snapshots = Vec::new();
+        for &k in source_keys {
+            if let Some(snap) = self.capture_element_snapshot(k) {
+                snapshots.push(snap);
+            }
+        }
+        let (primary, secondaries) = snapshots.split_first()?;
+        let effective_total = total_count.max(snapshots.len());
+        Some(unbound_widgets::compose_drag_snapshot(
+            primary,
+            secondaries,
+            effective_total,
+            config,
+        ))
+    }
+
+    pub fn clear_drag_snapshot_preview(&mut self, overlay_key: u64) {
+        let effective_key = self.scoped_key(overlay_key);
+        let mut store = self.widget_state.borrow_mut();
+        if let Some(cache) = store.get_mut::<DragSnapshotOverlayCache>(effective_key) {
+            cache.source_keys.clear();
+            cache.total_count = 0;
+            cache.composite = None;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[track_caller]
+    pub fn mount_drag_snapshot_preview_overlay(
+        &mut self,
+        overlay_key: u64,
+        owner_key: u64,
+        source_keys: &[u64],
+        total_count: usize,
+        pointer: unbound_math::Vec2,
+        fallback_rect: Rect,
+        fallback_title: impl Into<String>,
+        hud_spec: Option<unbound_widgets::DragFeedbackHudSpec>,
+    ) {
+        let effective_overlay_key = self.scoped_key(overlay_key);
+        let effective_total = total_count.max(source_keys.len()).max(1);
+        let cached_composite = {
+            let store = self.widget_state.borrow();
+            store
+                .get::<DragSnapshotOverlayCache>(effective_overlay_key)
+                .filter(|c| c.source_keys == source_keys && c.total_count == effective_total)
+                .and_then(|c| c.composite.clone())
+        };
+        let composite = cached_composite.or_else(|| {
+            let captured = self.capture_drag_snapshot_composite(
+                source_keys,
+                effective_total,
+                &unbound_widgets::DragSnapshotCompositeConfig::default(),
+            );
+            if let Some(comp) = captured.as_ref() {
+                let mut store = self.widget_state.borrow_mut();
+                let cache = store.entry::<DragSnapshotOverlayCache>(effective_overlay_key);
+                cache.source_keys.clear();
+                cache.source_keys.extend_from_slice(source_keys);
+                cache.total_count = effective_total;
+                cache.composite = Some(comp.clone());
+            }
+            captured
+        });
+
+        if let Some(composite) = composite {
+            let title = fallback_title.into();
+            let hud =
+                hud_spec.unwrap_or_else(|| unbound_widgets::DragFeedbackHudSpec::tab_drag(""));
+            let layout_cfg = unbound_widgets::DragCompositeLayoutConfig::default();
+            let work_area = Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y);
+            let solved = unbound_widgets::DragCompositeLayout::solve(
+                pointer,
+                work_area,
+                composite.envelope_size,
+                effective_total,
+                &hud,
+                &layout_cfg,
+                1400,
+            );
+            let bounds = solved.envelope_rect;
+            let entry =
+                unbound_widgets::overlay::OverlayEntry::tooltip(overlay_key, owner_key, bounds);
+            self.overlay_layer(overlay_key, entry, |ov| {
+                let mut desc = RawNodeDesc::container()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::percent(100.0));
+                desc.flex_shrink = 0.0;
+                ov.add_with_layout(
+                    mix_key(overlay_key, 0x1),
+                    desc,
+                    DragSnapshotPreviewWidget {
+                        composite,
+                        hud,
+                        layout: solved,
+                        title,
+                    },
+                );
+            });
+        } else {
+            let entry = unbound_widgets::overlay::OverlayEntry::tooltip(
+                overlay_key,
+                owner_key,
+                fallback_rect,
+            );
+            let title = fallback_title.into();
+            self.overlay_layer(overlay_key, entry, |ov| {
+                let mut desc = RawNodeDesc::container()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::percent(100.0));
+                desc.flex_shrink = 0.0;
+                ov.add_with_layout(
+                    mix_key(overlay_key, 0x1),
+                    desc,
+                    unbound_widgets::ReorderGhostBarWidget::new(title),
+                );
+            });
+        }
+    }
+}
+
+#[derive(Default)]
+struct DragSnapshotOverlayCache {
+    source_keys: Vec<u64>,
+    total_count: usize,
+    composite: Option<unbound_widgets::DragSnapshotComposite>,
+}
+
+#[derive(Clone, Debug)]
+struct DragSnapshotPreviewWidget {
+    composite: unbound_widgets::DragSnapshotComposite,
+    hud: unbound_widgets::DragFeedbackHudSpec,
+    layout: unbound_widgets::DragCompositeLayout,
+    title: String,
+}
+
+impl unbound_widgets::UiWidget for DragSnapshotPreviewWidget {
+    type State = ();
+
+    const FOCUS_CONTRACT: unbound_widgets::FocusContract =
+        unbound_widgets::FocusContract::Decorative;
+
+    fn intrinsic_size(&self, _text_ctx: &mut unbound_widgets::TextCtx<'_>) -> unbound_math::Vec2 {
+        self.layout.envelope_rect.size
+    }
+
+    fn emit_laid_out(
+        &self,
+        _node: u64,
+        rect: Rect,
+        _control: unbound_widgets::ControlState,
+        _state: &Self::State,
+        text_ctx: &mut unbound_widgets::TextCtx<'_>,
+    ) -> unbound_widgets::WidgetOutput {
+        let mut out = unbound_widgets::emit_drag_composite(
+            unbound_widgets::DragPreviewSource::Snapshot(&self.composite),
+            &self.hud,
+            &self.layout,
+            unbound_widgets::DragHudTokens::default(),
+            Some(text_ctx),
+        );
+        out.a11y = Some(
+            unbound_a11y::A11yNode::new(
+                crate::Role::Status,
+                format!("Dragging {}", self.title),
+                rect,
+            )
+            .with_live(crate::Live::Polite),
+        );
+        out
+    }
 }
