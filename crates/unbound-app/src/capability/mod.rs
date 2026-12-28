@@ -1,5 +1,6 @@
 pub mod naming;
 pub mod registry;
+pub mod theme;
 pub mod types;
 
 #[cfg(test)]
@@ -12,6 +13,13 @@ pub use naming::{
     try_to_mcp_tool_name, validate_capability_name,
 };
 pub use registry::{CapabilityFilter, CapabilityRegistry};
+pub use theme::{
+    CAPABILITY_THEME_DIAGNOSTICS, CAPABILITY_THEME_GET, CAPABILITY_THEME_PATCH,
+    CAPABILITY_THEME_RESET, THEME_CAPABILITY_GROUP, THEME_CAPABILITY_PROVIDER_ID,
+    ThemeCapabilityMutationEvent, ThemeCapabilityService, ThemeDirtyFlagsView,
+    ThemeMutationListener, VisibilityFloorReport, register_theme_capabilities,
+    theme_capability_specs,
+};
 pub use types::{
     CapabilityError, CapabilityExposure, CapabilityHandler, CapabilityProvider, CapabilityResult,
     CapabilityRisk, CapabilitySpec, ExecutionMode, InvocationActor, InvocationContext,
