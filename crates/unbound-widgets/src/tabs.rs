@@ -10,10 +10,10 @@ use unbound_input::{
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
-use unbound_theme::{TabSizingSettings, TabWidthModePreference, Token};
+use unbound_theme::{FloatingMetrics, TabActiveStyle, TabSizingSettings, TabWidthModePreference, Token};
 
 use crate::frame::{NavigationTransitionInfo, infer_horizontal_transition};
-use crate::primitive::{glyphs_with_opacity, instance, outset_outline_radii, surface};
+use crate::primitive::{glyphs_with_opacity, instance, outlined, outset_outline_radii, surface};
 use crate::shell::{WidgetIcon, push_icon_badge_command, push_widget_icon_command_with_opacity};
 use crate::shell_chrome_tabs::{
     SHELL_CHROME_ACTIVE_FONT_WEIGHT, SHELL_CHROME_CLOSE_GLYPH_SIZE, SHELL_CHROME_CLOSE_HIT_SIZE,
@@ -321,6 +321,9 @@ pub struct TabsDesc {
     pub trailing_actions: Vec<TabStripAction>,
     pub show_tab_list_button: bool,
     pub show_overflow_scroll_buttons: bool,
+    pub active_style: TabActiveStyle,
+    pub floating_metrics: Option<FloatingMetrics>,
+    pub style_patch: crate::style_patch::StylePatch,
     pub z: u16,
 }
 
@@ -347,6 +350,9 @@ impl TabsDesc {
             trailing_actions: Vec::new(),
             show_tab_list_button: false,
             show_overflow_scroll_buttons: false,
+            active_style: TabActiveStyle::AdaptiveMonochrome,
+            floating_metrics: None,
+            style_patch: crate::style_patch::StylePatch::default(),
             z: 620,
         }
     }
@@ -441,6 +447,30 @@ impl TabsDesc {
     pub fn with_overflow_scroll_buttons(mut self, enabled: bool) -> Self {
         self.show_overflow_scroll_buttons = enabled;
         self
+    }
+
+    #[must_use]
+    pub const fn with_active_style(mut self, active_style: TabActiveStyle) -> Self {
+        self.active_style = active_style;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_floating_metrics(mut self, metrics: FloatingMetrics) -> Self {
+        self.floating_metrics = Some(metrics);
+        self
+    }
+
+    #[must_use]
+    pub fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
+    }
+
+    #[must_use]
+    pub fn effective_standard_corner_radius(&self) -> f32 {
+        self.floating_metrics
+            .map_or(TAB_STANDARD_CORNER_RADIUS, |m| m.seg_item_radius)
     }
 
     #[must_use]
@@ -1477,6 +1507,7 @@ pub struct TabsTokens {
     pub tab: Token,
     pub tab_hover: Token,
     pub tab_active: Token,
+    pub tab_active_border: Token,
     pub tab_text: Token,
     pub tab_text_active: Token,
     pub indicator: Token,
@@ -1487,20 +1518,27 @@ pub struct TabsTokens {
 
 impl TabsTokens {
     #[must_use]
-    pub fn standard() -> Self {
+    pub fn from_tab_active_style(active_style: TabActiveStyle) -> Self {
+        let active = active_style.tokens();
         Self {
             strip: Token::NONE,
             border: Token::CARD_BORDER,
             tab: Token::NONE,
             tab_hover: Token::NAV_HOVER,
-            tab_active: Token::NONE,
+            tab_active: active.fill_token,
+            tab_active_border: active.border_token,
             tab_text: Token::TEXT_SECONDARY,
-            tab_text_active: Token::TEXT_PRIMARY,
-            indicator: Token::PRIMARY,
+            tab_text_active: active.text_token,
+            indicator: Token::NONE,
             close: Token::TEXT_PRIMARY,
             close_hover: Token::TEXT_PRIMARY,
             focus_ring: Token::FOCUS_RING,
         }
+    }
+
+    #[must_use]
+    pub fn standard() -> Self {
+        Self::from_tab_active_style(TabActiveStyle::AdaptiveMonochrome)
     }
 
     #[must_use]
@@ -1510,6 +1548,7 @@ impl TabsTokens {
             tab: shared.inactive_fill,
             tab_hover: shared.hover_fill,
             tab_active: shared.active_fill,
+            tab_active_border: Token::NONE,
             tab_text: shared.text_inactive,
             tab_text_active: shared.text_active,
             close: shared.close_fg,
@@ -1530,7 +1569,7 @@ impl TabsTokens {
     #[must_use]
     pub fn for_desc(desc: &TabsDesc) -> Self {
         match desc.style {
-            TabViewStyle::Standard => Self::standard(),
+            TabViewStyle::Standard => Self::from_tab_active_style(desc.active_style),
             TabViewStyle::ShellChrome if desc.shell_detached_chrome => {
                 Self::shell_chrome_detached()
             }
@@ -1565,12 +1604,20 @@ pub fn emit_tabs_strip(desc: &TabsDesc, state: &TabsState, tokens: TabsTokens) -
             bottom_line.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(desc.z, 0.0);
             primitives.push(bottom_line);
             if desc.count() > 0 {
-                primitives.push(surface(
+                let mut indicator = surface(
                     state.indicator_rect(desc),
                     TAB_STANDARD_INDICATOR_RADIUS,
                     tokens.indicator,
                     desc.z.saturating_add(1),
-                ));
+                );
+                let indicator_opacity = if tokens.indicator == Token::NONE {
+                    0.0
+                } else {
+                    1.0
+                };
+                indicator.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(indicator.depth_u16(), indicator_opacity);
+                primitives.push(indicator);
             }
         }
         TabViewStyle::ShellChrome => {
@@ -1666,15 +1713,30 @@ pub fn emit_tab(
 
     let hit_radii = match desc.style {
         TabViewStyle::Standard => {
-            let fill = if matches!(control.phase, PointerPhase::Hovered | PointerPhase::Pressed) {
-                tokens.tab_hover
-            } else if active {
+            let radius = desc.effective_standard_corner_radius();
+            let fill = if active {
                 tokens.tab_active
+            } else if matches!(control.phase, PointerPhase::Hovered | PointerPhase::Pressed) {
+                tokens.tab_hover
             } else {
                 tokens.tab
             };
-            primitives.push(surface(rect, TAB_STANDARD_CORNER_RADIUS, fill, desc.z));
-            [TAB_STANDARD_CORNER_RADIUS; 4]
+            let (border_token, border_width) =
+                if active && !disabled && tokens.tab_active_border != Token::NONE {
+                    (tokens.tab_active_border, 1.0)
+                } else {
+                    (Token::NONE, 0.0)
+                };
+            primitives.push(outlined(
+                rect,
+                radius,
+                fill,
+                border_token,
+                border_width,
+                0.0,
+                desc.z,
+            ));
+            [radius; 4]
         }
         TabViewStyle::ShellChrome => {
             let detached = desc.shell_detached_chrome;
@@ -2795,7 +2857,10 @@ mod tests {
         let mut state = TabsState::new(0);
         state.snap(&desc);
         let tokens = TabsTokens::standard();
-        assert_eq!(tokens.tab_active, Token::NONE);
+        assert_eq!(tokens.tab_active, Token::TAB_ACTIVE_FILL_ADAPTIVE);
+        assert_eq!(tokens.tab_text_active, Token::TAB_ACTIVE_TEXT_ADAPTIVE);
+        assert_eq!(tokens.tab_active_border, Token::NONE);
+        assert_eq!(tokens.indicator, Token::NONE);
 
         let strip = emit_tabs_strip(&desc, &state, tokens);
         assert_eq!(strip.primitives.len(), 3);
@@ -2805,6 +2870,10 @@ mod tests {
         );
         let indicator = strip.primitives[2];
         assert!(
+            indicator.opacity() <= 1e-4,
+            "Standard SelectorBar must not draw hardcoded bottom primary bar"
+        );
+        assert!(
             (indicator.radii()[0] - TAB_STANDARD_INDICATOR_RADIUS).abs() < 0.05,
             "Standard SelectorBar pill radius must be 1.5px, got {}",
             indicator.radii()[0]
@@ -2813,7 +2882,7 @@ mod tests {
         let active_idle = emit_tab(&desc, &state, 0, ControlState::default(), &[], tokens);
         assert_eq!(
             active_idle.primitives[0].fill_token_or_uv,
-            u32::from(Token::NONE.raw())
+            u32::from(Token::TAB_ACTIVE_FILL_ADAPTIVE.raw())
         );
         let active_hover = emit_tab(
             &desc,
@@ -2828,7 +2897,108 @@ mod tests {
         );
         assert_eq!(
             active_hover.primitives[0].fill_token_or_uv,
+            u32::from(Token::TAB_ACTIVE_FILL_ADAPTIVE.raw())
+        );
+        let inactive_hover = emit_tab(
+            &desc,
+            &state,
+            1,
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &[],
+            tokens,
+        );
+        assert_eq!(
+            inactive_hover.primitives[0].fill_token_or_uv,
             u32::from(tokens.tab_hover.raw())
+        );
+    }
+
+    #[test]
+    fn standard_tabs_support_all_three_tab_active_styles_and_floating_metrics() {
+        let metrics = FloatingMetrics::for_preset(
+            unbound_theme::FloatingSpacingPreset::Standard,
+            unbound_theme::CornerContext::default(),
+            1.0,
+        );
+        let mut state = TabsState::new(0);
+
+        let adaptive_desc = desc()
+            .with_active_style(TabActiveStyle::AdaptiveMonochrome)
+            .with_floating_metrics(metrics);
+        state.snap(&adaptive_desc);
+        let adaptive_tokens = TabsTokens::for_desc(&adaptive_desc);
+        assert_eq!(adaptive_tokens.tab_active, Token::TAB_ACTIVE_FILL_ADAPTIVE);
+        assert_eq!(
+            adaptive_tokens.tab_text_active,
+            Token::TAB_ACTIVE_TEXT_ADAPTIVE
+        );
+        assert_eq!(adaptive_tokens.tab_active_border, Token::NONE);
+        let adaptive_out = emit_tab(
+            &adaptive_desc,
+            &state,
+            0,
+            ControlState::default(),
+            &[],
+            adaptive_tokens,
+        );
+        assert_eq!(adaptive_out.primitives[0].radii(), [metrics.seg_item_radius; 4]);
+        assert_eq!(
+            adaptive_out.primitives[0].fill_token_or_uv,
+            u32::from(Token::TAB_ACTIVE_FILL_ADAPTIVE.raw())
+        );
+        assert_eq!(
+            adaptive_out.primitives[0].border_token_or_tex,
+            u32::from(Token::NONE.raw())
+        );
+
+        let accent_soft_desc = desc().with_active_style(TabActiveStyle::TranslucentAccentBorder);
+        let accent_soft_tokens = TabsTokens::for_desc(&accent_soft_desc);
+        assert_eq!(
+            accent_soft_tokens.tab_active,
+            Token::TAB_ACTIVE_FILL_ACCENT_SOFT
+        );
+        assert_eq!(accent_soft_tokens.tab_text_active, Token::TEXT_PRIMARY);
+        assert_eq!(
+            accent_soft_tokens.tab_active_border,
+            Token::TAB_ACTIVE_BORDER_ACCENT_SOFT
+        );
+        let accent_soft_out = emit_tab(
+            &accent_soft_desc,
+            &state,
+            0,
+            ControlState::default(),
+            &[],
+            accent_soft_tokens,
+        );
+        assert_eq!(
+            accent_soft_out.primitives[0].fill_token_or_uv,
+            u32::from(Token::TAB_ACTIVE_FILL_ACCENT_SOFT.raw())
+        );
+        assert_eq!(
+            accent_soft_out.primitives[0].border_token_or_tex,
+            u32::from(Token::TAB_ACTIVE_BORDER_ACCENT_SOFT.raw())
+        );
+        assert!(accent_soft_out.primitives[0].border_width > 0);
+
+        let solid_desc = desc().with_active_style(TabActiveStyle::SolidAccent);
+        let solid_tokens = TabsTokens::for_desc(&solid_desc);
+        assert_eq!(solid_tokens.tab_active, Token::PRIMARY);
+        assert_eq!(solid_tokens.tab_text_active, Token::ON_PRIMARY);
+        assert_eq!(solid_tokens.tab_active_border, Token::NONE);
+        let solid_out = emit_tab(
+            &solid_desc,
+            &state,
+            0,
+            ControlState::default(),
+            &[],
+            solid_tokens,
+        );
+        assert_eq!(
+            solid_out.primitives[0].fill_token_or_uv,
+            u32::from(Token::PRIMARY.raw())
         );
     }
 

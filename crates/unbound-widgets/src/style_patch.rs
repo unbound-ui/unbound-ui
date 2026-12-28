@@ -1,4 +1,4 @@
-use unbound_theme::Token;
+use unbound_theme::{TabActiveStyle, Token};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StylePatch {
@@ -307,6 +307,9 @@ pub enum WidgetStyleKind {
     Progress,
     Card,
     TextInput,
+    Tabs,
+    FloatingPanel,
+    CanvasToolbar,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -319,6 +322,10 @@ pub struct WidgetStyleDefaults {
     pub progress: StylePatch,
     pub card: StylePatch,
     pub text_input: StylePatch,
+    pub tabs: StylePatch,
+    pub floating_panel: StylePatch,
+    pub canvas_toolbar: StylePatch,
+    pub tab_active_style: Option<TabActiveStyle>,
 }
 
 impl WidgetStyleDefaults {
@@ -333,6 +340,10 @@ impl WidgetStyleDefaults {
             progress: StylePatch::EMPTY,
             card: StylePatch::EMPTY,
             text_input: StylePatch::EMPTY,
+            tabs: StylePatch::EMPTY,
+            floating_panel: StylePatch::EMPTY,
+            canvas_toolbar: StylePatch::EMPTY,
+            tab_active_style: None,
         }
     }
 
@@ -347,6 +358,9 @@ impl WidgetStyleDefaults {
             WidgetStyleKind::Progress => self.progress,
             WidgetStyleKind::Card => self.card,
             WidgetStyleKind::TextInput => self.text_input,
+            WidgetStyleKind::Tabs => self.tabs,
+            WidgetStyleKind::FloatingPanel => self.floating_panel,
+            WidgetStyleKind::CanvasToolbar => self.canvas_toolbar,
         }
     }
 
@@ -361,6 +375,9 @@ impl WidgetStyleDefaults {
             WidgetStyleKind::Progress => self.progress = patch,
             WidgetStyleKind::Card => self.card = patch,
             WidgetStyleKind::TextInput => self.text_input = patch,
+            WidgetStyleKind::Tabs => self.tabs = patch,
+            WidgetStyleKind::FloatingPanel => self.floating_panel = patch,
+            WidgetStyleKind::CanvasToolbar => self.canvas_toolbar = patch,
         }
         self
     }
@@ -403,6 +420,26 @@ impl WidgetStyleDefaults {
     #[must_use]
     pub const fn text_input(&self) -> StylePatch {
         self.text_input
+    }
+
+    #[must_use]
+    pub const fn tabs(&self) -> StylePatch {
+        self.tabs
+    }
+
+    #[must_use]
+    pub const fn floating_panel(&self) -> StylePatch {
+        self.floating_panel
+    }
+
+    #[must_use]
+    pub const fn canvas_toolbar(&self) -> StylePatch {
+        self.canvas_toolbar
+    }
+
+    #[must_use]
+    pub const fn tab_active_style(&self) -> Option<TabActiveStyle> {
+        self.tab_active_style
     }
 
     #[must_use]
@@ -450,6 +487,30 @@ impl WidgetStyleDefaults {
     #[must_use]
     pub const fn with_text_input(mut self, patch: StylePatch) -> Self {
         self.text_input = patch;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_tabs(mut self, patch: StylePatch) -> Self {
+        self.tabs = patch;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_floating_panel(mut self, patch: StylePatch) -> Self {
+        self.floating_panel = patch;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_canvas_toolbar(mut self, patch: StylePatch) -> Self {
+        self.canvas_toolbar = patch;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_tab_active_style(mut self, style: TabActiveStyle) -> Self {
+        self.tab_active_style = Some(style);
         self
     }
 }
@@ -592,6 +653,25 @@ mod tests {
         assert_eq!(table.get(WidgetStyleKind::Progress), p_prg);
         assert_eq!(table.get(WidgetStyleKind::Card), p_crd);
         assert_eq!(table.get(WidgetStyleKind::TextInput), p_txt);
+
+        let p_tabs = StylePatch::new().with_bg(Token::custom(8));
+        let p_panel = StylePatch::new().with_radius(12.0);
+        let p_bar = StylePatch::new().with_border(Token::custom(9));
+        let extended = table
+            .with_tabs(p_tabs)
+            .with_floating_panel(p_panel)
+            .with_canvas_toolbar(p_bar)
+            .with_tab_active_style(TabActiveStyle::TranslucentAccentBorder);
+        assert_eq!(extended.tabs(), p_tabs);
+        assert_eq!(extended.floating_panel(), p_panel);
+        assert_eq!(extended.canvas_toolbar(), p_bar);
+        assert_eq!(extended.get(WidgetStyleKind::Tabs), p_tabs);
+        assert_eq!(extended.get(WidgetStyleKind::FloatingPanel), p_panel);
+        assert_eq!(extended.get(WidgetStyleKind::CanvasToolbar), p_bar);
+        assert_eq!(
+            extended.tab_active_style(),
+            Some(TabActiveStyle::TranslucentAccentBorder)
+        );
     }
 
     #[test]

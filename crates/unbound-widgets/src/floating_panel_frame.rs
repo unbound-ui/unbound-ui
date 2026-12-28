@@ -3,21 +3,36 @@ use serde::{Deserialize, Serialize};
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
-use unbound_theme::{SurfaceStyle, Token};
+use unbound_theme::{CornerContext, FloatingMetrics, FloatingSpacingPreset, SurfaceStyle, Token};
 
 use crate::WidgetOutput;
 use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::primitive::{glyphs, outlined};
-use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride};
+use crate::style_patch::{
+    StylePatch, WidgetStyleDefaults, WidgetStyleKind, resolve_patch_with_defaults,
+};
+use crate::surface_chrome::{
+    FloatingSurfaceRecipe, FloatingSurfaceSpec, FloatingTintPreset, OverlayElevationTier,
+    ResolvedFloatingSurface, SurfaceChrome, SurfaceOverride,
+};
 use crate::switch::CONTROL_LAYER;
 
-pub const DEFAULT_FLOATING_PANEL_WIDTH: f32 = 320.0;
+pub const DEFAULT_FLOATING_PANEL_WIDTH: f32 = 292.0;
 pub const DEFAULT_FLOATING_PANEL_HEIGHT: f32 = 420.0;
-pub const DEFAULT_FLOATING_MARGIN: f32 = 12.0;
+pub const DEFAULT_FLOATING_MARGIN: f32 = 24.0;
 pub const FLOATING_PANEL_HEADER_HEIGHT: f32 = 36.0;
 pub const FLOATING_PANEL_CLOSE_BUTTON_SIZE: f32 = 24.0;
 pub const FLOATING_PANEL_RADIUS: f32 = 8.0;
 pub const DEFAULT_FLOATING_TWO_COLUMN_BREAKPOINT: f32 = 560.0;
+
+#[must_use]
+fn default_floating_metrics() -> FloatingMetrics {
+    FloatingMetrics::for_preset(
+        FloatingSpacingPreset::Standard,
+        CornerContext::default(),
+        1.0,
+    )
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViewportSize {
@@ -80,14 +95,28 @@ pub struct FloatingPlacementConfig {
     pub margin: f32,
 }
 
-impl Default for FloatingPlacementConfig {
-    fn default() -> Self {
+impl FloatingPlacementConfig {
+    #[must_use]
+    pub const fn from_metrics(metrics: FloatingMetrics) -> Self {
         Self {
-            panel_width: DEFAULT_FLOATING_PANEL_WIDTH,
+            panel_width: metrics.panel_w,
             panel_height: DEFAULT_FLOATING_PANEL_HEIGHT,
             safe_insets: SafeInsets::ZERO,
-            margin: DEFAULT_FLOATING_MARGIN,
+            margin: metrics.edge_inset,
         }
+    }
+
+    #[must_use]
+    pub const fn with_metrics(mut self, metrics: FloatingMetrics) -> Self {
+        self.panel_width = metrics.panel_w;
+        self.margin = metrics.edge_inset;
+        self
+    }
+}
+
+impl Default for FloatingPlacementConfig {
+    fn default() -> Self {
+        Self::from_metrics(default_floating_metrics())
     }
 }
 
@@ -175,24 +204,31 @@ pub struct FloatingPanelFrameDesc {
     pub two_column_breakpoint: f32,
     pub primary_column_ratio: f32,
     pub section_gap: f32,
+    pub metrics: FloatingMetrics,
     pub z: u16,
     pub surface_override: Option<SurfaceOverride>,
+    pub floating_surface: Option<FloatingSurfaceSpec>,
+    pub style_patch: StylePatch,
 }
 
 impl FloatingPanelFrameDesc {
     #[must_use]
     pub fn new(title: impl Into<String>) -> Self {
+        let metrics = default_floating_metrics();
         Self {
             title: title.into(),
             badge: None,
             close_label: "Close".to_owned(),
             drag_handle_label: "Drag panel".to_owned(),
-            header_height: FLOATING_PANEL_HEADER_HEIGHT,
+            header_height: metrics.cluster_h,
             two_column_breakpoint: DEFAULT_FLOATING_TWO_COLUMN_BREAKPOINT,
             primary_column_ratio: 0.55,
-            section_gap: 8.0,
+            section_gap: metrics.section_gap,
+            metrics,
             z: 820,
             surface_override: None,
+            floating_surface: None,
+            style_patch: StylePatch::default(),
         }
     }
 
@@ -227,6 +263,42 @@ impl FloatingPanelFrameDesc {
     }
 
     #[must_use]
+    pub const fn with_metrics(mut self, metrics: FloatingMetrics) -> Self {
+        self.metrics = metrics;
+        self.header_height = metrics.cluster_h;
+        self.section_gap = metrics.section_gap;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_floating_surface(mut self, surface: ResolvedFloatingSurface) -> Self {
+        self.floating_surface = Some(FloatingSurfaceSpec::Resolved(surface));
+        self
+    }
+
+    #[must_use]
+    pub const fn with_floating_recipe(
+        mut self,
+        preset: FloatingTintPreset,
+        recipe: FloatingSurfaceRecipe,
+    ) -> Self {
+        self.floating_surface = Some(FloatingSurfaceSpec::Recipe { preset, recipe });
+        self
+    }
+
+    #[must_use]
+    pub const fn with_floating_spec(mut self, spec: FloatingSurfaceSpec) -> Self {
+        self.floating_surface = Some(spec);
+        self
+    }
+
+    #[must_use]
+    pub fn with_style_patch(mut self, patch: StylePatch) -> Self {
+        self.style_patch = patch;
+        self
+    }
+
+    #[must_use]
     pub fn resolve_layout_mode(&self, available_width: f32) -> FloatingPanelLayoutMode {
         let bp = if self.two_column_breakpoint.is_finite() {
             self.two_column_breakpoint.max(1.0)
@@ -256,8 +328,9 @@ impl FloatingPanelFrameDesc {
         let btn_size = FLOATING_PANEL_CLOSE_BUTTON_SIZE
             .min(header.size.y)
             .min(header.size.x);
+        let inset = self.metrics.bar_pad.max(4.0);
         Rect::new(
-            (header.max().x - btn_size - 6.0).max(header.origin.x),
+            (header.max().x - btn_size - inset).max(header.origin.x),
             header.origin.y + (header.size.y - btn_size) * 0.5,
             btn_size,
             btn_size,
@@ -268,7 +341,8 @@ impl FloatingPanelFrameDesc {
     pub fn drag_handle_rect(&self, panel_rect: Rect) -> Rect {
         let header = self.header_rect(panel_rect);
         let close = self.close_button_rect(panel_rect);
-        let width = (close.origin.x - header.origin.x - 4.0).max(0.0);
+        let gap = self.metrics.btn_gap.max(2.0);
+        let width = (close.origin.x - header.origin.x - gap).max(0.0);
         Rect::new(header.origin.x, header.origin.y, width, header.size.y)
     }
 
@@ -314,7 +388,7 @@ impl FloatingPanelFrameDesc {
                 }
             }
             FloatingPanelLayoutMode::NarrowAccordion => {
-                let header_strip = 32.0_f32.min(content.size.y * 0.35);
+                let header_strip = self.metrics.ctrl_h.min(content.size.y * 0.35);
                 let expanded_h = (content.size.y - header_strip - gap).max(0.0);
                 let (primary, secondary) = if active_accordion_section == 0 {
                     (
@@ -538,18 +612,46 @@ pub fn emit_floating_panel_frame(
     state: &FloatingPanelFrameState,
     text_ctx: &mut TextCtx<'_>,
 ) -> WidgetOutput {
+    emit_floating_panel_frame_with_defaults(
+        panel_key,
+        panel_rect,
+        desc,
+        state,
+        text_ctx,
+        &WidgetStyleDefaults::default(),
+    )
+}
+
+#[must_use]
+pub fn emit_floating_panel_frame_with_defaults(
+    panel_key: u64,
+    panel_rect: Rect,
+    desc: &FloatingPanelFrameDesc,
+    state: &FloatingPanelFrameState,
+    text_ctx: &mut TextCtx<'_>,
+    defaults: &WidgetStyleDefaults,
+) -> WidgetOutput {
     if !state.open || panel_rect.size.x <= 0.0 || panel_rect.size.y <= 0.0 {
         return WidgetOutput::default();
     }
+    let resolved_patch = resolve_patch_with_defaults(
+        desc.style_patch,
+        Some(defaults),
+        WidgetStyleKind::FloatingPanel,
+    );
+    let panel_radius = resolved_patch
+        .radius
+        .unwrap_or(desc.metrics.panel_outer_radius);
     let mut primitives = Vec::with_capacity(20);
     let mut payloads = Vec::with_capacity(16);
     let mut sub_hits = Vec::with_capacity(2);
     let mut sub_a11y = Vec::with_capacity(2);
 
     let panel_chrome = SurfaceChrome::overlay(panel_rect, desc.z)
-        .with_radius(FLOATING_PANEL_RADIUS)
+        .with_radius(panel_radius)
         .with_elevation(OverlayElevationTier::Flyout)
-        .with_override_opt(state.effective_surface_override(desc));
+        .with_override_opt(state.effective_surface_override(desc))
+        .with_floating_spec(desc.floating_surface);
 
     let header_rect = desc.header_rect(panel_rect);
     let close_rect = desc.close_button_rect(panel_rect);
@@ -571,8 +673,8 @@ pub fn emit_floating_panel_frame(
         content_z,
     ));
 
-    let title_left = drag_rect.origin.x + 12.0;
-    let title_max_w = (drag_rect.max().x - title_left - 6.0).max(0.0);
+    let title_left = drag_rect.origin.x + desc.metrics.panel_pad;
+    let title_max_w = (drag_rect.max().x - title_left - desc.metrics.bar_pad).max(0.0);
     if title_max_w > 0.0 && !desc.title.is_empty() {
         let fitted = text_ctx.ellipsize_line(&desc.title, 13.0, 600, title_max_w);
         if !fitted.is_empty() {
@@ -619,9 +721,10 @@ pub fn emit_floating_panel_frame(
 
     let close_node = floating_panel_close_button_node(panel_key);
     let close_z = content_z.saturating_add(1);
+    let close_radius = desc.metrics.cluster_radius;
     primitives.push(outlined(
         close_rect,
-        4.0,
+        close_radius,
         Token::CONTROL_FILL,
         Token::NONE,
         0.0,
@@ -640,7 +743,7 @@ pub fn emit_floating_panel_frame(
     sub_hits.push(
         HitRegion::new(close_node, CONTROL_LAYER, u32::from(close_z), close_rect)
             .with_shape(Shape::Rounded {
-                radii: [4.0; 4],
+                radii: [close_radius; 4],
                 corner_n: 2.0,
             })
             .with_cursor(CursorKind::Pointer),
@@ -801,5 +904,83 @@ mod tests {
                 .iter()
                 .any(|(_, node)| node.role == Role::Button && node.label == "Close History")
         );
+    }
+
+    #[test]
+    fn floating_panel_consumes_floating_metrics_and_forwards_glass_with_hard_degradation() {
+        use crate::SceneCollector;
+        use crate::surface_chrome::SurfaceContext;
+        use unbound_theme::{FloatingTintPreset, ThemeKind};
+
+        let compact = FloatingMetrics::for_preset(
+            FloatingSpacingPreset::Compact,
+            CornerContext::default(),
+            1.0,
+        );
+        let recipe = FloatingTintPreset::Obsidian.recipe(ThemeKind::Dark);
+        let desc = FloatingPanelFrameDesc::new("Inspector")
+            .with_metrics(compact)
+            .with_floating_recipe(FloatingTintPreset::Obsidian, recipe);
+        let cfg = FloatingPlacementConfig::from_metrics(compact);
+        assert_eq!(cfg.panel_width, compact.panel_w);
+        assert_eq!(cfg.margin, compact.edge_inset);
+        assert_eq!(desc.header_height, compact.cluster_h);
+        assert_eq!(desc.section_gap, compact.section_gap);
+
+        let mut st = FloatingPanelFrameState::new();
+        st.open(None);
+        let panel_rect = st.panel_rect(&cfg);
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        let out = emit_floating_panel_frame(0x5678, panel_rect, &desc, &st, &mut text_ctx);
+        let mut collector = SceneCollector::default();
+        collector.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            supports_backdrop: true,
+            ..SurfaceContext::default()
+        });
+        collector.push(0x5678, out.clone());
+        assert_eq!(collector.backdrops.len(), 1);
+        assert!((collector.backdrops[0].blur - recipe.blur_radius).abs() < 1e-4);
+        assert!(
+            (collector.backdrops[0]
+                .saturation
+                .expect("floating backdrop saturation")
+                - recipe.saturation)
+                .abs()
+                < 1e-4
+        );
+
+        let mut hc_collector = SceneCollector::default();
+        hc_collector.set_surface_context(SurfaceContext {
+            theme: ThemeKind::HighContrast,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            supports_backdrop: true,
+            ..SurfaceContext::default()
+        });
+        hc_collector.push(0x5678, out.clone());
+        assert!(hc_collector.backdrops.is_empty());
+
+        let mut no_trans_collector = SceneCollector::default();
+        no_trans_collector.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: false,
+            supports_backdrop: true,
+            ..SurfaceContext::default()
+        });
+        no_trans_collector.push(0x5678, out);
+        assert!(no_trans_collector.backdrops.is_empty());
     }
 }
