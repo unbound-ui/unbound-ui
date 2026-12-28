@@ -682,9 +682,8 @@ fn scroll_view_noop_reclamp_does_not_reveal_scrollbar() {
     let mut rt = AppRuntime::new(SimpleScrollApp, Vec2::new(240.0, 160.0));
     let _ = rt.frame(0.016);
     let _ = rt.frame(0.016);
-    let opacity = rt.with_state::<unbound_widgets::ScrollState, _>(SCROLL_KEY, |st| {
-        st.bar_opacity()
-    });
+    let opacity =
+        rt.with_state::<unbound_widgets::ScrollState, _>(SCROLL_KEY, |st| st.bar_opacity());
     assert_eq!(
         opacity, 0.0,
         "noop reclamp on idle frame must not reveal scrollbar: opacity={opacity}"
@@ -794,8 +793,8 @@ fn scroll_view_and_fixed_virtual_list_overscroll_contain_stops_bubbling_while_au
             let _ = rt_contain.wheel(pos, Vec2::new(0.0, -4.0));
             let _ = rt_contain.frame(0.016);
         }
-        let outer_y_contain = rt_contain
-            .with_state::<unbound_widgets::ScrollState, _>(OUTER_KEY, |st| st.offset().y);
+        let outer_y_contain =
+            rt_contain.with_state::<unbound_widgets::ScrollState, _>(OUTER_KEY, |st| st.offset().y);
         assert_eq!(
             outer_y_contain, 0.0,
             "OverscrollBehavior::Contain must block wheel bubbling at boundary (virtual={use_virtual_list})"
@@ -819,8 +818,8 @@ fn scroll_view_and_fixed_virtual_list_overscroll_contain_stops_bubbling_while_au
             let _ = rt_auto.wheel(pos_auto, Vec2::new(0.0, -4.0));
             let _ = rt_auto.frame(0.016);
         }
-        let outer_y_auto = rt_auto
-            .with_state::<unbound_widgets::ScrollState, _>(OUTER_KEY, |st| st.offset().y);
+        let outer_y_auto =
+            rt_auto.with_state::<unbound_widgets::ScrollState, _>(OUTER_KEY, |st| st.offset().y);
         assert!(
             outer_y_auto > 0.0,
             "OverscrollBehavior::Auto must still allow wheel bubbling at boundary (virtual={use_virtual_list})"

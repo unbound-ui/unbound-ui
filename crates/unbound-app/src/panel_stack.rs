@@ -176,6 +176,13 @@ pub type PanelStackContextMenuCallback =
 
 pub type PanelStackHostMenuActionCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PanelStackOverflowPolicy {
+    #[default]
+    ScrollOuter,
+    CompressToViewport,
+}
+
 #[derive(Clone)]
 pub struct PanelStackConfig {
     pub scope: UiStateScope,
@@ -190,6 +197,7 @@ pub struct PanelStackConfig {
     pub header_trailing_visibility: HeaderTrailingVisibility,
     pub allow_reorder: bool,
     pub resizable_panels: bool,
+    pub overflow_policy: PanelStackOverflowPolicy,
     pub labels: Option<PanelStackLabels>,
     pub on_context_menu_items: Option<PanelStackContextMenuCallback>,
     pub on_context_menu_action: Option<PanelStackHostMenuActionCallback>,
@@ -213,6 +221,7 @@ impl fmt::Debug for PanelStackConfig {
             )
             .field("allow_reorder", &self.allow_reorder)
             .field("resizable_panels", &self.resizable_panels)
+            .field("overflow_policy", &self.overflow_policy)
             .field("labels", &self.labels)
             .field(
                 "has_context_menu_hook",
@@ -242,6 +251,7 @@ impl PanelStackConfig {
             header_trailing_visibility: HeaderTrailingVisibility::Always,
             allow_reorder: true,
             resizable_panels: false,
+            overflow_policy: PanelStackOverflowPolicy::ScrollOuter,
             labels: None,
             on_context_menu_items: None,
             on_context_menu_action: None,
@@ -267,16 +277,16 @@ impl PanelStackConfig {
     }
 
     #[must_use]
+    pub const fn with_overflow_policy(mut self, overflow_policy: PanelStackOverflowPolicy) -> Self {
+        self.overflow_policy = overflow_policy;
+        self
+    }
+
+    #[must_use]
     pub const fn effective_panel_gap(&self) -> f32 {
         match self.variant {
             PanelStackVariant::Card => unbound_widgets::PANEL_STACK_CARD_GAP,
-            PanelStackVariant::Sidebar => {
-                if self.show_dividers {
-                    0.0
-                } else {
-                    PANEL_STACK_SIDEBAR_GAP
-                }
-            }
+            PanelStackVariant::Sidebar => 0.0,
         }
     }
 
@@ -396,6 +406,23 @@ pub fn compute_panel_stack_layout(
     gap: f32,
     panels: &[PanelLayoutInput],
 ) -> PanelStackLayoutPlan {
+    compute_panel_stack_layout_with_policy(
+        viewport_height,
+        header_height,
+        gap,
+        PanelStackOverflowPolicy::ScrollOuter,
+        panels,
+    )
+}
+
+#[must_use]
+pub fn compute_panel_stack_layout_with_policy(
+    viewport_height: f32,
+    header_height: f32,
+    gap: f32,
+    overflow_policy: PanelStackOverflowPolicy,
+    panels: &[PanelLayoutInput],
+) -> PanelStackLayoutPlan {
     let count = panels.len();
     if count == 0 {
         return PanelStackLayoutPlan {
@@ -455,26 +482,29 @@ pub fn compute_panel_stack_layout(
     let mut flex_resolved: Vec<Option<(f32, f32)>> = vec![None; count];
     if !flex_indices.is_empty() {
         if overflows_viewport && safe_viewport > 0.0 {
-            let active_p_sum: f32 = flex_indices.iter().map(|&(_, _, _, p)| p).sum();
-            let weight_sum: f32 = flex_indices.iter().map(|&(_, w, _, p)| w * p).sum();
-            let w_avg = if active_p_sum > f32::EPSILON && weight_sum.is_finite() {
-                weight_sum / active_p_sum
-            } else {
-                0.0
-            };
-            for &(idx, w, min_h, p) in &flex_indices {
-                let raw_target = if w_avg.is_finite() && w_avg > f32::EPSILON {
-                    min_h * (w / w_avg)
-                } else {
-                    min_h
-                };
-                let target_h = if raw_target.is_finite() {
-                    raw_target.max(min_h)
-                } else {
-                    min_h
+            match overflow_policy {
+                PanelStackOverflowPolicy::ScrollOuter => {
+                    for &(idx, _, min_h, p) in &flex_indices {
+                        let safe_min = min_h.max(0.0);
+                        flex_resolved[idx] = Some(((safe_min * p).max(0.0), safe_min));
+                    }
                 }
-                .max(0.0);
-                flex_resolved[idx] = Some(((target_h * p).max(0.0), target_h));
+                PanelStackOverflowPolicy::CompressToViewport => {
+                    let available =
+                        (safe_viewport - total_headers_and_gaps - fixed_body_sum).max(0.0);
+                    let weight_sum: f32 = flex_indices.iter().map(|&(_, w, _, p)| w * p).sum();
+                    if weight_sum <= f32::EPSILON || available <= 0.0 {
+                        for &(idx, _, _, _) in &flex_indices {
+                            flex_resolved[idx] = Some((0.0, 0.0));
+                        }
+                    } else {
+                        for &(idx, w, _, p) in &flex_indices {
+                            let share = (available * (w * p / weight_sum)).max(0.0);
+                            let target_h = if p > 1e-4 { (share / p).max(0.0) } else { 0.0 };
+                            flex_resolved[idx] = Some((share, target_h));
+                        }
+                    }
+                }
             }
         } else if safe_viewport <= 0.0 {
             for &(idx, _, min_h, p) in &flex_indices {
@@ -926,7 +956,7 @@ mod tests {
     }
 
     #[test]
-    fn hybrid_layout_overflow_preserves_unequal_flex_weights_above_min_height() {
+    fn hybrid_layout_overflow_does_not_inflate_unequal_flex_weights_above_min_height() {
         let panels = vec![
             PanelLayoutInput {
                 id: "outline".to_owned(),
@@ -950,8 +980,8 @@ mod tests {
         assert_eq!(
             plan.body_heights[0],
             PanelBodySlotHeight::Fixed {
-                slot_height: 160.0,
-                target_height: 160.0,
+                slot_height: 120.0,
+                target_height: 120.0,
             }
         );
         assert_eq!(
@@ -959,6 +989,51 @@ mod tests {
             PanelBodySlotHeight::Fixed {
                 slot_height: 120.0,
                 target_height: 120.0,
+            }
+        );
+
+        let compressed = compute_panel_stack_layout_with_policy(
+            220.0,
+            32.0,
+            0.0,
+            PanelStackOverflowPolicy::CompressToViewport,
+            &panels,
+        );
+        let available = 220.0 - 64.0;
+        assert_eq!(
+            compressed.body_heights[0],
+            PanelBodySlotHeight::Fixed {
+                slot_height: available * (2.0 / 3.0),
+                target_height: available * (2.0 / 3.0),
+            }
+        );
+        assert_eq!(
+            compressed.body_heights[1],
+            PanelBodySlotHeight::Fixed {
+                slot_height: available * (1.0 / 3.0),
+                target_height: available * (1.0 / 3.0),
+            }
+        );
+
+        let tiny = compute_panel_stack_layout_with_policy(
+            40.0,
+            32.0,
+            0.0,
+            PanelStackOverflowPolicy::CompressToViewport,
+            &panels,
+        );
+        assert_eq!(
+            tiny.body_heights[0],
+            PanelBodySlotHeight::Fixed {
+                slot_height: 0.0,
+                target_height: 0.0,
+            }
+        );
+        assert_eq!(
+            tiny.body_heights[1],
+            PanelBodySlotHeight::Fixed {
+                slot_height: 0.0,
+                target_height: 0.0,
             }
         );
     }
@@ -1003,8 +1078,7 @@ mod tests {
 
         let no_div_cfg = default_cfg.with_dividers(false);
         assert!(!no_div_cfg.show_dividers);
-        assert_eq!(no_div_cfg.effective_panel_gap(), PANEL_STACK_SIDEBAR_GAP);
-        assert_eq!(no_div_cfg.effective_panel_gap(), 4.0);
+        assert_eq!(no_div_cfg.effective_panel_gap(), 0.0);
 
         let card_cfg = PanelStackConfig::new(UiStateScope::Ephemeral, ScrollPersistence::Ephemeral)
             .with_variant(PanelStackVariant::Card)

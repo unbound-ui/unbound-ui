@@ -41,6 +41,7 @@ struct PanelStackTestApp {
     show_dividers: bool,
     sizing_mode: SizingMode,
     allow_reorder: bool,
+    overflow_policy: PanelStackOverflowPolicy,
 }
 
 #[derive(Copy, Clone)]
@@ -57,7 +58,13 @@ impl PanelStackTestApp {
             show_dividers: true,
             sizing_mode: SizingMode::Hybrid,
             allow_reorder: true,
+            overflow_policy: PanelStackOverflowPolicy::ScrollOuter,
         }
+    }
+
+    fn with_overflow_policy(mut self, overflow_policy: PanelStackOverflowPolicy) -> Self {
+        self.overflow_policy = overflow_policy;
+        self
     }
 
     fn with_sizing_mode(mut self, mode: SizingMode) -> Self {
@@ -133,6 +140,7 @@ impl Application for PanelStackTestApp {
         .with_dividers(self.show_dividers)
         .with_density(PanelStackDensity::Balanced)
         .with_allow_reorder(self.allow_reorder)
+        .with_overflow_policy(self.overflow_policy)
         .with_on_context_menu_items(|_ctx| {
             vec![MenuItem::action("Export Panel").with_id(MenuItemId::new(HOST_MENU_ITEM_ID))]
         })
@@ -1183,20 +1191,20 @@ fn sidebar_show_dividers_toggle_switches_between_1px_rule_and_4px_group_spacing(
         .expect("gamma body slot without dividers");
 
     assert!(
-        (beta_item_off.origin.y - alpha_item_off.max().y - 4.0).abs() < 0.5,
-        "show_dividers = false must separate alpha and beta by 4px, got {}",
+        (beta_item_off.origin.y - alpha_item_off.max().y).abs() < 0.5,
+        "Sidebar show_dividers = false must keep 0px inter-panel gap between alpha and beta, got {}",
         beta_item_off.origin.y - alpha_item_off.max().y
     );
     assert!(
-        (gamma_item_off.origin.y - beta_item_off.max().y - 4.0).abs() < 0.5,
-        "show_dividers = false must separate beta and gamma by 4px, got {}",
+        (gamma_item_off.origin.y - beta_item_off.max().y).abs() < 0.5,
+        "Sidebar show_dividers = false must keep 0px inter-panel gap between beta and gamma, got {}",
         gamma_item_off.origin.y - beta_item_off.max().y
     );
     let flex_sum_on = beta_body_on.height() + gamma_body_on.height();
     let flex_sum_off = beta_body_off.height() + gamma_body_off.height();
     assert!(
-        ((flex_sum_on - flex_sum_off) - 6.0).abs() < 0.5,
-        "Flex height budget must deduct 2 * 1px dividers vs 2 * 4px gap (diff 6px): on={flex_sum_on}, off={flex_sum_off}"
+        ((flex_sum_off - flex_sum_on) - 2.0).abs() < 0.5,
+        "Flex height budget must reclaim 2 * 1px dividers when show_dividers = false: on={flex_sum_on}, off={flex_sum_off}"
     );
 
     let alpha_hdr_off = rt_no_div
@@ -1839,6 +1847,7 @@ fn splitter_double_click_reset_keyboard_nudge_and_flex_weights_persistence_round
 
 struct OverflowWeightedFlexApp {
     scope: UiStateScope,
+    overflow_policy: unbound_app::PanelStackOverflowPolicy,
 }
 
 impl Application for OverflowWeightedFlexApp {
@@ -1864,7 +1873,8 @@ impl Application for OverflowWeightedFlexApp {
         ui.container(10, root_desc, |root| {
             let config = PanelStackConfig::new(self.scope.clone(), ScrollPersistence::Ephemeral)
                 .with_dividers(false)
-                .with_resizable_panels(true);
+                .with_resizable_panels(true)
+                .with_overflow_policy(self.overflow_policy);
             root.panel_stack(STACK_KEY, config, |stack| {
                 stack.panel(
                     PanelStackItem::new("alpha", "Alpha")
@@ -1894,6 +1904,7 @@ fn overflow_splitter_drag_resizes_flex_panels() {
     let mut rt = AppRuntime::new(
         OverflowWeightedFlexApp {
             scope: UiStateScope::Ephemeral,
+            overflow_policy: unbound_app::PanelStackOverflowPolicy::ScrollOuter,
         },
         Vec2::new(320.0, 200.0),
     );
@@ -1913,37 +1924,62 @@ fn overflow_splitter_drag_resizes_flex_panels() {
         "viewport 200px must trigger overflow scroll mode"
     );
 
-    let splitter_ab = unbound_app::panel_stack_splitter_key(STACK_KEY, "alpha", "beta");
-    let splitter_rect = rt
-        .widget_rect(splitter_ab)
-        .expect("splitter between alpha and beta must exist in overflow mode");
-    let alpha_before = rt
+    let alpha_scroll = rt
         .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
-        .expect("alpha body before overflow drag")
+        .expect("alpha body in scroll overflow")
         .height();
-    let beta_before = rt
+    let beta_scroll = rt
         .widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
-        .expect("beta body before overflow drag")
+        .expect("beta body in scroll overflow")
         .height();
     assert!(
-        alpha_before > beta_before + 10.0,
-        "unequal flex weights must take effect in overflow mode: alpha={alpha_before}, beta={beta_before}"
+        (alpha_scroll - 60.0).abs() < 1.0 && (beta_scroll - 60.0).abs() < 1.0,
+        "scroll overflow must hold min_height without weight inflation: alpha={alpha_scroll}, beta={beta_scroll}"
+    );
+
+    let mut rt_compress = AppRuntime::new(
+        OverflowWeightedFlexApp {
+            scope: UiStateScope::Ephemeral,
+            overflow_policy: unbound_app::PanelStackOverflowPolicy::CompressToViewport,
+        },
+        Vec2::new(320.0, 200.0),
+    );
+    rt_compress.set_motion_policy(MotionPolicy::reduced());
+    rt_compress.resize(Vec2::new(320.0, 200.0));
+    let _ = rt_compress.frame(0.016);
+    let _ = rt_compress.frame(0.016);
+
+    let splitter_ab = unbound_app::panel_stack_splitter_key(STACK_KEY, "alpha", "beta");
+    let splitter_rect = rt_compress
+        .widget_rect(splitter_ab)
+        .expect("splitter between alpha and beta must exist in compress mode");
+    let alpha_before = rt_compress
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+        .expect("alpha body before compress drag")
+        .height();
+    let beta_before = rt_compress
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
+        .expect("beta body before compress drag")
+        .height();
+    assert!(
+        alpha_before > beta_before + 5.0,
+        "unequal flex weights must take effect in compress mode: alpha={alpha_before}, beta={beta_before}"
     );
 
     let start = rect_center(splitter_rect);
-    drag_vertical(&mut rt, start, start.y - 25.0);
+    drag_vertical(&mut rt_compress, start, start.y - 15.0);
 
-    let alpha_after = rt
+    let alpha_after = rt_compress
         .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
-        .expect("alpha body after overflow drag")
+        .expect("alpha body after compress drag")
         .height();
-    let beta_after = rt
+    let beta_after = rt_compress
         .widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
-        .expect("beta body after overflow drag")
+        .expect("beta body after compress drag")
         .height();
     assert!(
-        alpha_after < alpha_before - 10.0,
-        "overflow viewport must still allow resizing adjacent flex panels via splitter drag: alpha {alpha_before}->{alpha_after}, beta {beta_before}->{beta_after}"
+        alpha_after < alpha_before - 5.0 && beta_after > beta_before + 5.0,
+        "compress viewport must allow resizing adjacent flex panels via splitter drag: alpha {alpha_before}->{alpha_after}, beta {beta_before}->{beta_after}"
     );
 }
 
@@ -2789,4 +2825,99 @@ fn hover_only_header_reserves_height_and_toggles_hit_focus_without_layout_jitter
     assert_eq!(unhovered_item_rect.height(), idle_item_rect.height());
     assert_eq!(unhovered_body_rect.origin.y, idle_body_rect.origin.y);
     assert_eq!(unhovered_body_rect.height(), idle_body_rect.height());
+}
+
+#[test]
+fn compress_to_viewport_omits_outer_scroll_and_sidebar_borderless_emits_zero_idle_splitter_chrome()
+{
+    let mut rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.compress_and_borderless",
+        )))
+        .with_variant(PanelStackVariant::Sidebar)
+        .with_dividers(false)
+        .with_sizing_mode(SizingMode::OverflowFlex)
+        .with_overflow_policy(PanelStackOverflowPolicy::CompressToViewport),
+        Vec2::new(320.0, 260.0),
+    );
+    let _ = rt.frame(0.016);
+
+    let scroll_key = panel_stack_scroll_key(STACK_KEY);
+    assert!(
+        !rt.scene()
+            .scroll_areas
+            .iter()
+            .any(|area| area.node == scroll_key),
+        "CompressToViewport must not register an outer scroll area for the panel stack"
+    );
+
+    let alpha_item = rt
+        .widget_rect(panel_stack_item_key(STACK_KEY, "alpha"))
+        .expect("alpha item");
+    let beta_item = rt
+        .widget_rect(panel_stack_item_key(STACK_KEY, "beta"))
+        .expect("beta item");
+    assert!(
+        (beta_item.origin.y - alpha_item.max().y).abs() < 0.5,
+        "Sidebar + dividers(false) must have 0.0 gap between panels"
+    );
+
+    let splitter_key = unbound_app::panel_stack_splitter_key(STACK_KEY, "alpha", "beta");
+    let idle_span = rt.scene().node_spans.get(&splitter_key).copied();
+    let idle_prim_count = idle_span.map_or(0, |(s, e)| e.saturating_sub(s));
+    assert_eq!(
+        idle_prim_count, 0,
+        "Sidebar + dividers(false) splitter must emit zero primitives at rest"
+    );
+
+    let splitter_rect = rt
+        .widget_rect(splitter_key)
+        .expect("borderless splitter must still retain an interactive hit zone");
+    rt.pointer_move(splitter_rect.center());
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.cursor(),
+        unbound_input::CursorKind::ResizeNorthSouth,
+        "hovering borderless splitter must set resize cursor"
+    );
+    let hover_span = rt.scene().node_spans.get(&splitter_key).copied();
+    let hover_prim_count = hover_span.map_or(0, |(s, e)| e.saturating_sub(s));
+    assert!(
+        hover_prim_count > 0,
+        "hovering borderless splitter must draw the PRIMARY indicator line"
+    );
+
+    let mut tiny_rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.compress_tiny_viewport",
+        )))
+        .with_variant(PanelStackVariant::Sidebar)
+        .with_dividers(false)
+        .with_sizing_mode(SizingMode::OverflowFlex)
+        .with_overflow_policy(PanelStackOverflowPolicy::CompressToViewport),
+        Vec2::new(320.0, 56.0),
+    );
+    let _ = tiny_rt.frame(0.016);
+
+    let tiny_alpha_body = tiny_rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+        .expect("alpha body slot in tiny viewport");
+    assert!(
+        tiny_alpha_body.height() >= 0.0,
+        "compressed flex body height must remain non-negative"
+    );
+    let tiny_alpha_hdr = tiny_rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("alpha header in tiny viewport");
+    let hdr_center = rect_center(tiny_alpha_hdr);
+    let _ = tiny_rt.pointer_move(hdr_center);
+    let _ = tiny_rt.pointer_down(hdr_center, PointerButton::Left);
+    let _ = tiny_rt.pointer_up(hdr_center, PointerButton::Left);
+    let _ = tiny_rt.frame(0.016);
+    assert!(
+        tiny_rt
+            .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+            .is_none(),
+        "header click must still toggle collapse under extreme viewport compression"
+    );
 }

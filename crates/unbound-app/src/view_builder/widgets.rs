@@ -4962,14 +4962,19 @@ impl<'a> ViewBuilder<'a> {
                                         ps.last_measured_body_heights.get(&lower_id).copied()
                                     })
                                     .unwrap_or(min_l.max(0.0));
+                                let compressed_pair = config.overflow_policy
+                                    == crate::panel_stack::PanelStackOverflowPolicy::CompressToViewport
+                                    && upper_h + lower_h < min_u.max(0.0) + min_l.max(0.0);
+                                let effective_min_u = if compressed_pair { 0.0 } else { min_u };
+                                let effective_min_l = if compressed_pair { 0.0 } else { min_l };
                                 ps.active_resize_drag = Some(PanelStackResizeDrag {
                                     upper_id,
                                     lower_id,
                                     start_pointer_y: pointer_y,
                                     start_upper_height: upper_h,
                                     start_lower_height: lower_h,
-                                    upper_min: min_u,
-                                    lower_min: min_l,
+                                    upper_min: effective_min_u,
+                                    lower_min: effective_min_l,
                                     default_upper_weight: def_u,
                                     default_lower_weight: def_l,
                                 });
@@ -5059,9 +5064,21 @@ impl<'a> ViewBuilder<'a> {
                                         ps.last_measured_body_heights.get(&lower_id).copied()
                                     })
                                     .unwrap_or(min_l.max(0.0));
+                                let compressed_pair = config.overflow_policy
+                                    == crate::panel_stack::PanelStackOverflowPolicy::CompressToViewport
+                                    && upper_h + lower_h < min_u.max(0.0) + min_l.max(0.0);
+                                let effective_min_u = if compressed_pair { 0.0 } else { min_u };
+                                let effective_min_l = if compressed_pair { 0.0 } else { min_l };
                                 let _ = ps.state.resize_flex_pair(
-                                    &upper_id, &lower_id, upper_h, lower_h, min_u, min_l, delta_y,
-                                    def_u, def_l,
+                                    &upper_id,
+                                    &lower_id,
+                                    upper_h,
+                                    lower_h,
+                                    effective_min_u,
+                                    effective_min_l,
+                                    delta_y,
+                                    def_u,
+                                    def_l,
                                 );
                             }
                         }
@@ -5214,8 +5231,14 @@ impl<'a> ViewBuilder<'a> {
             } else {
                 panel_gap
             };
-        let layout_plan =
-            compute_panel_stack_layout(viewport_height, header_height, layout_gap, &layout_inputs);
+        let overflow_policy = config.overflow_policy;
+        let layout_plan = crate::panel_stack::compute_panel_stack_layout_with_policy(
+            viewport_height,
+            header_height,
+            layout_gap,
+            overflow_policy,
+            &layout_inputs,
+        );
 
         let mut opt_entries: Vec<Option<crate::panel_stack::PanelStackEntry<'_>>> =
             entries.drain(..).map(Some).collect();
@@ -5237,19 +5260,14 @@ impl<'a> ViewBuilder<'a> {
         outer_desc.flex_shrink = 1.0;
         outer_desc.min_height = Dim::px(0.0);
 
-        let root_node = self.scroll_view(
-            scroll_raw_key,
-            ScrollViewConfig::vertical()
-                .layout(outer_desc)
-                .persistence(config.scroll_persistence),
-            |sv| {
-                let mut stack_col_desc = RawNodeDesc::container()
-                    .column()
-                    .align(unbound_abi::Align::Stretch)
-                    .width(Dim::percent(100.0))
-                    .gap(panel_gap);
-                stack_col_desc.flex_shrink = 0.0;
-                sv.container(key, stack_col_desc, |stack| {
+        let build_stack = |sv: &mut Self| {
+            let mut stack_col_desc = RawNodeDesc::container()
+                .column()
+                .align(unbound_abi::Align::Stretch)
+                .width(Dim::percent(100.0))
+                .gap(panel_gap);
+            stack_col_desc.flex_shrink = 0.0;
+            sv.container(key, stack_col_desc, |stack| {
                     let mut cursor_y = 0.0_f32;
                     let mut splitter_pairs: Vec<(String, String, f32)> = Vec::new();
                     let is_panel_expanded: Vec<bool> =
@@ -5679,10 +5697,24 @@ impl<'a> ViewBuilder<'a> {
 
                     if !splitter_pairs.is_empty() {
                         let splitter_w = stack_rect.width().max(16.0);
+                        let sidebar_borderless = variant
+                            == unbound_widgets::PanelStackVariant::Sidebar
+                            && !show_dividers;
                         let (grip_style, splitter_tokens) = if show_dividers {
                             (
                                 unbound_widgets::SplitGripStyle::None,
                                 unbound_widgets::SplitterBarTokens::standard(),
+                            )
+                        } else if sidebar_borderless {
+                            (
+                                unbound_widgets::SplitGripStyle::None,
+                                unbound_widgets::SplitterBarTokens {
+                                    track: unbound_theme::Token::NONE,
+                                    track_active: unbound_theme::Token::PRIMARY,
+                                    grip: unbound_theme::Token::NONE,
+                                    grip_active: unbound_theme::Token::PRIMARY,
+                                    focus_ring: unbound_theme::Token::FOCUS_RING,
+                                },
                             )
                         } else {
                             (
@@ -5719,7 +5751,12 @@ impl<'a> ViewBuilder<'a> {
                                 .with_align(unbound_widgets::SplitterLineAlign::Center)
                                 .with_grip_style(grip_style)
                                 .with_tokens(splitter_tokens)
-                                .with_idle_visible(show_dividers)
+                                .with_idle_visible(if sidebar_borderless {
+                                    false
+                                } else {
+                                    show_dividers
+                                })
+                                .with_show_divider(!sidebar_borderless)
                                 .with_z(crate::panel_stack::PANEL_STACK_SPLITTER_Z)
                                 .with_hit_z(crate::panel_stack::PANEL_STACK_SPLITTER_HIT_Z)
                                 .with_a11y_label(format!("Resize {upper_id} and {lower_id}"))
@@ -5784,8 +5821,22 @@ impl<'a> ViewBuilder<'a> {
                         |_| {},
                     );
                 });
-            },
-        );
+        };
+
+        let root_node = match overflow_policy {
+            crate::panel_stack::PanelStackOverflowPolicy::ScrollOuter => self.scroll_view(
+                scroll_raw_key,
+                ScrollViewConfig::vertical()
+                    .layout(outer_desc)
+                    .persistence(config.scroll_persistence),
+                build_stack,
+            ),
+            crate::panel_stack::PanelStackOverflowPolicy::CompressToViewport => self.container(
+                scroll_raw_key,
+                outer_desc.flags(NodeFlags::CLIP),
+                build_stack,
+            ),
+        };
 
         if let Some((source_title, pointer, drop_target)) = drag_overlay_info {
             if let Some((target_id, placement)) = drop_target {
