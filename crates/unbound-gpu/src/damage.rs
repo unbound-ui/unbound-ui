@@ -765,4 +765,80 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn inactive_backdrop_guard_preserves_partial_redraw_and_recovers_after_backdrop_deactivates() {
+        let mut ring = SwapchainDamageRing::new(2, (1280, 720));
+        let inactive_guards = PartialRedrawGuards {
+            wsi_preserves_contents: true,
+            backdrop_active: false,
+            ..Default::default()
+        };
+        let active_guards = PartialRedrawGuards {
+            backdrop_active: true,
+            ..inactive_guards
+        };
+        let small = Some(DamageRect::from_xywh(10, 10, 40, 40));
+
+        for idx in 0..2u32 {
+            ring.record_frame_damage(small);
+            assert!(matches!(
+                ring.plan_image_render(idx, (1280, 720), inactive_guards),
+                PartialRedrawPlan::Full {
+                    reason: FullRedrawReason::UnrenderedTarget,
+                    ..
+                }
+            ));
+            ring.commit_rendered(idx);
+        }
+
+        ring.record_frame_damage(small);
+        assert_eq!(
+            ring.plan_image_render(0, (1280, 720), inactive_guards),
+            PartialRedrawPlan::Partial {
+                damage: DamageRect::from_xywh(10, 10, 40, 40),
+                initial_layout: vk::ImageLayout::PRESENT_SRC_KHR,
+            }
+        );
+        ring.commit_rendered(0);
+
+        ring.record_frame_damage(small);
+        assert_eq!(
+            ring.plan_image_render(1, (1280, 720), active_guards),
+            PartialRedrawPlan::Full {
+                initial_layout: vk::ImageLayout::UNDEFINED,
+                reason: FullRedrawReason::BackdropActive,
+            }
+        );
+        ring.commit_rendered(1);
+
+        ring.record_frame_damage(small);
+        assert_eq!(
+            ring.plan_image_render(0, (1280, 720), inactive_guards),
+            PartialRedrawPlan::Full {
+                initial_layout: vk::ImageLayout::UNDEFINED,
+                reason: FullRedrawReason::FullDamageRequested,
+            }
+        );
+        ring.commit_rendered(0);
+
+        ring.record_frame_damage(small);
+        assert_eq!(
+            ring.plan_image_render(1, (1280, 720), inactive_guards),
+            PartialRedrawPlan::Partial {
+                damage: DamageRect::from_xywh(10, 10, 40, 40),
+                initial_layout: vk::ImageLayout::PRESENT_SRC_KHR,
+            }
+        );
+        ring.commit_rendered(1);
+
+        ring.record_frame_damage(small);
+        assert_eq!(
+            ring.plan_image_render(0, (1280, 720), inactive_guards),
+            PartialRedrawPlan::Partial {
+                damage: DamageRect::from_xywh(10, 10, 40, 40),
+                initial_layout: vk::ImageLayout::PRESENT_SRC_KHR,
+            }
+        );
+    }
 }

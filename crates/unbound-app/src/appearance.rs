@@ -124,6 +124,7 @@ pub struct WindowAppearance {
     host_clear_alpha: Option<f32>,
     backdrop_strength: f32,
     window_active: bool,
+    force_active_appearance: bool,
     plan: Option<BackdropPlan>,
 }
 
@@ -136,6 +137,7 @@ impl Default for WindowAppearance {
             host_clear_alpha: None,
             backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
             window_active: true,
+            force_active_appearance: false,
             plan: None,
         }
     }
@@ -167,6 +169,20 @@ impl WindowAppearance {
     #[must_use]
     pub const fn window_active(&self) -> bool {
         self.window_active
+    }
+
+    pub fn set_force_active_appearance(&mut self, force: bool) {
+        self.force_active_appearance = force;
+    }
+
+    #[must_use]
+    pub const fn force_active_appearance(&self) -> bool {
+        self.force_active_appearance
+    }
+
+    #[must_use]
+    pub const fn effective_window_active(&self) -> bool {
+        self.window_active || self.force_active_appearance
     }
 
     #[must_use]
@@ -326,7 +342,7 @@ impl WindowAppearance {
             dark,
             self_drawn_ready: false,
             strength: self.backdrop_strength,
-            window_active: self.window_active,
+            window_active: self.effective_window_active(),
         });
 
         self.sync_with_plan(&plan, is_open, caps, theme)
@@ -724,5 +740,61 @@ mod tests {
             ThemeKind::Dark,
         );
         assert!((self_ledger.self_drawn_opacity() - 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn force_active_appearance_preserves_accent_tint_and_self_drawn_while_window_inactive() {
+        let caps = AppearanceCaps::new(Some(22621), true, true);
+        let tint = 0xCC22_3344_u32;
+
+        let mut accent_ledger = WindowAppearance::new();
+        assert!(!accent_ledger.force_active_appearance());
+        assert!(accent_ledger.effective_window_active());
+        let on = accent_ledger.set_accent_tint(tint, caps, ThemeKind::Dark);
+        assert_eq!(on.clear_alpha, Some(0.0));
+
+        accent_ledger.set_force_active_appearance(true);
+        accent_ledger.set_window_active(false);
+        assert!(!accent_ledger.window_active());
+        assert!(accent_ledger.force_active_appearance());
+        assert!(accent_ledger.effective_window_active());
+        let forced_inactive = accent_ledger.set_accent_tint(tint, caps, ThemeKind::Dark);
+        assert_eq!(forced_inactive.clear_alpha, None);
+        assert_eq!(accent_ledger.applied_clear_alpha(), 0.0);
+
+        accent_ledger.set_force_active_appearance(false);
+        assert!(!accent_ledger.effective_window_active());
+        let unforced_inactive = accent_ledger.set_accent_tint(tint, caps, ThemeKind::Dark);
+        assert_eq!(unforced_inactive.clear_alpha, Some(1.0));
+        assert_eq!(accent_ledger.applied_clear_alpha(), 1.0);
+
+        let mut self_ledger = WindowAppearance::new();
+        self_ledger.set_backdrop_strength(0.6);
+        let _ = self_ledger.set_selection(
+            BackdropSelection::new(MaterialKind::Mica, BackdropSource::SelfDrawn),
+            None,
+            caps,
+            ThemeKind::Dark,
+        );
+        assert!((self_ledger.self_drawn_opacity() - 0.6).abs() < 1e-6);
+
+        self_ledger.set_force_active_appearance(true);
+        self_ledger.set_window_active(false);
+        let _ = self_ledger.set_selection(
+            BackdropSelection::new(MaterialKind::Mica, BackdropSource::SelfDrawn),
+            None,
+            caps,
+            ThemeKind::Dark,
+        );
+        assert!((self_ledger.self_drawn_opacity() - 0.6).abs() < 1e-6);
+
+        self_ledger.set_force_active_appearance(false);
+        let _ = self_ledger.set_selection(
+            BackdropSelection::new(MaterialKind::Mica, BackdropSource::SelfDrawn),
+            None,
+            caps,
+            ThemeKind::Dark,
+        );
+        assert_eq!(self_ledger.self_drawn_opacity(), 0.0);
     }
 }

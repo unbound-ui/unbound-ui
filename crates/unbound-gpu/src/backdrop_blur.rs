@@ -71,11 +71,10 @@ pub(crate) fn backdrop_blur_pyramid_bytes(
 
 #[must_use]
 pub(crate) fn backdrop_blur_plan(radius: f32, width: u32, height: u32) -> (usize, f32) {
-    let sigma = if radius.is_finite() && radius > 0.0 {
-        radius.clamp(1.0, 96.0)
-    } else {
-        6.0
-    };
+    if !radius.is_finite() || radius <= 0.0 || width == 0 || height == 0 {
+        return (0, 0.0);
+    }
+    let sigma = radius.clamp(1.0, 96.0);
     let mut max_levels = 1usize;
     for lvl in 2..=MAX_BACKDROP_BLUR_LEVELS {
         if (width >> lvl) >= 2 && (height >> lvl) >= 2 {
@@ -260,6 +259,9 @@ fn plan_backdrop_pyramids_filtered(
             continue;
         }
         let (levels, offset) = backdrop_blur_plan(request.radius, width, height);
+        if levels == 0 {
+            continue;
+        }
         let key = BackdropBlurPyramidKey::from_plan(levels, offset);
         let group_idx = if let Some(idx) = plan.groups.iter().position(|g| g.key == key) {
             plan.groups[idx].request_indices.push(req_idx);
@@ -2475,9 +2477,13 @@ mod tests {
 
     #[test]
     fn backdrop_blur_plan_scales_levels_and_keeps_offsets_alias_free() {
-        let (lvl0, off0) = backdrop_blur_plan(0.0, 1920, 1080);
-        assert!((2..=3).contains(&lvl0));
-        assert!((0.5..=1.75).contains(&off0));
+        assert_eq!(backdrop_blur_plan(0.0, 1920, 1080), (0, 0.0));
+        assert_eq!(backdrop_blur_plan(-1.0, 1920, 1080), (0, 0.0));
+        assert_eq!(backdrop_blur_plan(f32::NAN, 1920, 1080), (0, 0.0));
+        assert_eq!(backdrop_blur_plan(f32::INFINITY, 1920, 1080), (0, 0.0));
+        assert_eq!(backdrop_blur_plan(f32::NEG_INFINITY, 1920, 1080), (0, 0.0));
+        assert_eq!(backdrop_blur_plan(12.0, 0, 1080), (0, 0.0));
+        assert_eq!(backdrop_blur_plan(12.0, 1920, 0), (0, 0.0));
 
         let (lvl20, off20) = backdrop_blur_plan(20.0, 1920, 1080);
         assert_eq!(lvl20, 4);
@@ -2490,6 +2496,43 @@ mod tests {
         let (lvl_tiny, off_tiny) = backdrop_blur_plan(20.0, 8, 8);
         assert_eq!(lvl_tiny, 2);
         assert!((0.5..=1.75).contains(&off_tiny));
+    }
+
+    #[test]
+    fn plan_tier_backdrop_pyramids_skips_zero_negative_and_non_finite_radius() {
+        let req = |x: f32, radius: f32| BackdropRequest {
+            rect: [x, 0.0, 200.0, 120.0],
+            radius,
+            ..BackdropRequest::default()
+        };
+        let zero_cost = [
+            req(0.0, 0.0),
+            req(20.0, -4.0),
+            req(40.0, f32::NAN),
+            req(60.0, f32::INFINITY),
+        ];
+        let empty_plan = plan_tier_backdrop_pyramids(&zero_cost, 1920, 1080, 0, false);
+        assert!(empty_plan.is_empty());
+        assert_eq!(empty_plan.groups.len(), 0);
+        assert_eq!(empty_plan.ordered_composites.len(), 0);
+
+        let empty_stats = plan_frame_backdrop_stats(&zero_cost, 1920, 1080);
+        assert_eq!(empty_stats.kawase_pyramid_count, 0);
+        assert_eq!(empty_stats.composite_count, 0);
+
+        let mixed = [
+            req(0.0, 0.0),
+            req(10.0, 18.0),
+            req(20.0, -1.0),
+            req(30.0, f32::NAN),
+        ];
+        let mixed_plan = plan_tier_backdrop_pyramids(&mixed, 1920, 1080, 0, false);
+        assert_eq!(mixed_plan.groups.len(), 1);
+        assert_eq!(mixed_plan.ordered_composites, vec![(1, 0)]);
+
+        let mixed_stats = plan_frame_backdrop_stats(&mixed, 1920, 1080);
+        assert_eq!(mixed_stats.kawase_pyramid_count, 1);
+        assert_eq!(mixed_stats.composite_count, 1);
     }
 
     #[test]
