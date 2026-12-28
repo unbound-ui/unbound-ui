@@ -194,6 +194,14 @@ impl SurfaceChrome {
             );
         }
 
+        self.resolve_with_recipe(recipe, ctx.corner)
+    }
+
+    fn resolve_with_recipe(
+        &self,
+        recipe: SurfaceRecipe,
+        corner: CornerContext,
+    ) -> ResolvedSurfaceChrome {
         let mut primitives = SmallVec::new();
         let mut backdrop = None;
         if self.rect.width() <= 0.0 || self.rect.height() <= 0.0 {
@@ -210,14 +218,22 @@ impl SurfaceChrome {
             .border_width_override
             .unwrap_or(recipe.border_width)
             .max(0.0);
-        let shadow = (self.elevation_shadow * recipe.shadow_scale).max(0.0);
+        let shadow = if self.elevation_shadow.is_finite()
+            && self.elevation_shadow > 0.0
+            && recipe.shadow_scale.is_finite()
+            && recipe.shadow_scale > 0.0
+        {
+            self.elevation_shadow * recipe.shadow_scale
+        } else {
+            0.0
+        };
 
         let opacity = if self.opacity.is_finite() {
             self.opacity.clamp(0.0, 1.0)
         } else {
             1.0
         };
-        let resolved_corner = ctx.corner.resolve_radii(self.corner_radii, false);
+        let resolved_corner = corner.resolve_radii(self.corner_radii, false);
         let mut base = instance(
             self.rect,
             resolved_corner.radii,
@@ -236,17 +252,21 @@ impl SurfaceChrome {
         );
         primitives.push(base);
 
-        if let Some(preset) = recipe.acrylic_preset {
-            if let Some(mut req) = BackdropRequest::acrylic(self.node, self.rect, preset) {
-                if let Some(blur) = recipe.effective_blur_radius() {
-                    req.blur = blur;
+        if opacity > 0.0 {
+            if let (Some(preset), Some(blur)) =
+                (recipe.acrylic_preset, recipe.effective_blur_radius())
+            {
+                if blur.is_finite() && blur > 0.0 {
+                    if let Some(mut req) = BackdropRequest::acrylic(self.node, self.rect, preset) {
+                        req.blur = blur;
+                        backdrop = Some(
+                            req.with_corner_radii(resolved_corner.radii)
+                                .with_corner_n(resolved_corner.corner_n)
+                                .with_z(self.z)
+                                .with_opacity(opacity),
+                        );
+                    }
                 }
-                backdrop = Some(
-                    req.with_corner_radii(resolved_corner.radii)
-                        .with_corner_n(resolved_corner.corner_n)
-                        .with_z(self.z)
-                        .with_opacity(opacity),
-                );
             }
         }
 
@@ -382,7 +402,14 @@ mod tests {
             .with_opacity(0.0)
             .resolve(backdrop_ctx);
         assert_eq!(zero.primitives[0].opacity(), 0.0);
-        assert_eq!(zero.backdrop.expect("zero backdrop").opacity, 0.0);
+        assert!(zero.backdrop.is_none());
+
+        let negative = SurfaceChrome::overlay(rect, 1000)
+            .with_node(11)
+            .with_opacity(-0.25)
+            .resolve(backdrop_ctx);
+        assert_eq!(negative.primitives[0].opacity(), 0.0);
+        assert!(negative.backdrop.is_none());
 
         let clamped_nan = SurfaceChrome::overlay(rect, 1000)
             .with_node(11)
@@ -392,6 +419,49 @@ mod tests {
             clamped_nan.backdrop.expect("nan fallback backdrop").opacity,
             1.0
         );
+    }
+
+    #[test]
+    fn non_positive_or_non_finite_blur_radius_and_shadow_scale_take_zero_cost_short_path() {
+        let rect = Rect::new(0.0, 0.0, 240.0, 96.0);
+        let chrome = SurfaceChrome::overlay(rect, 1000)
+            .with_node(19)
+            .with_elevation(OverlayElevationTier::Flyout);
+        let base_recipe = SurfaceRecipe::resolve(
+            ThemeKind::Dark,
+            SurfaceStyle::Acrylic,
+            SurfaceRole::Overlay,
+            true,
+        );
+        assert!(base_recipe.acrylic_preset.is_some());
+
+        for blur in [0.0_f32, -8.0, f32::NAN, f32::INFINITY] {
+            let mut recipe = base_recipe;
+            recipe.blur_radius = Some(blur);
+            let resolved = chrome.resolve_with_recipe(recipe, CornerContext::default());
+            assert!(
+                resolved.backdrop.is_none(),
+                "blur_radius={blur:?} must suppress BackdropRequest"
+            );
+        }
+
+        for shadow_scale in [0.0_f32, -1.0, f32::NAN, f32::INFINITY] {
+            let mut recipe = base_recipe;
+            recipe.shadow_scale = shadow_scale;
+            let resolved = chrome.resolve_with_recipe(recipe, CornerContext::default());
+            assert_eq!(
+                resolved.primitives[0].shadow_blur, 0,
+                "shadow_scale={shadow_scale:?} must emit shadow_blur == 0"
+            );
+        }
+
+        let mut negative_scale_recipe = base_recipe;
+        negative_scale_recipe.shadow_scale = -1.0;
+        let negative_elevation = SurfaceChrome::overlay(rect, 1000)
+            .with_node(19)
+            .with_shadow(-12.0)
+            .resolve_with_recipe(negative_scale_recipe, CornerContext::default());
+        assert_eq!(negative_elevation.primitives[0].shadow_blur, 0);
     }
 
     #[test]
