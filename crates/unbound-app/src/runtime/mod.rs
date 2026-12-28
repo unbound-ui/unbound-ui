@@ -1965,6 +1965,8 @@ pub struct AppRuntime<A: Application> {
     pub(crate) active_split_drag: Option<u64>,
     pub(crate) suppress_context_menu_on_up: bool,
     pub(crate) last_pointer_down_path: Vec<u64>,
+    pub(crate) last_pointer_down_position: Option<Vec2>,
+    pub(crate) last_pointer_down_isolated_owner: Option<u64>,
     pub(crate) title_bar_bindings: FxHashMap<u64, TitleBarBinding>,
     pub(crate) title_bar_binding_seq: u64,
     pub(crate) title_bar_slot_shields: FxHashSet<u64>,

@@ -7,6 +7,7 @@ pub(crate) struct LastLeftClickRecord {
     pub(crate) path: Vec<u64>,
     pub(crate) position: Vec2,
     pub(crate) time: f64,
+    pub(crate) from_pointer_down_rebuild: bool,
 }
 use crate::ActiveFlyoutResizeDrag;
 use crate::AppEvent;
@@ -1574,13 +1575,39 @@ impl<A: Application> AppRuntime<A> {
             self.mark(flags);
             return flags;
         }
-        let events = if let Some(host_pos) = exploded_up_host_pos {
+        let pre_up_rebuild_click_target =
+            if button == PointerButton::Left && !self.router.pointer().is_dragging() {
+                match (self.router.pointer().pressed(), up_hit_node) {
+                    (Some(pressed), Some(up_node)) if pressed != up_node => Some(up_node),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+        let mut events = if let Some(host_pos) = exploded_up_host_pos {
             let window_pos = host_pos + self.devtools_content_viewport().origin;
             self.router
                 .pointer_up_button_resolved(pos, window_pos, button, self.time)
         } else {
             self.router.pointer_up_button(pos, button, self.time)
         };
+        if let Some(up_node) = pre_up_rebuild_click_target
+            && !events.iter().any(|event| {
+                matches!(
+                    event,
+                    PointerEvent::Click { .. } | PointerEvent::DragEnd { .. }
+                )
+            })
+            && self
+                .resolve_pointer_down_rebuild_common_path(up_node, effective_up_pos)
+                .is_some()
+        {
+            events.push(PointerEvent::Click {
+                target: up_node,
+                position: effective_up_pos,
+                count: 1,
+            });
+        }
         if had_locked_layer {
             self.exploded_view.clear_capture();
             self.router.refresh_at(pos);
@@ -2873,6 +2900,9 @@ impl<A: Application> AppRuntime<A> {
                 };
                 self.last_pointer_down_target = target;
                 self.last_pointer_down_path = down_path;
+                self.last_pointer_down_position = Some(position);
+                self.last_pointer_down_isolated_owner =
+                    target.and_then(|node| self.isolated_double_click_control_owner(node));
                 let mut flags = match target {
                     Some(node) => {
                         let (dirty, stopped_at) =
@@ -2948,6 +2978,7 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 button,
             } => {
+                self.last_left_click_record = None;
                 if let Some(dirty) = self.try_drag_active_flyout_resize(position) {
                     return dirty;
                 }
@@ -3275,20 +3306,27 @@ impl<A: Application> AppRuntime<A> {
                         .take_context_menu_slider_click()
                     || self.pointer_gesture_absorption.take_scrollbar_click()
                 {
-                    self.last_pointer_down_target = None;
-                    self.last_pointer_down_path.clear();
+                    self.clear_last_pointer_down();
                     return DirtyFlags::NONE;
                 }
                 let down_matches = self.last_pointer_down_target.is_none_or(|down| {
                     down == target || self.last_pointer_down_path.contains(&target)
                 });
-                self.last_pointer_down_target = None;
-                self.last_pointer_down_path.clear();
-                if !down_matches {
+                let rebuild_common_path = if down_matches {
+                    None
+                } else {
+                    self.resolve_pointer_down_rebuild_common_path(target, position)
+                };
+                self.clear_last_pointer_down();
+                if !down_matches && rebuild_common_path.is_none() {
                     self.pointer_gesture_absorption.suppress_double_click();
                     return DirtyFlags::NONE;
                 }
-                self.last_left_click_target = Some(target);
+                let effective_target = rebuild_common_path
+                    .as_ref()
+                    .and_then(|path| path.first().copied())
+                    .unwrap_or(target);
+                self.last_left_click_target = Some(effective_target);
                 if let Some((tabs_key, sub_hit)) = self.resolve_tab_sub_hit(target) {
                     match sub_hit {
                         TabSubHit::Close(hit_target) => {
@@ -3554,16 +3592,31 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }));
                 }
-                let (mut dirty, stopped_at) =
+                let from_pointer_down_rebuild = rebuild_common_path.is_some();
+                let (mut dirty, stopped_at) = if let Some(ref common_path) = rebuild_common_path {
+                    self.dispatch_bubbling_with_path(
+                        "Click",
+                        target,
+                        common_path.clone(),
+                        |ancestor| AppEvent::Click {
+                            node: ancestor,
+                            pos: position,
+                            count,
+                        },
+                    )
+                } else {
                     self.dispatch_bubbling_inner("Click", target, |ancestor| AppEvent::Click {
                         node: ancestor,
                         pos: position,
                         count,
-                    });
+                    })
+                };
                 self.last_click_consumed_target = stopped_at;
                 if count == 1 {
-                    let current_path = self.ancestors_of(target);
-                    let current_isolated = self.isolated_double_click_control_owner(target);
+                    let current_path =
+                        rebuild_common_path.unwrap_or_else(|| self.ancestors_of(target));
+                    let current_isolated =
+                        self.isolated_double_click_control_owner(effective_target);
                     let mut synthesized_double_click = false;
                     if let Some(prev) = self.last_left_click_record.take() {
                         let cfg = unbound_input::PointerConfig::default();
@@ -3572,7 +3625,9 @@ impl<A: Application> AppRuntime<A> {
                             dt.is_finite() && dt >= 0.0 && dt <= cfg.double_click_window;
                         let within_slop = (position - prev.position).length_squared()
                             <= cfg.double_click_slop * cfg.double_click_slop;
-                        if prev.target != target
+                        if (prev.target != effective_target
+                            || prev.from_pointer_down_rebuild
+                            || from_pointer_down_rebuild)
                             && within_window
                             && within_slop
                             && prev.isolated_control_owner.is_none()
@@ -3588,10 +3643,10 @@ impl<A: Application> AppRuntime<A> {
                                     .pointer_gesture_absorption
                                     .take_double_click_suppression();
                                 if !suppressed
-                                    && !self.is_scrollbar_target(target)
-                                    && !self.is_context_menu_target(target)
-                                    && !self.is_select_popup_target(target)
-                                    && !self.is_tree_toggle_target(target)
+                                    && !self.is_scrollbar_target(effective_target)
+                                    && !self.is_context_menu_target(effective_target)
+                                    && !self.is_select_popup_target(effective_target)
+                                    && !self.is_tree_toggle_target(effective_target)
                                 {
                                     if let Some(stopper) = stopped_at
                                         && let Some(pos) =
@@ -3602,7 +3657,7 @@ impl<A: Application> AppRuntime<A> {
                                     dirty = dirty.merge(
                                         self.dispatch_bubbling_with_path(
                                             "DoubleClick",
-                                            target,
+                                            effective_target,
                                             common_path,
                                             |ancestor| AppEvent::DoubleClick {
                                                 node: ancestor,
@@ -3618,11 +3673,12 @@ impl<A: Application> AppRuntime<A> {
                     }
                     if !synthesized_double_click {
                         self.last_left_click_record = Some(LastLeftClickRecord {
-                            target,
+                            target: effective_target,
                             isolated_control_owner: current_isolated,
                             path: current_path,
                             position,
                             time: self.time,
+                            from_pointer_down_rebuild,
                         });
                     }
                 } else {
@@ -3705,8 +3761,7 @@ impl<A: Application> AppRuntime<A> {
         self.last_pointer_down_stopped_node = None;
         self.last_click_consumed_target = None;
         self.last_left_click_record = None;
-        self.last_pointer_down_target = None;
-        self.last_pointer_down_path.clear();
+        self.clear_last_pointer_down();
         let _ = self.cancel_marquee_select();
         let _ = self.cancel_item_reorder();
         {
@@ -3770,6 +3825,68 @@ impl<A: Application> AppRuntime<A> {
             .copied()
             .or_else(|| self.world.find_key(key));
         id.is_some_and(|nid| self.is_wheel_boundary(key, nid))
+    }
+
+    fn clear_last_pointer_down(&mut self) {
+        self.last_pointer_down_target = None;
+        self.last_pointer_down_path.clear();
+        self.last_pointer_down_position = None;
+        self.last_pointer_down_isolated_owner = None;
+    }
+
+    fn is_interactive_click_container(&self, key: u64) -> bool {
+        if self.isolated_double_click_control_owner(key).is_some() {
+            return false;
+        }
+        let Some(node_id) = self.world.find_key(key) else {
+            return false;
+        };
+        let Some(node) = self.world.get(node_id) else {
+            return false;
+        };
+        (node.desc.flags & NodeFlags::INTERACTIVE.bits()) != 0
+    }
+
+    fn resolve_pointer_down_rebuild_common_path(
+        &self,
+        target: u64,
+        position: Vec2,
+    ) -> Option<Vec<u64>> {
+        let down_target = self.last_pointer_down_target?;
+        if self.last_pointer_down_isolated_owner.is_some()
+            || self.isolated_double_click_control_owner(target).is_some()
+        {
+            return None;
+        }
+        let down_pos = self.last_pointer_down_position?;
+        let cfg = unbound_input::PointerConfig::default();
+        let slop = cfg.double_click_slop.max(cfg.drag_slop);
+        if (position - down_pos).length_squared() > slop * slop {
+            return None;
+        }
+        let current_path = self.ancestors_of(target);
+        let common_path: Vec<u64> = current_path
+            .iter()
+            .copied()
+            .filter(|node| self.last_pointer_down_path.contains(node))
+            .collect();
+        if common_path.is_empty() {
+            return None;
+        }
+        let down_replaced_or_covered = current_path.contains(&down_target)
+            || self
+                .widget_rect(down_target)
+                .is_none_or(|rect| rect.contains_point(position));
+        if !down_replaced_or_covered {
+            return None;
+        }
+        if !common_path
+            .iter()
+            .any(|&node| self.is_interactive_click_container(node))
+        {
+            return None;
+        }
+        Some(common_path)
     }
 
     fn isolated_double_click_control_owner(&self, key: u64) -> Option<u64> {

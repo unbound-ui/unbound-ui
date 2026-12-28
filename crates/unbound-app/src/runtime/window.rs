@@ -346,6 +346,8 @@ impl<A: Application> AppRuntime<A> {
             active_split_drag: None,
             suppress_context_menu_on_up: false,
             last_pointer_down_path: Vec::new(),
+            last_pointer_down_position: None,
+            last_pointer_down_isolated_owner: None,
             title_bar_bindings: FxHashMap::default(),
             title_bar_binding_seq: 0,
             title_bar_slot_shields: FxHashSet::default(),
