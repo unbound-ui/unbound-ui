@@ -500,6 +500,21 @@ pub(crate) fn duration_to_win32_relative_due_time(wait: std::time::Duration) -> 
     -(ticks_100ns as i64)
 }
 
+#[must_use]
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "Windows 后端事件循环专用，跨平台单测覆盖")
+)]
+pub(crate) fn resolve_owned_window_parent_index(
+    owner: Option<crate::windows::WindowId>,
+    candidates: &[(crate::windows::WindowId, bool)],
+) -> Option<usize> {
+    let owner_id = owner?;
+    candidates
+        .iter()
+        .position(|&(id, destroyed)| id == owner_id && !destroyed)
+}
+
 #[cfg(windows)]
 mod win32 {
     use std::sync::Arc;
@@ -2560,6 +2575,7 @@ mod win32 {
         class_name: PCWSTR,
         hinstance: HINSTANCE,
         config: &WindowConfig,
+        owner_hwnd: Option<HWND>,
     ) -> Result<WindowEntry, PlatformError> {
         let style = WINDOW_STYLE(compute_window_style(config));
         let (eff_min_w, eff_min_h) = config.effective_min_size();
@@ -2687,7 +2703,7 @@ mod win32 {
                 seed_y,
                 init_phys_w,
                 init_phys_h,
-                None,
+                owner_hwnd,
                 None,
                 Some(hinstance),
                 Some(Rc::as_ptr(&user_data).cast::<c_void>()),
@@ -3246,7 +3262,7 @@ mod win32 {
         } else {
             class_name
         };
-        let primary_entry = create_native_window(primary_class, hinstance, &config)?;
+        let primary_entry = create_native_window(primary_class, hinstance, &config, None)?;
         let mut primary_id = primary_entry.window.id();
         let primary_hwnd_atomic = Arc::new(AtomicIsize::new(primary_entry.window.raw_win32_hwnd()));
         let wake_pending = Arc::new(AtomicBool::new(false));
@@ -3715,7 +3731,20 @@ mod win32 {
                 } else {
                     class_name
                 };
-                let Ok(mut entry) = create_native_window(target_class, hinstance, &extra_config)
+                let owner_candidates: Vec<(crate::windows::WindowId, bool)> = windows
+                    .iter()
+                    .map(|w| {
+                        (
+                            crate::windows::WindowId(w.window.raw_win32_hwnd() as u64),
+                            w.window.is_destroyed(),
+                        )
+                    })
+                    .collect();
+                let owner_hwnd =
+                    super::resolve_owned_window_parent_index(extra_config.owner, &owner_candidates)
+                        .map(|idx| windows[idx].hwnd);
+                let Ok(mut entry) =
+                    create_native_window(target_class, hinstance, &extra_config, owner_hwnd)
                 else {
                     break;
                 };
@@ -4933,5 +4962,39 @@ mod deferred_integration_tests {
         assert_eq!(state.poll_attach_after_reveal(false), None);
         assert_eq!(state.poll_attach_after_reveal(true), Some(false));
         assert_eq!(state.poll_attach_after_reveal(true), None);
+    }
+
+    #[test]
+    fn owned_toplevel_resolves_live_parent_and_preserves_activatable_styles() {
+        const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+        let owner_id = crate::windows::WindowId(101);
+        let destroyed_id = crate::windows::WindowId(202);
+        let missing_id = crate::windows::WindowId(303);
+        let candidates = [(owner_id, false), (destroyed_id, true)];
+
+        assert_eq!(
+            super::resolve_owned_window_parent_index(None, &candidates),
+            None
+        );
+        assert_eq!(
+            super::resolve_owned_window_parent_index(Some(owner_id), &candidates),
+            Some(0)
+        );
+        assert_eq!(
+            super::resolve_owned_window_parent_index(Some(destroyed_id), &candidates),
+            None
+        );
+        assert_eq!(
+            super::resolve_owned_window_parent_index(Some(missing_id), &candidates),
+            None
+        );
+
+        let owned_cfg = WindowConfig::default().with_owner(Some(owner_id));
+        let ex_style = super::style_bits::compute_window_ex_style(&owned_cfg);
+        assert_eq!(ex_style & WS_EX_NOACTIVATE, 0);
+        assert!(!super::should_suppress_mouse_activate(
+            owned_cfg.role,
+            owned_cfg.floating_policy.no_activate,
+        ));
     }
 }

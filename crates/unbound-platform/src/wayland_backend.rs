@@ -989,6 +989,16 @@ impl WaylandState {
         }
     }
 
+    fn resolve_wayland_owner_index(
+        owner: Option<crate::windows::WindowId>,
+        candidates: &[(isize, bool)],
+    ) -> Option<usize> {
+        let owner_id = owner?;
+        candidates
+            .iter()
+            .position(|&(id, destroyed)| id as u64 == owner_id.0 && !destroyed)
+    }
+
     fn create_toplevel(
         &mut self,
         qh: &QueueHandle<Self>,
@@ -1029,6 +1039,17 @@ impl WaylandState {
             config.width.max(1) as i32,
             config.height.max(1) as i32,
         );
+        let owner_candidates: Vec<(isize, bool)> = self
+            .windows
+            .iter()
+            .map(|w| (w.id, w.shared.destroyed.load(Ordering::Acquire)))
+            .collect();
+        if let Some(owner_idx) = Self::resolve_wayland_owner_index(config.owner, &owner_candidates)
+        {
+            sctk_window
+                .xdg_toplevel()
+                .set_parent(Some(self.windows[owner_idx].sctk_window.xdg_toplevel()));
+        }
         sctk_window.commit();
 
         let id = self.next_window_id;
@@ -3397,5 +3418,35 @@ mod pacing_refresh_tests {
         );
         assert_eq!(resolve_wayland_window_refresh_hz(&[2500.0], None), 1000.0);
         assert_eq!(resolve_wayland_window_refresh_hz(&[15.0], None), 24.0);
+    }
+
+    #[test]
+    fn wayland_owner_resolution_matches_only_live_parent() {
+        let candidates = [(10isize, false), (20isize, true)];
+        assert_eq!(
+            super::WaylandState::resolve_wayland_owner_index(None, &candidates),
+            None
+        );
+        assert_eq!(
+            super::WaylandState::resolve_wayland_owner_index(
+                Some(crate::windows::WindowId(10)),
+                &candidates,
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            super::WaylandState::resolve_wayland_owner_index(
+                Some(crate::windows::WindowId(20)),
+                &candidates,
+            ),
+            None
+        );
+        assert_eq!(
+            super::WaylandState::resolve_wayland_owner_index(
+                Some(crate::windows::WindowId(99)),
+                &candidates,
+            ),
+            None
+        );
     }
 }
