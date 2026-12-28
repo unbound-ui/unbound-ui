@@ -221,6 +221,7 @@ pub mod state_store;
 pub mod telemetry;
 pub mod testing;
 pub mod theme_driver;
+pub mod theme_persistence;
 pub mod tile_assets;
 pub mod tray;
 pub mod tray_menu_host;
@@ -501,6 +502,12 @@ pub use testing::{
 pub use testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use theme_driver::{
     ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver, make_theme_snapshot_key,
+};
+pub use theme_persistence::{
+    DEFAULT_THEME_SAVE_DEBOUNCE_MS, DIAG_THEME_PERSISTENCE_CORRUPT_QUARANTINED,
+    DIAG_THEME_PERSISTENCE_IO_ERROR, DIAG_THEME_PERSISTENCE_NOT_FOUND, ThemeLoadOutcome,
+    ThemeLoadStatus, ThemePersistenceBridge, ThemePersistenceError, ThemeSaveReport,
+    write_theme_json_atomic,
 };
 pub use tile_assets::{
     DEFAULT_TILE_ATLAS_VRAM_BUDGET_BYTES, DEFAULT_TILE_GPU_BLIT_BUDGET_PER_FRAME,
