@@ -12856,3 +12856,78 @@ fn slider_action_dispatches_on_pointer_drag_keyboard_and_syncs_external_reset() 
         "External reset must sync slider_action thumb state back to 1.0"
     );
 }
+
+#[test]
+fn step_logic_frame_preserves_scene_diff_for_next_render_frame() {
+    use unbound_widgets::diff::SceneDiff;
+
+    struct PageSwitchState {
+        page: usize,
+    }
+    struct PageSwitchApp;
+    impl Application for PageSwitchApp {
+        type State = PageSwitchState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            PageSwitchState { page: 0 }
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let count = if state.page == 0 { 4 } else { 40 };
+            ui.column(1, |col| {
+                for i in 0..count {
+                    let key = 10_000 + (state.page as u64) * 1000 + i as u64;
+                    col.panel_card(key, 4.0, 2.0, |_| {});
+                }
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(PageSwitchApp, Vec2::new(320.0, 240.0));
+    let first = rt.frame(0.0);
+    assert!(
+        matches!(first.diff, SceneDiff::Whole),
+        "initial frame should be whole diff"
+    );
+    let idle = rt.frame(0.0);
+    assert!(
+        matches!(idle.diff, SceneDiff::Identical),
+        "unchanged frame should be identical"
+    );
+
+    rt.state_mut().page = 1;
+    rt.force_rebuild = true;
+    let settled_1 = rt.step_logic_frame(0.0);
+    assert!(
+        !matches!(settled_1.diff, SceneDiff::Identical),
+        "first logic frame after page switch must report scene change"
+    );
+    let _settled_2 = rt.step_logic_frame(0.0);
+
+    let render_report = rt.frame(0.0);
+    assert!(
+        matches!(render_report.diff, SceneDiff::Whole),
+        "render frame after step_logic_frame must not lose deferred scene diff, got {:?}",
+        render_report.diff
+    );
+    assert!(
+        render_report.damage_rect.is_none(),
+        "render frame after step_logic_frame must invalidate partial damage"
+    );
+
+    let next_idle = rt.frame(0.0);
+    assert!(
+        matches!(next_idle.diff, SceneDiff::Identical),
+        "subsequent unchanged frame should return to Identical, got {:?}",
+        next_idle.diff
+    );
+}

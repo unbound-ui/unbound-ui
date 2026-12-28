@@ -1788,6 +1788,8 @@ pub struct AppRuntime<A: Application> {
     pub(crate) deferred_managed_external_texture_ops: Vec<ManagedExternalTextureOp>,
     pub(crate) deferred_bc7_ops: Vec<Bc7GpuOp>,
     pub(crate) deferred_tile_atlas_ops: Vec<TileAtlasOp>,
+    pub(crate) deferred_scene_upload_whole: bool,
+    pub(crate) deferred_aux_changed: bool,
     pub(crate) pending_viewport_pass_ops: Vec<ViewportPassOp>,
     pub(crate) force_rebuild: bool,
     pub(crate) world: UiWorld,
@@ -6782,6 +6784,8 @@ impl<A: Application> AppRuntime<A> {
         self.deferred_managed_external_texture_ops.clear();
         self.deferred_bc7_ops.clear();
         self.deferred_tile_atlas_ops.clear();
+        self.deferred_scene_upload_whole = false;
+        self.deferred_aux_changed = false;
     }
 
     pub fn requeue_atlas_uploads(&mut self, uploads: Vec<AtlasUpload>) {
@@ -6815,6 +6819,29 @@ impl<A: Application> AppRuntime<A> {
         if !report.tile_atlas_ops.is_empty() {
             self.deferred_tile_atlas_ops
                 .append(&mut report.tile_atlas_ops);
+        }
+        if !matches!(report.diff, SceneDiff::Identical) {
+            self.deferred_scene_upload_whole = true;
+        }
+        if report.aux_changed {
+            self.deferred_aux_changed = true;
+        }
+        report
+    }
+
+    fn apply_deferred_scene_sync(&mut self, mut report: FrameReport) -> FrameReport {
+        let deferred_whole = core::mem::take(&mut self.deferred_scene_upload_whole);
+        let deferred_aux = core::mem::take(&mut self.deferred_aux_changed);
+        if deferred_whole {
+            report.diff = SceneDiff::Whole;
+            report.bytes = report.diff.bytes(report.primitives);
+            report.damage_rect = None;
+            self.last_damage_rect = None;
+        }
+        if deferred_aux {
+            report.aux_changed = true;
+            report.damage_rect = None;
+            self.last_damage_rect = None;
         }
         report
     }
@@ -7053,7 +7080,7 @@ impl<A: Application> AppRuntime<A> {
             }
             self.last_damage_rect = Some(unbound_gpu::damage::DamageRect::EMPTY);
             self.last_cpu_redraw_tier = CpuRedrawTier::Skipped;
-            return FrameReport {
+            let report = FrameReport {
                 diff: SceneDiff::Identical,
                 damage_rect: Some(unbound_gpu::damage::DamageRect::EMPTY),
                 cpu_redraw_tier: CpuRedrawTier::Skipped,
@@ -7086,6 +7113,7 @@ impl<A: Application> AppRuntime<A> {
                 bc7_ops: self.take_bc7_ops_merged(),
                 tile_atlas_ops: self.take_tile_atlas_ops_merged(),
             };
+            return self.apply_deferred_scene_sync(report);
         }
 
         let only_builtin_anim = core::mem::replace(&mut self.only_builtin_anim_dirty, false);
@@ -7102,7 +7130,7 @@ impl<A: Application> AppRuntime<A> {
             && !self.animation_demand.borrow().has_continuous();
         if tier2_eligible {
             if let Some(report) = self.try_tier2_direct_patch_frame(dirty) {
-                return report;
+                return self.apply_deferred_scene_sync(report);
             }
             self.tier2_fallback_count = self.tier2_fallback_count.saturating_add(1);
         }
@@ -8888,7 +8916,7 @@ impl<A: Application> AppRuntime<A> {
         self.last_damage_rect = damage_rect;
         self.last_cpu_redraw_tier = cpu_redraw_tier;
 
-        FrameReport {
+        let report = FrameReport {
             diff,
             damage_rect,
             cpu_redraw_tier,
@@ -8920,7 +8948,8 @@ impl<A: Application> AppRuntime<A> {
             bc7_fallback_active: self.asset_hub.bc7_fallback_active(),
             bc7_ops: self.take_bc7_ops_merged(),
             tile_atlas_ops: self.take_tile_atlas_ops_merged(),
-        }
+        };
+        self.apply_deferred_scene_sync(report)
     }
 
     fn try_tier2_direct_patch_frame(&mut self, dirty: DirtyFlags) -> Option<FrameReport> {

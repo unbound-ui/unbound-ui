@@ -167,6 +167,8 @@ impl<A: Application> AppRuntime<A> {
             deferred_managed_external_texture_ops: Vec::new(),
             deferred_bc7_ops: Vec::new(),
             deferred_tile_atlas_ops: Vec::new(),
+            deferred_scene_upload_whole: false,
+            deferred_aux_changed: false,
             pending_viewport_pass_ops: Vec::new(),
             force_rebuild: true,
             world: UiWorld::new(),
