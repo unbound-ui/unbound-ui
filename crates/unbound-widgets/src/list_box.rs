@@ -672,7 +672,7 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
                     radii: [LIST_BOX_RADIUS; 4],
                     corner_n: 2.0,
                 })
-                .with_cursor(CursorKind::Pointer)
+                .with_cursor(CursorKind::Default)
         }),
         a11y: Some({
             let mut list_a11y = A11yNode::new(Role::ListBox, "List box", rect)
@@ -723,7 +723,7 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
                 out.with_sub_control(
                     key,
                     HitRegion::new(key, CONTROL_LAYER, u32::from(z) + 1, row)
-                        .with_cursor(CursorKind::Pointer),
+                        .with_cursor(CursorKind::Default),
                     option,
                     true,
                 );

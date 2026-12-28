@@ -5468,7 +5468,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
                 radii: [4.0; 4],
                 corner_n: 2.0,
             })
-            .with_cursor(CursorKind::Pointer)
+            .with_cursor(CursorKind::Default)
     });
     let row_label = options
         .label

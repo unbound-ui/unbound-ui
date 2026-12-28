@@ -55,6 +55,7 @@ pub struct SplitPaneDesc {
     pub snap_to_equal: bool,
     pub top_dead_zone: f32,
     pub show_divider: bool,
+    pub idle_visible: bool,
     pub grip_style: SplitGripStyle,
     pub z: u16,
 }
@@ -74,6 +75,7 @@ impl SplitPaneDesc {
             snap_to_equal: false,
             top_dead_zone: 0.0,
             show_divider: true,
+            idle_visible: true,
             grip_style: SplitGripStyle::Dots,
             z: 400,
         }
@@ -150,6 +152,12 @@ impl SplitPaneDesc {
     #[must_use]
     pub fn with_divider(mut self, show: bool) -> Self {
         self.show_divider = show;
+        self
+    }
+
+    #[must_use]
+    pub fn with_idle_visible(mut self, visible: bool) -> Self {
+        self.idle_visible = visible;
         self
     }
 
@@ -567,7 +575,7 @@ fn draw_split_pane_with_gutter(
     let bar_desc = SplitterBarDesc::new(interactive_gutter, desc.axis)
         .with_align(SplitterLineAlign::Center)
         .with_grip_style(desc.grip_style)
-        .with_idle_visible(true)
+        .with_idle_visible(desc.idle_visible)
         .with_show_divider(desc.show_divider)
         .with_divider_size(desc.divider_size)
         .with_hit_layer(CONTROL_LAYER)
@@ -744,6 +752,12 @@ impl SplitPane {
     #[must_use]
     pub fn with_divider_size(mut self, divider_size: f32) -> Self {
         self.desc = self.desc.with_divider_size(divider_size);
+        self
+    }
+
+    #[must_use]
+    pub fn with_idle_visible(mut self, visible: bool) -> Self {
+        self.desc = self.desc.with_idle_visible(visible);
         self
     }
 

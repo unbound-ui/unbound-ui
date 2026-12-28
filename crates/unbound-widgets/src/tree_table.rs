@@ -663,7 +663,7 @@ pub fn emit_tree_table_with_glyphs(
                 radii: [desc.radius; 4],
                 corner_n: 2.0,
             })
-            .with_cursor(CursorKind::Pointer)
+            .with_cursor(CursorKind::Default)
     });
 
     let mut a11y = A11yNode::new(Role::TreeGrid, "Tree table", rect)
