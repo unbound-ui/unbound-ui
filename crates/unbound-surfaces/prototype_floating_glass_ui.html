@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Unbound-UI 悬浮玻璃样式原型 v2 (10 风格 × 6 间距)</title>
+  <title>Unbound-UI 悬浮玻璃样式原型 v3 (10 结构风格 × 6 底色预设 × 6 间距预设)</title>
   <style>
     :root {
       --accent: #3b82f6;
@@ -11,10 +11,10 @@
       --font-mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Menlo, Consolas, monospace;
       --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 
-      /* 默认间距基线（会被 [data-spacing] 覆盖，所有风格 A-J 严格共用） */
+      /* 默认间距基线（由 [data-spacing] 统一控制，A-J 严格共用） */
       --sp-edge-inset: 24px;
-      --sp-toolbar-top: 66px;
-      --sp-panel-top: 126px;
+      --sp-toolbar-top: 94px;
+      --sp-panel-top: 152px;
       --sp-dock-bottom: 84px;
       --sp-bar-pad: 5px;
       --sp-cluster-pad: 2px;
@@ -45,15 +45,20 @@
       --sp-dock-gap: 10px;
       --sp-dock-w: 284px;
       --sp-thumb-size: 34px;
+
+      /* 默认底色/通透令牌（由独立底色预设统一注入，A-J 严格共用） */
+      --g-bg: rgba(14, 16, 20, 0.74);
+      --g-bg-panel: rgba(14, 16, 20, 0.78);
+      --g-blur: blur(24px) saturate(150%);
     }
 
     /* =====================================================================
-       独立间距 / 距离预设系统（与视觉风格 A-J 完全解耦，切换风格 0px 抖动）
+       轴 1：独立间距 / 距离预设（6 档，与结构风格和底色完全正交）
        ===================================================================== */
     [data-spacing="ultra-compact"] {
       --sp-edge-inset: 12px;
-      --sp-toolbar-top: 58px;
-      --sp-panel-top: 104px;
+      --sp-toolbar-top: 86px;
+      --sp-panel-top: 132px;
       --sp-dock-bottom: 74px;
       --sp-bar-pad: 3px;
       --sp-cluster-pad: 2px;
@@ -88,8 +93,8 @@
 
     [data-spacing="compact"] {
       --sp-edge-inset: 18px;
-      --sp-toolbar-top: 62px;
-      --sp-panel-top: 114px;
+      --sp-toolbar-top: 90px;
+      --sp-panel-top: 142px;
       --sp-dock-bottom: 78px;
       --sp-bar-pad: 4px;
       --sp-cluster-pad: 2px;
@@ -124,8 +129,8 @@
 
     [data-spacing="standard"] {
       --sp-edge-inset: 24px;
-      --sp-toolbar-top: 66px;
-      --sp-panel-top: 126px;
+      --sp-toolbar-top: 94px;
+      --sp-panel-top: 152px;
       --sp-dock-bottom: 84px;
       --sp-bar-pad: 5px;
       --sp-cluster-pad: 2px;
@@ -160,8 +165,8 @@
 
     [data-spacing="relaxed"] {
       --sp-edge-inset: 32px;
-      --sp-toolbar-top: 72px;
-      --sp-panel-top: 138px;
+      --sp-toolbar-top: 98px;
+      --sp-panel-top: 162px;
       --sp-dock-bottom: 90px;
       --sp-bar-pad: 6px;
       --sp-cluster-pad: 2px;
@@ -196,8 +201,8 @@
 
     [data-spacing="airy"] {
       --sp-edge-inset: 42px;
-      --sp-toolbar-top: 78px;
-      --sp-panel-top: 150px;
+      --sp-toolbar-top: 104px;
+      --sp-panel-top: 174px;
       --sp-dock-bottom: 96px;
       --sp-bar-pad: 8px;
       --sp-cluster-pad: 2px;
@@ -232,8 +237,8 @@
 
     [data-spacing="spacious"] {
       --sp-edge-inset: 54px;
-      --sp-toolbar-top: 84px;
-      --sp-panel-top: 164px;
+      --sp-toolbar-top: 110px;
+      --sp-panel-top: 186px;
       --sp-dock-bottom: 102px;
       --sp-bar-pad: 10px;
       --sp-cluster-pad: 2px;
@@ -438,18 +443,22 @@
       font-size: 11px; color: #9ca3af; font-family: var(--font-mono);
     }
 
-    /* 顶部环境与间距控制条 */
+    /* 顶部双排正交控制条（第1行：背景/暗亮/对照；第2行：独立底色预设 + 独立间距预设） */
     .env-bar {
-      position: fixed; top: 12px; left: 14px; right: 14px; z-index: 40;
+      position: fixed; top: 10px; left: 14px; right: 14px; z-index: 40;
+      display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+      pointer-events: none;
+    }
+    .env-row {
       display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
       pointer-events: none;
     }
-    .env-bar > * { pointer-events: auto; }
+    .env-row > * { pointer-events: auto; }
     .env-chip-group {
       display: inline-flex; align-items: center; gap: 2px; padding: 3px;
-      border-radius: 9px; background: rgba(15, 18, 25, 0.80);
+      border-radius: 9px; background: rgba(12, 14, 20, 0.84);
       backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.12);
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.30);
     }
     .env-group-tag {
       font-size: 10.5px; font-weight: 600; color: rgba(255, 255, 255, 0.48);
@@ -463,6 +472,7 @@
     }
     .env-btn:hover { color: #fff; background: rgba(255,255,255,0.08); }
     .env-btn.active { background: rgba(255,255,255,0.18); color: #fff; }
+    .env-btn.tint-active { background: rgba(16, 185, 129, 0.30); color: #d1fae5; }
     .env-btn.spacing-active { background: rgba(59, 130, 246, 0.34); color: #dbeafe; }
     .env-btn.compare-on { background: #ef4444; color: #fff; }
 
@@ -472,307 +482,192 @@
     .glass-surface {
       position: relative;
       transition:
-        background 0.26s var(--ease-out),
-        border-color 0.26s var(--ease-out),
-        border-radius 0.26s var(--ease-out),
-        box-shadow 0.26s var(--ease-out),
-        backdrop-filter 0.26s var(--ease-out),
-        padding 0.24s var(--ease-out),
-        gap 0.24s var(--ease-out),
-        width 0.24s var(--ease-out),
-        min-width 0.24s var(--ease-out),
-        top 0.24s var(--ease-out),
-        right 0.24s var(--ease-out),
-        bottom 0.24s var(--ease-out),
-        left 0.24s var(--ease-out);
+        background 0.24s var(--ease-out),
+        border-color 0.24s var(--ease-out),
+        border-radius 0.24s var(--ease-out),
+        box-shadow 0.24s var(--ease-out),
+        backdrop-filter 0.24s var(--ease-out),
+        padding 0.22s var(--ease-out),
+        gap 0.22s var(--ease-out),
+        width 0.22s var(--ease-out),
+        min-width 0.22s var(--ease-out),
+        top 0.22s var(--ease-out),
+        right 0.22s var(--ease-out),
+        bottom 0.22s var(--ease-out),
+        left 0.22s var(--ease-out);
     }
 
     /* =====================================================================
-       10 套悬浮玻璃风格方案（A–J）—— 纯视觉材质与语义，零间距覆盖
+       轴 3：10 套结构与交互风格（A–J）
+       只控制：圆角、边框/高光、阴影层级、分组形式、选中态与控件语言
+       底色（--g-bg / --g-bg-panel）与模糊（--g-blur）完全由独立「底色预设」驱动！
        ===================================================================== */
 
-    /* A · 光学建筑玻璃 */
-    [data-variant="A"][data-theme="dark"] {
-      --g-bg: rgba(24, 27, 34, 0.66);
-      --g-bg-panel: rgba(22, 25, 32, 0.72);
-      --g-blur: blur(24px) saturate(165%);
-      --g-border: 1px solid rgba(255, 255, 255, 0.12);
-      --g-shadow: 0 18px 42px rgba(0, 0, 0, 0.44), 0 2px 8px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14);
-      --g-bar-radius: 12px; --g-panel-radius: 14px; --g-ctrl-radius: 8px;
-      --g-text: #f3f6fa; --g-text-muted: rgba(235, 241, 250, 0.62); --g-divider: rgba(255, 255, 255, 0.09);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(255, 255, 255, 0.10);
-      --g-ctrl-active-bg: rgba(59, 130, 246, 0.22); --g-ctrl-active-text: #93c5fd; --g-ctrl-active-border: rgba(96, 165, 250, 0.36);
-      --g-well-bg: rgba(255, 255, 255, 0.045); --g-well-border: rgba(255, 255, 255, 0.07);
-      --g-track: rgba(255, 255, 255, 0.14);
-    }
-    [data-variant="A"][data-theme="light"] {
-      --g-bg: rgba(250, 251, 254, 0.72);
-      --g-bg-panel: rgba(250, 251, 254, 0.78);
-      --g-blur: blur(24px) saturate(175%);
-      --g-border: 1px solid rgba(255, 255, 255, 0.72);
-      --g-shadow: 0 14px 36px rgba(15, 23, 42, 0.13), 0 2px 6px rgba(15, 23, 42, 0.07), 0 0 0 1px rgba(15, 23, 42, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.92);
-      --g-bar-radius: 12px; --g-panel-radius: 14px; --g-ctrl-radius: 8px;
-      --g-text: #111827; --g-text-muted: rgba(17, 24, 39, 0.58); --g-divider: rgba(15, 23, 42, 0.09);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(15, 23, 42, 0.065);
-      --g-ctrl-active-bg: rgba(37, 99, 235, 0.13); --g-ctrl-active-text: #1d4ed8; --g-ctrl-active-border: rgba(37, 99, 235, 0.28);
-      --g-well-bg: rgba(15, 23, 42, 0.038); --g-well-border: rgba(15, 23, 42, 0.06);
-      --g-track: rgba(15, 23, 42, 0.13);
-    }
-
-    /* B · 悬浮柔光胶囊 */
-    [data-variant="B"][data-theme="dark"] {
-      --g-bg: rgba(34, 37, 46, 0.56);
-      --g-bg-panel: rgba(30, 33, 42, 0.64);
-      --g-blur: blur(30px) saturate(185%);
-      --g-border: 1px solid rgba(255, 255, 255, 0.15);
-      --g-shadow: 0 22px 52px rgba(0, 0, 0, 0.38), 0 4px 12px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 -1px 0 rgba(255, 255, 255, 0.04);
-      --g-bar-radius: 999px; --g-panel-radius: 20px; --g-ctrl-radius: 999px;
-      --g-text: #f8fafc; --g-text-muted: rgba(241, 245, 249, 0.64); --g-divider: rgba(255, 255, 255, 0.10);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(255, 255, 255, 0.11);
-      --g-ctrl-active-bg: rgba(255, 255, 255, 0.92); --g-ctrl-active-text: #0f172a; --g-ctrl-active-border: transparent;
-      --g-well-bg: rgba(0, 0, 0, 0.22); --g-well-border: rgba(255, 255, 255, 0.06);
-      --g-track: rgba(255, 255, 255, 0.16);
-    }
-    [data-variant="B"][data-theme="light"] {
-      --g-bg: rgba(255, 255, 255, 0.66);
-      --g-bg-panel: rgba(255, 255, 255, 0.74);
-      --g-blur: blur(30px) saturate(190%);
-      --g-border: 1px solid rgba(255, 255, 255, 0.85);
-      --g-shadow: 0 20px 48px rgba(15, 23, 42, 0.12), 0 4px 12px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.06), inset 0 1px 1px rgba(255, 255, 255, 0.95);
-      --g-bar-radius: 999px; --g-panel-radius: 20px; --g-ctrl-radius: 999px;
-      --g-text: #0f172a; --g-text-muted: rgba(15, 23, 42, 0.56); --g-divider: rgba(15, 23, 42, 0.08);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(15, 23, 42, 0.06);
-      --g-ctrl-active-bg: #111827; --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: transparent;
-      --g-well-bg: rgba(15, 23, 42, 0.055); --g-well-border: rgba(15, 23, 42, 0.04);
-      --g-track: rgba(15, 23, 42, 0.12);
-    }
-
-    /* C · 烟熏精密仪表 */
-    [data-variant="C"][data-theme="dark"] {
-      --g-bg: rgba(17, 19, 24, 0.78);
-      --g-bg-panel: rgba(15, 17, 22, 0.82);
-      --g-blur: blur(18px) saturate(140%);
-      --g-border: 1px solid rgba(255, 255, 255, 0.11);
-      --g-shadow: 0 12px 30px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.09);
-      --g-bar-radius: 8px; --g-panel-radius: 10px; --g-ctrl-radius: 5px;
-      --g-text: #eef1f6; --g-text-muted: rgba(203, 213, 225, 0.58); --g-divider: rgba(255, 255, 255, 0.08);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(255, 255, 255, 0.09);
-      --g-ctrl-active-bg: var(--accent); --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: transparent;
-      --g-well-bg: rgba(255, 255, 255, 0.05); --g-well-border: rgba(255, 255, 255, 0.08);
-      --g-track: rgba(255, 255, 255, 0.10);
-    }
-    [data-variant="C"][data-theme="light"] {
-      --g-bg: rgba(244, 246, 250, 0.84);
-      --g-bg-panel: rgba(244, 246, 250, 0.88);
-      --g-blur: blur(18px) saturate(145%);
-      --g-border: 1px solid rgba(15, 23, 42, 0.12);
-      --g-shadow: 0 10px 26px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-      --g-bar-radius: 8px; --g-panel-radius: 10px; --g-ctrl-radius: 5px;
-      --g-text: #0f172a; --g-text-muted: rgba(15, 23, 42, 0.56); --g-divider: rgba(15, 23, 42, 0.10);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(15, 23, 42, 0.07);
-      --g-ctrl-active-bg: var(--accent); --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: transparent;
-      --g-well-bg: rgba(15, 23, 42, 0.05); --g-well-border: rgba(15, 23, 42, 0.09);
-      --g-track: rgba(15, 23, 42, 0.10);
-    }
-
-    /* D · 叠层极简雾玻 */
-    [data-variant="D"][data-theme="dark"] {
-      --g-bg: rgba(36, 39, 46, 0.64);
-      --g-bg-panel: rgba(32, 35, 42, 0.70);
-      --g-blur: blur(26px) saturate(155%);
-      --g-border: 1px solid rgba(255, 255, 255, 0.11);
-      --g-shadow: 0 16px 38px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-      --g-bar-radius: 10px; --g-panel-radius: 12px; --g-ctrl-radius: 6px;
-      --g-text: #f3f4f6; --g-text-muted: rgba(243, 244, 246, 0.64); --g-divider: rgba(255, 255, 255, 0.08);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(255, 255, 255, 0.08);
-      --g-ctrl-active-bg: rgba(255, 255, 255, 0.10); --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: transparent;
-      --g-well-bg: rgba(255, 255, 255, 0.045); --g-well-border: rgba(255, 255, 255, 0.06);
-      --g-track: rgba(255, 255, 255, 0.15);
-    }
-    [data-variant="D"][data-theme="light"] {
-      --g-bg: rgba(249, 249, 251, 0.76);
-      --g-bg-panel: rgba(247, 248, 251, 0.80);
-      --g-blur: blur(26px) saturate(165%);
-      --g-border: 1px solid rgba(0, 0, 0, 0.08);
-      --g-shadow: 0 14px 34px rgba(0, 0, 0, 0.11), 0 2px 5px rgba(0, 0, 0, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.88);
-      --g-bar-radius: 10px; --g-panel-radius: 12px; --g-ctrl-radius: 6px;
-      --g-text: #1b1b1f; --g-text-muted: rgba(27, 27, 31, 0.60); --g-divider: rgba(0, 0, 0, 0.075);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(0, 0, 0, 0.048);
-      --g-ctrl-active-bg: rgba(0, 0, 0, 0.065); --g-ctrl-active-text: #111827; --g-ctrl-active-border: transparent;
-      --g-well-bg: rgba(255, 255, 255, 0.55); --g-well-border: rgba(0, 0, 0, 0.06);
-      --g-track: rgba(0, 0, 0, 0.14);
-    }
-
-    /* E · 极薄毛玻璃（丝滑漫反射） */
-    [data-variant="E"][data-theme="dark"] {
-      --g-bg: rgba(38, 41, 47, 0.60);
-      --g-bg-panel: rgba(35, 38, 44, 0.66);
-      --g-blur: blur(36px) saturate(128%);
-      --g-border: 1px solid rgba(255, 255, 255, 0.07);
-      --g-shadow: 0 20px 54px rgba(0, 0, 0, 0.34), 0 2px 10px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-      --g-bar-radius: 14px; --g-panel-radius: 16px; --g-ctrl-radius: 9px;
-      --g-text: #f1f3f5; --g-text-muted: rgba(226, 232, 240, 0.58); --g-divider: rgba(255, 255, 255, 0.065);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(255, 255, 255, 0.075);
-      --g-ctrl-active-bg: rgba(255, 255, 255, 0.14); --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: transparent;
-      --g-well-bg: rgba(255, 255, 255, 0.04); --g-well-border: transparent;
-      --g-track: rgba(255, 255, 255, 0.14);
-    }
-    [data-variant="E"][data-theme="light"] {
-      --g-bg: rgba(247, 248, 250, 0.70);
-      --g-bg-panel: rgba(246, 247, 249, 0.76);
-      --g-blur: blur(36px) saturate(130%);
-      --g-border: 1px solid rgba(15, 23, 42, 0.06);
-      --g-shadow: 0 18px 46px rgba(15, 23, 42, 0.10), 0 2px 8px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.85);
-      --g-bar-radius: 14px; --g-panel-radius: 16px; --g-ctrl-radius: 9px;
-      --g-text: #181a1f; --g-text-muted: rgba(24, 26, 31, 0.54); --g-divider: rgba(15, 23, 42, 0.065);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(15, 23, 42, 0.05);
-      --g-ctrl-active-bg: rgba(15, 23, 42, 0.09); --g-ctrl-active-text: #0f172a; --g-ctrl-active-border: transparent;
-      --g-well-bg: rgba(15, 23, 42, 0.035); --g-well-border: transparent;
-      --g-track: rgba(15, 23, 42, 0.12);
-    }
-
-    /* F · 棱面微雕玻璃（精细双轨描边） */
-    [data-variant="F"][data-theme="dark"] {
-      --g-bg: rgba(22, 25, 31, 0.68);
-      --g-bg-panel: rgba(20, 23, 29, 0.74);
-      --g-blur: blur(22px) saturate(155%);
-      --g-border: 1px solid rgba(255, 255, 255, 0.16);
-      --g-shadow: 0 16px 38px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(0, 0, 0, 0.62), inset 0 0 0 1px rgba(255, 255, 255, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.18);
-      --g-bar-radius: 10px; --g-panel-radius: 12px; --g-ctrl-radius: 7px;
-      --g-text: #f3f6fb; --g-text-muted: rgba(214, 224, 238, 0.60); --g-divider: rgba(255, 255, 255, 0.11);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(255, 255, 255, 0.07);
-      --g-ctrl-active-bg: rgba(255, 255, 255, 0.11); --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: rgba(255, 255, 255, 0.24);
-      --g-well-bg: rgba(0, 0, 0, 0.18); --g-well-border: rgba(255, 255, 255, 0.10);
-      --g-track: rgba(255, 255, 255, 0.15);
-    }
-    [data-variant="F"][data-theme="light"] {
-      --g-bg: rgba(250, 251, 253, 0.75);
-      --g-bg-panel: rgba(248, 250, 253, 0.81);
-      --g-blur: blur(22px) saturate(160%);
-      --g-border: 1px solid rgba(15, 23, 42, 0.14);
-      --g-shadow: 0 14px 34px rgba(15, 23, 42, 0.13), 0 0 0 1px rgba(255, 255, 255, 0.65), inset 0 0 0 1px rgba(255, 255, 255, 0.85), inset 0 1px 0 rgba(255, 255, 255, 1);
-      --g-bar-radius: 10px; --g-panel-radius: 12px; --g-ctrl-radius: 7px;
-      --g-text: #101622; --g-text-muted: rgba(16, 22, 34, 0.58); --g-divider: rgba(15, 23, 42, 0.10);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(15, 23, 42, 0.055);
-      --g-ctrl-active-bg: rgba(255, 255, 255, 0.72); --g-ctrl-active-text: #0f172a; --g-ctrl-active-border: rgba(15, 23, 42, 0.18);
-      --g-well-bg: rgba(15, 23, 42, 0.04); --g-well-border: rgba(15, 23, 42, 0.10);
-      --g-track: rgba(15, 23, 42, 0.14);
-    }
-
-    /* G · 暖调亚克力（温润纸感雾玻） */
-    [data-variant="G"][data-theme="dark"] {
-      --g-bg: rgba(34, 31, 28, 0.70);
-      --g-bg-panel: rgba(31, 28, 25, 0.76);
-      --g-blur: blur(26px) saturate(145%);
-      --g-border: 1px solid rgba(255, 245, 232, 0.12);
-      --g-shadow: 0 18px 44px rgba(12, 9, 6, 0.44), 0 2px 8px rgba(12, 9, 6, 0.24), inset 0 1px 0 rgba(255, 244, 228, 0.13);
-      --g-bar-radius: 14px; --g-panel-radius: 16px; --g-ctrl-radius: 9px;
-      --g-text: #f7f4ef; --g-text-muted: rgba(242, 235, 225, 0.62); --g-divider: rgba(255, 244, 228, 0.09);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(255, 244, 228, 0.09);
-      --g-ctrl-active-bg: rgba(255, 241, 224, 0.16); --g-ctrl-active-text: #fffaf2; --g-ctrl-active-border: rgba(255, 235, 208, 0.22);
-      --g-well-bg: rgba(255, 244, 228, 0.045); --g-well-border: rgba(255, 244, 228, 0.07);
-      --g-track: rgba(255, 244, 228, 0.16);
-    }
-    [data-variant="G"][data-theme="light"] {
-      --g-bg: rgba(252, 249, 244, 0.78);
-      --g-bg-panel: rgba(251, 248, 242, 0.84);
-      --g-blur: blur(26px) saturate(150%);
-      --g-border: 1px solid rgba(120, 104, 86, 0.14);
-      --g-shadow: 0 16px 38px rgba(45, 36, 26, 0.11), 0 2px 6px rgba(45, 36, 26, 0.06), inset 0 1px 0 rgba(255, 253, 249, 0.94);
-      --g-bar-radius: 14px; --g-panel-radius: 16px; --g-ctrl-radius: 9px;
-      --g-text: #221e1a; --g-text-muted: rgba(48, 41, 34, 0.58); --g-divider: rgba(96, 82, 66, 0.10);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(96, 82, 66, 0.065);
-      --g-ctrl-active-bg: rgba(96, 82, 66, 0.12); --g-ctrl-active-text: #1c1814; --g-ctrl-active-border: rgba(96, 82, 66, 0.18);
-      --g-well-bg: rgba(120, 104, 86, 0.05); --g-well-border: rgba(120, 104, 86, 0.08);
-      --g-track: rgba(96, 82, 66, 0.15);
-    }
-
-    /* H · 清透空气玻璃（低遮挡轻盈透视） */
-    [data-variant="H"][data-theme="dark"] {
-      --g-bg: rgba(18, 22, 30, 0.46);
-      --g-bg-panel: rgba(18, 22, 30, 0.52);
-      --g-blur: blur(16px) saturate(175%);
-      --g-border: 1px solid rgba(255, 255, 255, 0.18);
-      --g-shadow: 0 16px 40px rgba(0, 0, 0, 0.34), 0 2px 8px rgba(0, 0, 0, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.22);
-      --g-bar-radius: 12px; --g-panel-radius: 14px; --g-ctrl-radius: 8px;
-      --g-text: #ffffff; --g-text-muted: rgba(241, 245, 249, 0.74); --g-divider: rgba(255, 255, 255, 0.14);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(255, 255, 255, 0.14);
-      --g-ctrl-active-bg: rgba(59, 130, 246, 0.32); --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: rgba(147, 197, 253, 0.48);
-      --g-well-bg: rgba(255, 255, 255, 0.06); --g-well-border: rgba(255, 255, 255, 0.12);
-      --g-track: rgba(255, 255, 255, 0.22);
-    }
-    [data-variant="H"][data-theme="light"] {
-      --g-bg: rgba(255, 255, 255, 0.54);
-      --g-bg-panel: rgba(255, 255, 255, 0.60);
-      --g-blur: blur(16px) saturate(180%);
-      --g-border: 1px solid rgba(15, 23, 42, 0.15);
-      --g-shadow: 0 14px 36px rgba(15, 23, 42, 0.11), 0 2px 6px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.92);
-      --g-bar-radius: 12px; --g-panel-radius: 14px; --g-ctrl-radius: 8px;
-      --g-text: #0b1120; --g-text-muted: rgba(15, 23, 42, 0.68); --g-divider: rgba(15, 23, 42, 0.12);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(15, 23, 42, 0.08);
-      --g-ctrl-active-bg: rgba(37, 99, 235, 0.16); --g-ctrl-active-text: #1d4ed8; --g-ctrl-active-border: rgba(37, 99, 235, 0.36);
-      --g-well-bg: rgba(255, 255, 255, 0.38); --g-well-border: rgba(15, 23, 42, 0.11);
-      --g-track: rgba(15, 23, 42, 0.18);
-    }
-
-    /* I · 悬浮无界墨玻（深邃低反光） */
-    [data-variant="I"][data-theme="dark"] {
-      --g-bg: rgba(18, 20, 24, 0.84);
-      --g-bg-panel: rgba(16, 18, 22, 0.88);
-      --g-blur: blur(20px) saturate(112%);
-      --g-border: 1px solid rgba(255, 255, 255, 0.085);
-      --g-shadow: 0 18px 46px rgba(0, 0, 0, 0.58), 0 2px 8px rgba(0, 0, 0, 0.36);
-      --g-bar-radius: 9px; --g-panel-radius: 11px; --g-ctrl-radius: 6px;
-      --g-text: #eceff4; --g-text-muted: rgba(196, 204, 216, 0.56); --g-divider: rgba(255, 255, 255, 0.075);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(255, 255, 255, 0.075);
-      --g-ctrl-active-bg: rgba(255, 255, 255, 0.90); --g-ctrl-active-text: #111318; --g-ctrl-active-border: transparent;
-      --g-well-bg: rgba(255, 255, 255, 0.04); --g-well-border: rgba(255, 255, 255, 0.065);
-      --g-track: rgba(255, 255, 255, 0.13);
-    }
-    [data-variant="I"][data-theme="light"] {
-      --g-bg: rgba(246, 247, 249, 0.88);
-      --g-bg-panel: rgba(245, 246, 248, 0.91);
-      --g-blur: blur(20px) saturate(112%);
-      --g-border: 1px solid rgba(15, 23, 42, 0.10);
-      --g-shadow: 0 14px 36px rgba(15, 23, 42, 0.13), 0 2px 6px rgba(15, 23, 42, 0.07);
-      --g-bar-radius: 9px; --g-panel-radius: 11px; --g-ctrl-radius: 6px;
-      --g-text: #14171f; --g-text-muted: rgba(20, 23, 31, 0.56); --g-divider: rgba(15, 23, 42, 0.085);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(15, 23, 42, 0.06);
-      --g-ctrl-active-bg: #181c24; --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: transparent;
-      --g-well-bg: rgba(15, 23, 42, 0.04); --g-well-border: rgba(15, 23, 42, 0.075);
-      --g-track: rgba(15, 23, 42, 0.13);
-    }
-
-    /* J · 渐变天光玻璃（顶部微光阶梯） */
-    [data-variant="J"][data-theme="dark"] {
-      --g-bg: linear-gradient(180deg, rgba(44, 50, 64, 0.70) 0%, rgba(22, 25, 34, 0.66) 100%);
-      --g-bg-panel: linear-gradient(180deg, rgba(40, 46, 60, 0.76) 0%, rgba(20, 23, 31, 0.72) 100%);
-      --g-blur: blur(28px) saturate(160%);
-      --g-border: 1px solid rgba(255, 255, 255, 0.14);
-      --g-shadow: 0 20px 48px rgba(0, 0, 0, 0.44), 0 3px 10px rgba(0, 0, 0, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.22);
-      --g-bar-radius: 13px; --g-panel-radius: 16px; --g-ctrl-radius: 8px;
-      --g-text: #f5f7fb; --g-text-muted: rgba(226, 232, 240, 0.62); --g-divider: rgba(255, 255, 255, 0.10);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(255, 255, 255, 0.09);
-      --g-ctrl-active-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.10) 100%);
-      --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: rgba(255, 255, 255, 0.20);
-      --g-well-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0.025) 100%);
+    /* 通用主题文字与基础控件变量 */
+    [data-theme="dark"] {
+      --g-text: #f4f6fa;
+      --g-text-muted: rgba(228, 234, 244, 0.64);
+      --g-divider: rgba(255, 255, 255, 0.10);
+      --g-ctrl-bg: transparent;
+      --g-ctrl-border: transparent;
+      --g-ctrl-hover: rgba(255, 255, 255, 0.10);
+      --g-well-bg: rgba(255, 255, 255, 0.05);
       --g-well-border: rgba(255, 255, 255, 0.08);
       --g-track: rgba(255, 255, 255, 0.16);
     }
-    [data-variant="J"][data-theme="light"] {
-      --g-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.84) 0%, rgba(242, 245, 250, 0.72) 100%);
-      --g-bg-panel: linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(240, 244, 250, 0.78) 100%);
-      --g-blur: blur(28px) saturate(165%);
-      --g-border: 1px solid rgba(255, 255, 255, 0.82);
-      --g-shadow: 0 18px 42px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    [data-theme="light"] {
+      --g-text: #101520;
+      --g-text-muted: rgba(16, 21, 32, 0.60);
+      --g-divider: rgba(15, 23, 42, 0.10);
+      --g-ctrl-bg: transparent;
+      --g-ctrl-border: transparent;
+      --g-ctrl-hover: rgba(15, 23, 42, 0.065);
+      --g-well-bg: rgba(15, 23, 42, 0.045);
+      --g-well-border: rgba(15, 23, 42, 0.08);
+      --g-track: rgba(15, 23, 42, 0.15);
+    }
+
+    /* A · 光学建筑玻璃（中圆角 + 外暗切边 + 顶 1px 微高光 + 轻主题选中） */
+    [data-variant="A"][data-theme="dark"] {
+      --g-border: 1px solid rgba(255, 255, 255, 0.13);
+      --g-shadow: 0 18px 42px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.30), 0 0 0 1px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+      --g-bar-radius: 12px; --g-panel-radius: 14px; --g-ctrl-radius: 8px;
+      --g-ctrl-active-bg: rgba(59, 130, 246, 0.24); --g-ctrl-active-text: #93c5fd; --g-ctrl-active-border: rgba(96, 165, 250, 0.38);
+    }
+    [data-variant="A"][data-theme="light"] {
+      --g-border: 1px solid rgba(255, 255, 255, 0.78);
+      --g-shadow: 0 14px 36px rgba(15, 23, 42, 0.13), 0 2px 6px rgba(15, 23, 42, 0.07), 0 0 0 1px rgba(15, 23, 42, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+      --g-bar-radius: 12px; --g-panel-radius: 14px; --g-ctrl-radius: 8px;
+      --g-ctrl-active-bg: rgba(37, 99, 235, 0.14); --g-ctrl-active-text: #1d4ed8; --g-ctrl-active-border: rgba(37, 99, 235, 0.30);
+    }
+
+    /* B · 悬浮柔光胶囊（全圆角胶囊 + 内嵌胶囊槽 + 高对比纯色浮块） */
+    [data-variant="B"][data-theme="dark"] {
+      --g-border: 1px solid rgba(255, 255, 255, 0.15);
+      --g-shadow: 0 22px 52px rgba(0, 0, 0, 0.42), 0 4px 12px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.17);
+      --g-bar-radius: 999px; --g-panel-radius: 20px; --g-ctrl-radius: 999px;
+      --g-ctrl-active-bg: rgba(255, 255, 255, 0.94); --g-ctrl-active-text: #0f172a; --g-ctrl-active-border: transparent;
+      --g-well-bg: rgba(0, 0, 0, 0.24); --g-well-border: rgba(255, 255, 255, 0.07);
+    }
+    [data-variant="B"][data-theme="light"] {
+      --g-border: 1px solid rgba(255, 255, 255, 0.88);
+      --g-shadow: 0 20px 48px rgba(15, 23, 42, 0.12), 0 4px 12px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.07), inset 0 1px 1px rgba(255, 255, 255, 0.96);
+      --g-bar-radius: 999px; --g-panel-radius: 20px; --g-ctrl-radius: 999px;
+      --g-ctrl-active-bg: #111827; --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: transparent;
+      --g-well-bg: rgba(15, 23, 42, 0.055); --g-well-border: rgba(15, 23, 42, 0.06);
+    }
+
+    /* C · 精密仪表（利落小圆角 + 硬朗外框 + 实心主题选中 + Scrub 滑块） */
+    [data-variant="C"][data-theme="dark"] {
+      --g-border: 1px solid rgba(255, 255, 255, 0.13);
+      --g-shadow: 0 12px 30px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+      --g-bar-radius: 8px; --g-panel-radius: 10px; --g-ctrl-radius: 5px;
+      --g-ctrl-active-bg: var(--accent); --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: transparent;
+    }
+    [data-variant="C"][data-theme="light"] {
+      --g-border: 1px solid rgba(15, 23, 42, 0.14);
+      --g-shadow: 0 10px 26px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+      --g-bar-radius: 8px; --g-panel-radius: 10px; --g-ctrl-radius: 5px;
+      --g-ctrl-active-bg: var(--accent); --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: transparent;
+    }
+
+    /* D · 叠层托盘 + Fluent 指示条（柔和圆角 + 内嵌分组托盘 + 底部 Accent 指示条） */
+    [data-variant="D"][data-theme="dark"] {
+      --g-border: 1px solid rgba(255, 255, 255, 0.12);
+      --g-shadow: 0 16px 38px rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      --g-bar-radius: 10px; --g-panel-radius: 12px; --g-ctrl-radius: 6px;
+      --g-ctrl-active-bg: rgba(255, 255, 255, 0.11); --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: transparent;
+    }
+    [data-variant="D"][data-theme="light"] {
+      --g-border: 1px solid rgba(15, 23, 42, 0.10);
+      --g-shadow: 0 14px 34px rgba(0, 0, 0, 0.11), 0 2px 5px rgba(0, 0, 0, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.90);
+      --g-bar-radius: 10px; --g-panel-radius: 12px; --g-ctrl-radius: 6px;
+      --g-ctrl-active-bg: rgba(15, 23, 42, 0.075); --g-ctrl-active-text: #0f172a; --g-ctrl-active-border: transparent;
+      --g-well-bg: rgba(255, 255, 255, 0.62); --g-well-border: rgba(15, 23, 42, 0.07);
+    }
+
+    /* E · 柔边微纹理（大中圆角 + 弱边框漫反射 + 极细磨砂纹理 + 无框中性选中） */
+    [data-variant="E"][data-theme="dark"] {
+      --g-border: 1px solid rgba(255, 255, 255, 0.075);
+      --g-shadow: 0 20px 54px rgba(0, 0, 0, 0.38), 0 2px 10px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      --g-bar-radius: 14px; --g-panel-radius: 16px; --g-ctrl-radius: 9px;
+      --g-ctrl-active-bg: rgba(255, 255, 255, 0.15); --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: transparent;
+    }
+    [data-variant="E"][data-theme="light"] {
+      --g-border: 1px solid rgba(15, 23, 42, 0.07);
+      --g-shadow: 0 18px 46px rgba(15, 23, 42, 0.11), 0 2px 8px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.90);
+      --g-bar-radius: 14px; --g-panel-radius: 16px; --g-ctrl-radius: 9px;
+      --g-ctrl-active-bg: rgba(15, 23, 42, 0.095); --g-ctrl-active-text: #0f172a; --g-ctrl-active-border: transparent;
+    }
+
+    /* F · 棱面微雕双轨（外暗线 + 四周 1px 微光内环 + 悬停显边 + 细框选中） */
+    [data-variant="F"][data-theme="dark"] {
+      --g-border: 1px solid rgba(255, 255, 255, 0.17);
+      --g-shadow: 0 16px 38px rgba(0, 0, 0, 0.50), 0 0 0 1px rgba(0, 0, 0, 0.65), inset 0 0 0 1px rgba(255, 255, 255, 0.075), inset 0 1px 0 rgba(255, 255, 255, 0.19);
+      --g-bar-radius: 10px; --g-panel-radius: 12px; --g-ctrl-radius: 7px;
+      --g-ctrl-active-bg: rgba(255, 255, 255, 0.12); --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: rgba(255, 255, 255, 0.26);
+    }
+    [data-variant="F"][data-theme="light"] {
+      --g-border: 1px solid rgba(15, 23, 42, 0.16);
+      --g-shadow: 0 14px 34px rgba(15, 23, 42, 0.13), 0 0 0 1px rgba(255, 255, 255, 0.70), inset 0 0 0 1px rgba(255, 255, 255, 0.88), inset 0 1px 0 rgba(255, 255, 255, 1);
+      --g-bar-radius: 10px; --g-panel-radius: 12px; --g-ctrl-radius: 7px;
+      --g-ctrl-active-bg: rgba(255, 255, 255, 0.78); --g-ctrl-active-text: #0f172a; --g-ctrl-active-border: rgba(15, 23, 42, 0.20);
+    }
+
+    /* G · 柔圆卡片分组（14/16px 大圆角 + 独立卡片托盘分组 + 轻边选中） */
+    [data-variant="G"][data-theme="dark"] {
+      --g-border: 1px solid rgba(255, 255, 255, 0.12);
+      --g-shadow: 0 18px 44px rgba(0, 0, 0, 0.44), 0 2px 8px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      --g-bar-radius: 14px; --g-panel-radius: 16px; --g-ctrl-radius: 9px;
+      --g-ctrl-active-bg: rgba(255, 255, 255, 0.14); --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: rgba(255, 255, 255, 0.20);
+    }
+    [data-variant="G"][data-theme="light"] {
+      --g-border: 1px solid rgba(15, 23, 42, 0.11);
+      --g-shadow: 0 16px 38px rgba(15, 23, 42, 0.11), 0 2px 6px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.94);
+      --g-bar-radius: 14px; --g-panel-radius: 16px; --g-ctrl-radius: 9px;
+      --g-ctrl-active-bg: rgba(15, 23, 42, 0.10); --g-ctrl-active-text: #0f172a; --g-ctrl-active-border: rgba(15, 23, 42, 0.16);
+    }
+
+    /* H · 锐利轮廓镀膜（清晰 1px 亮轮廓 + 无底托透明分组 + 半透强调细框 + 暗底护读阴影） */
+    [data-variant="H"][data-theme="dark"] {
+      --g-border: 1px solid rgba(255, 255, 255, 0.22);
+      --g-shadow: 0 16px 40px rgba(0, 0, 0, 0.40), 0 2px 8px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+      --g-bar-radius: 12px; --g-panel-radius: 14px; --g-ctrl-radius: 8px;
+      --g-ctrl-active-bg: rgba(59, 130, 246, 0.30); --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: rgba(147, 197, 253, 0.52);
+    }
+    [data-variant="H"][data-theme="light"] {
+      --g-border: 1px solid rgba(15, 23, 42, 0.18);
+      --g-shadow: 0 14px 36px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.94);
+      --g-bar-radius: 12px; --g-panel-radius: 14px; --g-ctrl-radius: 8px;
+      --g-ctrl-active-bg: rgba(37, 99, 235, 0.16); --g-ctrl-active-text: #1d4ed8; --g-ctrl-active-border: rgba(37, 99, 235, 0.38);
+    }
+
+    /* I · 哑光无反光（利落小中圆角 + 零高光细边 + 沉稳接地阴影 + 黑白高反差实心选中） */
+    [data-variant="I"][data-theme="dark"] {
+      --g-border: 1px solid rgba(255, 255, 255, 0.09);
+      --g-shadow: 0 18px 46px rgba(0, 0, 0, 0.58), 0 2px 8px rgba(0, 0, 0, 0.38);
+      --g-bar-radius: 9px; --g-panel-radius: 11px; --g-ctrl-radius: 6px;
+      --g-ctrl-active-bg: rgba(255, 255, 255, 0.92); --g-ctrl-active-text: #0f1218; --g-ctrl-active-border: transparent;
+    }
+    [data-variant="I"][data-theme="light"] {
+      --g-border: 1px solid rgba(15, 23, 42, 0.11);
+      --g-shadow: 0 14px 36px rgba(15, 23, 42, 0.13), 0 2px 6px rgba(15, 23, 42, 0.07);
+      --g-bar-radius: 9px; --g-panel-radius: 11px; --g-ctrl-radius: 6px;
+      --g-ctrl-active-bg: #141820; --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: transparent;
+    }
+
+    /* J · 微浮卡片态（纯色无渐变，靠柔和双层投影 + 托盘内分组 + 立体微浮选中块建立层次） */
+    [data-variant="J"][data-theme="dark"] {
+      --g-border: 1px solid rgba(255, 255, 255, 0.14);
+      --g-shadow: 0 22px 50px rgba(0, 0, 0, 0.48), 0 4px 12px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.20);
       --g-bar-radius: 13px; --g-panel-radius: 16px; --g-ctrl-radius: 8px;
-      --g-text: #111827; --g-text-muted: rgba(17, 24, 39, 0.58); --g-divider: rgba(15, 23, 42, 0.09);
-      --g-ctrl-bg: transparent; --g-ctrl-border: transparent; --g-ctrl-hover: rgba(15, 23, 42, 0.06);
-      --g-ctrl-active-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.95) 0%, rgba(241, 245, 249, 0.85) 100%);
-      --g-ctrl-active-text: #0f172a; --g-ctrl-active-border: rgba(15, 23, 42, 0.12);
-      --g-well-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.55) 0%, rgba(241, 245, 249, 0.35) 100%);
-      --g-well-border: rgba(15, 23, 42, 0.07);
-      --g-track: rgba(15, 23, 42, 0.14);
+      --g-ctrl-active-bg: rgba(255, 255, 255, 0.17); --g-ctrl-active-text: #ffffff; --g-ctrl-active-border: rgba(255, 255, 255, 0.24);
+    }
+    [data-variant="J"][data-theme="light"] {
+      --g-border: 1px solid rgba(255, 255, 255, 0.86);
+      --g-shadow: 0 18px 42px rgba(15, 23, 42, 0.13), 0 3px 10px rgba(15, 23, 42, 0.07), 0 0 0 1px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 1);
+      --g-bar-radius: 13px; --g-panel-radius: 16px; --g-ctrl-radius: 8px;
+      --g-ctrl-active-bg: rgba(255, 255, 255, 0.94); --g-ctrl-active-text: #0f172a; --g-ctrl-active-border: rgba(15, 23, 42, 0.13);
     }
 
     /* 对照基准：原版未改造 Fluent 固定控件 */
@@ -795,24 +690,24 @@
       --g-well-bg: #ffffff; --g-well-border: rgba(0, 0, 0, 0.12);
     }
 
-    /* 方案 E 专属微绒面漫反射纹理（纯视觉叠加，不影响布局） */
+    /* 方案 E 微绒面漫反射纹理（纯表面微粒叠加） */
     [data-variant="E"][data-compare="false"] .glass-surface::before {
       content: "";
       position: absolute;
       inset: 0;
       border-radius: inherit;
       pointer-events: none;
-      opacity: 0.032;
+      opacity: 0.028;
       background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
     }
 
-    /* 方案 H 暗色清透玻璃加极轻文字护读阴影 */
+    /* 方案 H 暗色护读微阴影 */
     [data-variant="H"][data-theme="dark"][data-compare="false"] .glass-surface {
-      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.32);
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.36);
     }
 
     /* =====================================================================
-       悬浮工具栏（几何与间距 100% 绑定 --sp-*）
+       悬浮工具栏
        ===================================================================== */
     .floating-toolbar {
       position: fixed;
@@ -854,7 +749,6 @@
       flex-shrink: 0;
       transition: background 0.2s, margin 0.24s var(--ease-out), height 0.24s var(--ease-out);
     }
-    /* 保持占位不隐藏，避免 B 方案宽度跳动 */
     [data-variant="B"][data-compare="false"] .tool-sep {
       background: transparent;
     }
@@ -879,17 +773,13 @@
       font-family: inherit;
       white-space: nowrap;
     }
-    .tool-btn.icon-only {
-      padding: 0;
-    }
+    .tool-btn.icon-only { padding: 0; }
     .tool-btn svg {
       width: 15px; height: 15px; stroke: currentColor; fill: none;
       stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0;
     }
     .tool-btn:hover { background: var(--g-ctrl-hover); }
-    [data-variant="F"][data-compare="false"] .tool-btn:hover {
-      border-color: var(--g-divider);
-    }
+    [data-variant="F"][data-compare="false"] .tool-btn:hover { border-color: var(--g-divider); }
     .tool-btn.active {
       background: var(--g-ctrl-active-bg);
       color: var(--g-ctrl-active-text);
@@ -901,14 +791,14 @@
     }
     [data-variant="B"][data-compare="false"] .tool-btn.active,
     [data-variant="J"][data-compare="false"] .tool-btn.active {
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
     }
 
     .toolbar-popover {
       position: absolute;
       top: calc(100% + var(--sp-popover-offset));
       right: 0;
-      width: 212px;
+      width: 228px;
       padding: var(--sp-popover-pad);
       background: var(--g-bg-panel);
       backdrop-filter: var(--g-blur);
@@ -934,7 +824,7 @@
     .pop-item span.shortcut { font-family: var(--font-mono); font-size: 10.5px; color: var(--g-text-muted); }
 
     /* =====================================================================
-       悬浮属性面板（所有方案共用完全一致的 Padding / Gap / 宽高）
+       悬浮属性面板
        ===================================================================== */
     .floating-panel {
       position: fixed;
@@ -972,7 +862,6 @@
       gap: var(--sp-section-gap);
       transition: padding 0.24s var(--ease-out), gap 0.24s var(--ease-out);
     }
-    /* 统一 padding 与 border 占位，切换“托盘分组”与“平铺分隔”方案时高度 0px 变化 */
     .panel-section {
       position: relative;
       display: flex;
@@ -984,7 +873,6 @@
       background: transparent;
       transition: background 0.24s var(--ease-out), border-color 0.24s var(--ease-out), border-radius 0.24s var(--ease-out), padding 0.24s var(--ease-out), gap 0.24s var(--ease-out);
     }
-    /* 托盘式内分组：B、D、G、J、以及对照模式 */
     [data-variant="B"][data-compare="false"] .panel-section,
     [data-variant="D"][data-compare="false"] .panel-section,
     [data-variant="G"][data-compare="false"] .panel-section,
@@ -993,7 +881,6 @@
       background: var(--g-well-bg);
       border-color: var(--g-well-border);
     }
-    /* 平铺分隔式内分组：A、C、E、F、H、I（用绝对定位细线，不占任何额外高度） */
     [data-variant="A"][data-compare="false"] .panel-section + .panel-section::before,
     [data-variant="C"][data-compare="false"] .panel-section + .panel-section::before,
     [data-variant="E"][data-compare="false"] .panel-section + .panel-section::before,
@@ -1051,7 +938,6 @@
       background: #ffffff; border: 2px solid var(--accent); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); transition: transform 0.12s;
     }
     .range-input::-webkit-slider-thumb:hover { transform: scale(1.15); }
-    /* 方案 C 的 Scrub 滑块严格复用相同 --sp-range-h，零高度偏移 */
     [data-variant="C"][data-compare="false"] .range-input {
       height: calc(var(--sp-range-h) - 2px);
       border-radius: 5px;
@@ -1119,20 +1005,20 @@
     .dock-progress-fill { height: 100%; width: 44%; background: var(--accent); border-radius: 99px; transition: width 0.25s linear; }
 
     /* =====================================================================
-       右下角规格卡片（同步展示当前风格与间距 Token）
+       右下角三轴 Token 说明卡
        ===================================================================== */
     .spec-card {
       position: fixed;
       bottom: var(--sp-dock-bottom);
       right: var(--sp-edge-inset);
       width: var(--sp-panel-w);
-      background: rgba(13, 16, 23, 0.86);
+      background: rgba(11, 13, 18, 0.88);
       backdrop-filter: blur(14px);
       border: 1px solid rgba(255, 255, 255, 0.13);
       border-radius: 12px;
       color: #e5e7eb;
       font-size: 11.5px;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.44);
       overflow: hidden;
       z-index: 30;
       transition: right 0.24s var(--ease-out), bottom 0.24s var(--ease-out), width 0.24s var(--ease-out);
@@ -1142,12 +1028,12 @@
     .spec-body { padding: 9px 12px 11px; display: flex; flex-direction: column; gap: 6px; }
     .spec-card.collapsed .spec-body { display: none; }
     .spec-desc { color: rgba(229, 231, 235, 0.78); line-height: 1.5; margin-bottom: 2px; }
-    .spec-grid { display: grid; grid-template-columns: 72px 1fr; gap: 4px 8px; font-family: var(--font-mono); font-size: 10.5px; }
+    .spec-grid { display: grid; grid-template-columns: 70px 1fr; gap: 4px 8px; font-family: var(--font-mono); font-size: 10.5px; }
     .spec-k { color: #94a3b8; }
     .spec-v { color: #f8fafc; }
 
     /* =====================================================================
-       底部原型切换栏（支持 10 套方案 A–J 直达）
+       底部 10 套结构风格切换栏
        ===================================================================== */
     .proto-switcher {
       position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 60;
@@ -1181,8 +1067,8 @@
     .proto-letter-btn.active { background: #ffffff; color: #090b10; }
 
     .proto-toast {
-      position: fixed; top: 14px; right: 16px; z-index: 70; padding: 8px 14px; border-radius: 9px;
-      background: rgba(15, 23, 42, 0.92); color: #fff; border: 1px solid rgba(255, 255, 255, 0.14);
+      position: fixed; top: 12px; right: 16px; z-index: 70; padding: 8px 14px; border-radius: 9px;
+      background: rgba(12, 15, 22, 0.94); color: #fff; border: 1px solid rgba(255, 255, 255, 0.14);
       font-size: 12px; opacity: 0; transform: translateY(-6px); pointer-events: none; transition: opacity 0.2s, transform 0.2s;
     }
     .proto-toast.show { opacity: 1; transform: translateY(0); }
@@ -1199,7 +1085,7 @@
     }
   </style>
 </head>
-<body data-variant="A" data-spacing="standard" data-theme="dark" data-compare="false">
+<body data-variant="A" data-tint="obsidian" data-spacing="standard" data-theme="dark" data-compare="false">
   <div id="stage">
     <div class="stage-layer stage-viewport active" data-stage="viewport">
       <div class="grid-bg"></div>
@@ -1259,11 +1145,11 @@
       </svg>
       <div class="node-mock" style="left:100px;top:186px;">
         <div class="node-mock-head"><span class="node-dot" style="background:#60a5fa;"></span>Backdrop Pass</div>
-        <div class="node-mock-body"><div>blur_radius: 24.0</div><div>saturate: 1.65</div></div>
+        <div class="node-mock-body"><div>blur_radius: 24.0</div><div>saturate: 1.50</div></div>
       </div>
       <div class="node-mock" style="left:100px;top:340px;">
         <div class="node-mock-head"><span class="node-dot" style="background:#34d399;"></span>Surface Tint</div>
-        <div class="node-mock-body"><div>opacity: 0.68</div><div>specular: 0.14</div></div>
+        <div class="node-mock-body"><div>dark: #0e1014</div><div>light: #fefeff</div></div>
       </div>
       <div class="node-mock" style="left:434px;top:266px;">
         <div class="node-mock-head"><span class="node-dot" style="background:#f59e0b;"></span>Floating Composite</div>
@@ -1272,33 +1158,47 @@
     </div>
   </div>
 
-  <!-- 顶部环境与独立间距预设控制器 -->
+  <!-- 顶部双排正交控制条 -->
   <div class="env-bar">
-    <div class="env-chip-group" role="group" aria-label="底层背景">
-      <span class="env-group-tag">背景</span>
-      <button class="env-btn active" data-stage-btn="viewport">3D 视口</button>
-      <button class="env-btn" data-stage-btn="media">媒体舞台</button>
-      <button class="env-btn" data-stage-btn="canvas">浅色画布</button>
-      <button class="env-btn" data-stage-btn="nodes">节点图</button>
+    <div class="env-row">
+      <div class="env-chip-group" role="group" aria-label="底层背景">
+        <span class="env-group-tag">背景</span>
+        <button class="env-btn active" data-stage-btn="viewport">3D 视口</button>
+        <button class="env-btn" data-stage-btn="media">媒体舞台</button>
+        <button class="env-btn" data-stage-btn="canvas">浅色画布</button>
+        <button class="env-btn" data-stage-btn="nodes">节点图</button>
+      </div>
+
+      <div class="env-chip-group" role="group" aria-label="主题模式">
+        <button class="env-btn active" data-theme-btn="dark">暗色玻璃</button>
+        <button class="env-btn" data-theme-btn="light">亮色玻璃</button>
+      </div>
+
+      <div class="env-chip-group">
+        <button class="env-btn" id="compareBtn" title="切换对照：未改造的固定布局 Fluent 控件 (快捷键 B)">对比：原版控件</button>
+      </div>
     </div>
 
-    <div class="env-chip-group" role="group" aria-label="主题模式">
-      <button class="env-btn active" data-theme-btn="dark">暗色玻璃</button>
-      <button class="env-btn" data-theme-btn="light">亮色玻璃</button>
-    </div>
+    <div class="env-row">
+      <div class="env-chip-group" role="group" aria-label="底色深浅与通透预设" title="独立切换底色深浅与通透度（快捷键 - / =），所有结构方案 A–J 严格共享同一底色">
+        <span class="env-group-tag">底色</span>
+        <button class="env-btn tint-active" data-tint-btn="obsidian">纯黑/白 74%</button>
+        <button class="env-btn" data-tint-btn="deep-clear">黑/白高透 58%</button>
+        <button class="env-btn" data-tint-btn="ultra-clear">极透镀膜 44%</button>
+        <button class="env-btn" data-tint-btn="high-contrast">高遮挡墨/瓷 86%</button>
+        <button class="env-btn" data-tint-btn="cool-slate">冷灰建筑 68%</button>
+        <button class="env-btn" data-tint-btn="warm-paper">暖炭/暖白 74%</button>
+      </div>
 
-    <div class="env-chip-group" role="group" aria-label="间距预设" title="独立切换间距基线（快捷键 [ / ]），所有风格 A–J 严格共享同一几何距离">
-      <span class="env-group-tag">间距</span>
-      <button class="env-btn" data-spacing-btn="ultra-compact">极紧凑</button>
-      <button class="env-btn" data-spacing-btn="compact">紧凑</button>
-      <button class="env-btn spacing-active" data-spacing-btn="standard">标准</button>
-      <button class="env-btn" data-spacing-btn="relaxed">舒展</button>
-      <button class="env-btn" data-spacing-btn="airy">空气感</button>
-      <button class="env-btn" data-spacing-btn="spacious">宽敞</button>
-    </div>
-
-    <div class="env-chip-group">
-      <button class="env-btn" id="compareBtn" title="切换对照：把未改造的固定布局 Fluent 控件直接塞进悬浮层 (快捷键 B)">对比：原版控件</button>
+      <div class="env-chip-group" role="group" aria-label="间距预设" title="独立切换间距基线（快捷键 [ / ]），所有结构方案 A–J 严格共享同一几何距离">
+        <span class="env-group-tag">间距</span>
+        <button class="env-btn" data-spacing-btn="ultra-compact">极紧凑</button>
+        <button class="env-btn" data-spacing-btn="compact">紧凑</button>
+        <button class="env-btn spacing-active" data-spacing-btn="standard">标准</button>
+        <button class="env-btn" data-spacing-btn="relaxed">舒展</button>
+        <button class="env-btn" data-spacing-btn="airy">空气感</button>
+        <button class="env-btn" data-spacing-btn="spacious">宽敞</button>
+      </div>
     </div>
   </div>
 
@@ -1337,7 +1237,7 @@
       </div>
       <div class="toolbar-popover glass-surface" id="toolbarPopover">
         <button class="pop-item" data-pop-action="重置面板位置"><span>重置悬浮面板位置</span><span class="shortcut">⌘0</span></button>
-        <button class="pop-item" data-pop-action="复制样式参数"><span>复制风格 + 间距 Token</span><span class="shortcut">⌘C</span></button>
+        <button class="pop-item" data-pop-action="复制样式参数"><span>复制三轴 Token</span><span class="shortcut">⌘C</span></button>
         <button class="pop-item" data-pop-action="切换对照模式"><span>切换原版控件对照</span><span class="shortcut">B</span></button>
       </div>
     </div>
@@ -1361,14 +1261,14 @@
           </div>
         </div>
         <div class="panel-section">
-          <div class="section-label"><span>光学参数（实时生效）</span></div>
+          <div class="section-label"><span>光学微调（覆盖当前底色预设）</span></div>
           <div class="slider-row">
             <div class="slider-head"><span>模糊半径 Blur</span><span class="slider-val" id="blurVal">24px</span></div>
             <div class="range-wrap"><input class="range-input" id="blurSlider" type="range" min="4" max="44" value="24" /></div>
           </div>
           <div class="slider-row">
-            <div class="slider-head"><span>表面不透明度 Tint</span><span class="slider-val" id="opacityVal">66%</span></div>
-            <div class="range-wrap"><input class="range-input" id="opacitySlider" type="range" min="25" max="94" value="66" /></div>
+            <div class="slider-head"><span>表面不透明度 Tint</span><span class="slider-val" id="opacityVal">74%</span></div>
+            <div class="range-wrap"><input class="range-input" id="opacitySlider" type="range" min="25" max="94" value="74" /></div>
           </div>
         </div>
         <div class="panel-section">
@@ -1412,7 +1312,7 @@
       </button>
     </div>
 
-    <!-- 右下角当前方案 + 间距 Token 说明卡 -->
+    <!-- 右下角当前三轴 Token 说明卡 -->
     <div class="spec-card" id="specCard">
       <div class="spec-head" id="specToggle">
         <strong id="specTitle">A · 光学建筑玻璃</strong>
@@ -1425,18 +1325,75 @@
     </div>
   </div>
 
-  <!-- 底部 10 方案切换栏 -->
+  <!-- 底部 10 套结构风格切换栏 -->
   <div class="proto-switcher" role="region" aria-label="原型方案切换栏">
     <span class="proto-tag">Proto</span>
-    <button class="proto-arrow" id="prevVariantBtn" title="上一个方案 (←)">←</button>
+    <button class="proto-arrow" id="prevVariantBtn" title="上一个结构方案 (←)">←</button>
     <div class="proto-label" id="variantLabel">A · 光学建筑玻璃</div>
     <div class="proto-letters" id="variantLetters"></div>
-    <button class="proto-arrow" id="nextVariantBtn" title="下一个方案 (→)">→</button>
+    <button class="proto-arrow" id="nextVariantBtn" title="下一个结构方案 (→)">→</button>
   </div>
 
   <div class="proto-toast" id="protoToast"></div>
 
   <script>
+    const TINT_PRESETS = [
+      {
+        key: "obsidian",
+        name: "纯黑/白 74%",
+        blur: 24,
+        saturate: 150,
+        opacity: { dark: 74, light: 80 },
+        rgb: { dark: "14, 16, 20", light: "254, 254, 255" },
+        summary: "暗 #0e1014(74%) · 亮 #fefeff(80%) · 24px"
+      },
+      {
+        key: "deep-clear",
+        name: "黑/白高透 58%",
+        blur: 20,
+        saturate: 170,
+        opacity: { dark: 58, light: 66 },
+        rgb: { dark: "12, 14, 18", light: "255, 255, 255" },
+        summary: "暗 #0c0e12(58%) · 亮 #ffffff(66%) · 20px"
+      },
+      {
+        key: "ultra-clear",
+        name: "极透镀膜 44%",
+        blur: 16,
+        saturate: 180,
+        opacity: { dark: 44, light: 52 },
+        rgb: { dark: "14, 16, 22", light: "255, 255, 255" },
+        summary: "暗 #0e1016(44%) · 亮 #ffffff(52%) · 16px"
+      },
+      {
+        key: "high-contrast",
+        name: "高遮挡墨/瓷 86%",
+        blur: 20,
+        saturate: 115,
+        opacity: { dark: 86, light: 90 },
+        rgb: { dark: "15, 17, 21", light: "253, 254, 255" },
+        summary: "暗 #0f1115(86%) · 亮 #fdfeff(90%) · 20px"
+      },
+      {
+        key: "cool-slate",
+        name: "冷灰建筑 68%",
+        blur: 26,
+        saturate: 155,
+        opacity: { dark: 68, light: 76 },
+        rgb: { dark: "26, 30, 38", light: "246, 248, 252" },
+        summary: "暗 #1a1e26(68%) · 亮 #f6f8fc(76%) · 26px"
+      },
+      {
+        key: "warm-paper",
+        name: "暖炭/暖白 74%",
+        blur: 26,
+        saturate: 135,
+        opacity: { dark: 74, light: 82 },
+        rgb: { dark: "24, 22, 20", light: "253, 251, 247" },
+        summary: "暗 #181614(74%) · 亮 #fdfbf7(82%) · 26px"
+      }
+    ];
+
     const SPACING_PRESETS = [
       { key: "ultra-compact", name: "极紧凑", metrics: "边距 12px · 控件 26px · 内距 3/8px" },
       { key: "compact",       name: "紧凑",   metrics: "边距 18px · 控件 28px · 内距 4/10px" },
@@ -1450,158 +1407,108 @@
       {
         key: "A",
         name: "光学建筑玻璃",
-        desc: "冷静精准的现代工业玻璃：中圆角 + 双层边线（外暗切边 + 顶内微高光），内部控件彻底去框，靠悬停色块建立层次。",
-        defaultBlur: 24,
-        saturate: 165,
-        defaultOpacity: { dark: 66, light: 72 },
-        rgb: { dark: "24, 27, 34", light: "250, 251, 254" },
+        desc: "中圆角（12/14px）+ 外暗线与顶部 1px 微高光；面板采用平铺细线分隔，内部控件去框，选中为轻主题色块。",
         specs: [
           ["圆角结构", "Toolbar 12px / Panel 14px"],
-          ["光学模糊", "blur(24px) saturate(165%)"],
-          ["边界处理", "外暗线 + 顶部 1px 冷白高光"],
-          ["内部控件", "去框 Subtle，选中轻主题底"]
+          ["边界语言", "外暗切边 + 顶部 1px 微高光"],
+          ["选中与分组", "轻主题色底 / 细线平铺分隔"]
         ]
       },
       {
         key: "B",
         name: "悬浮柔光胶囊",
-        desc: "轻盈有呼吸感的雾面胶囊岛：全圆角工具条 + 内部凹槽分段（Pill Well），选中态化作饱满浮块；拒绝液态玻璃畸变。",
-        defaultBlur: 30,
-        saturate: 185,
-        defaultOpacity: { dark: 56, light: 66 },
-        rgb: { dark: "34, 37, 46", light: "255, 255, 255" },
+        desc: "全圆角胶囊工具条（999px）+ 内嵌胶囊槽分段，面板大圆角（20px）配托盘分组，选中态化作高对比实心浮块。",
         specs: [
           ["圆角结构", "Toolbar 999px / Panel 20px"],
-          ["光学模糊", "blur(30px) saturate(185%)"],
-          ["边界处理", "柔光外沿 + 大半径低浓投影"],
-          ["内部控件", "内嵌胶囊槽 + 高对比度浮块"]
+          ["边界语言", "柔光外沿 + 胶囊槽内分组"],
+          ["选中与分组", "高对比纯色浮块 / 托盘分组"]
         ]
       },
       {
         key: "C",
-        name: "烟熏精密仪表",
-        desc: "面向高密度专业工作台与 3D 视口：利落小圆角、高遮挡烟熏底、整条填充式 Scrub 滑块与实心强调态，压住一切杂乱底图。",
-        defaultBlur: 18,
-        saturate: 140,
-        defaultOpacity: { dark: 78, light: 84 },
-        rgb: { dark: "17, 19, 24", light: "244, 246, 250" },
+        name: "精密仪表",
+        desc: "利落小圆角（8/10px）+ 硬朗外框与紧致阴影；整条填充式 Scrub 滑块与实心主题色选中，强调专业工具效率。",
         specs: [
           ["圆角结构", "Toolbar 8px / Panel 10px"],
-          ["光学模糊", "blur(18px) saturate(140%)"],
-          ["边界处理", "清晰硬朗外框 + 紧凑深投影"],
-          ["内部控件", "实心强调选中 + Scrub 滑块"]
+          ["边界语言", "清晰硬朗外框 + 紧凑深投影"],
+          ["选中与分组", "实心强调选中 + Scrub 滑块"]
         ]
       },
       {
         key: "D",
-        name: "叠层极简雾玻",
-        desc: "与 Fluent 2 固定窗口最无缝衔接的进化方案：外层磨砂壳 + 内层微雾托盘，保留 Fluent 底部强调指示条，同时彻底去框降噪。",
-        defaultBlur: 26,
-        saturate: 155,
-        defaultOpacity: { dark: 64, light: 76 },
-        rgb: { dark: "36, 39, 46", light: "249, 249, 251" },
+        name: "叠层托盘 + 指示条",
+        desc: "与 Fluent 2 最平滑过渡的交互结构：10/12px 柔和圆角 + 内嵌分组托盘，控件零边框并用底部 Accent 指示条标识选中。",
         specs: [
           ["圆角结构", "Toolbar 10px / Panel 12px"],
-          ["光学模糊", "blur(26px) saturate(155%)"],
-          ["边界处理", "柔和轮廓 + 内嵌雾面分组盘"],
-          ["内部控件", "零边框 + Fluent Accent 指示条"]
+          ["边界语言", "柔和轮廓 + 内嵌分组托盘"],
+          ["选中与分组", "Fluent 底部强调指示条"]
         ]
       },
       {
         key: "E",
-        name: "极薄毛玻璃",
-        desc: "丝滑漫反射石英雾感：36px 高模糊 + 低饱和度中性底 + 极淡微绒面噪点，弱化硬边框存在感，安静耐看、绝不抢画布色彩。",
-        defaultBlur: 36,
-        saturate: 128,
-        defaultOpacity: { dark: 60, light: 70 },
-        rgb: { dark: "38, 41, 47", light: "247, 248, 250" },
+        name: "柔边微纹理",
+        desc: "大中圆角（14/16px）+ 极弱漫反射边界 + 3% 微绒面磨砂噪点，选中态为无边框中性柔和色块，视觉零侵略性。",
         specs: [
           ["圆角结构", "Toolbar 14px / Panel 16px"],
-          ["光学模糊", "blur(36px) saturate(128%)"],
-          ["边界处理", "弱边框漫反射 + 3% 细微磨砂纹"],
-          ["内部控件", "无框中性雾块，零饱和度干扰"]
+          ["边界语言", "弱边框漫反射 + 3% 细磨砂纹"],
+          ["选中与分组", "无框中性柔块 / 细线分隔"]
         ]
       },
       {
         key: "F",
-        name: "棱面微雕玻璃",
-        desc: "精致的工业双轨描边玻璃：外暗切边 + 四周 1px 微光内环，悬停与选中显露细锐轮廓，带来高端桌面仪器与母带工具的秩序感。",
-        defaultBlur: 22,
-        saturate: 155,
-        defaultOpacity: { dark: 68, light: 75 },
-        rgb: { dark: "22, 25, 31", light: "250, 251, 253" },
+        name: "棱面微雕双轨",
+        desc: "10/12px 精致工业切边：外暗线 + 四周 1px 微光双轨内环；按钮悬停即显细边，选中为带细描边的清脆浮层。",
         specs: [
           ["圆角结构", "Toolbar 10px / Panel 12px"],
-          ["光学模糊", "blur(22px) saturate(155%)"],
-          ["边界处理", "外暗线 + 四周 1px 微光内环"],
-          ["内部控件", "悬停显边 + 细描边选中浮层"]
+          ["边界语言", "外暗线 + 四周 1px 双轨内环"],
+          ["选中与分组", "悬停显边 + 细描边选中浮层"]
         ]
       },
       {
         key: "G",
-        name: "暖调亚克力",
-        desc: "打破纯冷蓝灰的温润纸感雾玻：暗色暖炭灰 / 亮色暖象牙基底，低疲劳对比度与柔和托盘分组，适合音乐、阅读与日常创作软件。",
-        defaultBlur: 26,
-        saturate: 145,
-        defaultOpacity: { dark: 70, light: 78 },
-        rgb: { dark: "34, 31, 28", light: "252, 249, 244" },
+        name: "柔圆卡片分组",
+        desc: "14/16px 温润大圆角 + 面板内独立卡片托盘分组，选中态带柔和浅边，视觉块面秩序清晰。",
         specs: [
           ["圆角结构", "Toolbar 14px / Panel 16px"],
-          ["光学模糊", "blur(26px) saturate(145%)"],
-          ["边界处理", "暖白微高光 + 温润低噪投影"],
-          ["内部控件", "暖调内托盘 + 柔和护眼选中态"]
+          ["边界语言", "柔和单边 + 独立卡片内托盘"],
+          ["选中与分组", "柔边微高亮 / 托盘卡片分组"]
         ]
       },
       {
         key: "H",
-        name: "清透空气玻璃",
-        desc: "极低遮挡的轻盈镀膜玻璃：仅 46%–54% 不透明度与 16px 清爽模糊，最大程度透出 3D 视口与媒体画面，靠清晰轮廓与轻阴影保可读。",
-        defaultBlur: 16,
-        saturate: 175,
-        defaultOpacity: { dark: 46, light: 54 },
-        rgb: { dark: "18, 22, 30", light: "255, 255, 255" },
+        name: "锐利轮廓镀膜",
+        desc: "强化 1px 清晰轮廓与暗底微护读阴影，无内底托盘，选中态使用半透明主题底 + 清晰细边框，适配高透底色预设。",
         specs: [
           ["圆角结构", "Toolbar 12px / Panel 14px"],
-          ["光学模糊", "blur(16px) saturate(175%)"],
-          ["边界处理", "清晰 1px 轮廓 + 轻盈镀膜高光"],
-          ["内部控件", "透明无底托 + 半透强调细框"]
+          ["边界语言", "锐利 1px 轮廓 + 暗底护读阴影"],
+          ["选中与分组", "半透强调细框 / 透明无底托"]
         ]
       },
       {
         key: "I",
-        name: "悬浮无界墨玻",
-        desc: "色彩敏感场景专属的低反光哑光半透玻璃：高遮挡 + 112% 低饱和过滤底层花哨偏色，去除刺眼高光，稳重克制、久看最不累眼。",
-        defaultBlur: 20,
-        saturate: 112,
-        defaultOpacity: { dark: 84, light: 88 },
-        rgb: { dark: "18, 20, 24", light: "246, 247, 249" },
+        name: "哑光无反光",
+        desc: "9/11px 利落圆角，彻底去除顶部高光反光，仅靠克制细边与沉稳接地阴影立住轮廓，选中态为黑白高反差实心块。",
         specs: [
           ["圆角结构", "Toolbar 9px / Panel 11px"],
-          ["光学模糊", "blur(20px) saturate(112%)"],
-          ["边界处理", "无反光细边 + 沉稳接地阴影"],
-          ["内部控件", "黑白高反差实心选中，零干扰"]
+          ["边界语言", "零高光细边 + 沉稳接地阴影"],
+          ["选中与分组", "黑白高反差实心选中"]
         ]
       },
       {
         key: "J",
-        name: "渐变天光玻璃",
-        desc: "模拟自然顶光的微渐变玻璃：自上而下 6%–8% 细腻明度过渡，搭配顶部亮线与微浮选中块，既有立体浮空感又保持极简克制。",
-        defaultBlur: 28,
-        saturate: 160,
-        defaultOpacity: { dark: 66, light: 74 },
-        rgb: { dark: "26, 30, 40", light: "248, 250, 253" },
-        gradient: true,
+        name: "微浮卡片态",
+        desc: "纯色无渐变，13/16px 现代圆角配双层柔和投影与顶部微亮线，内部托盘分组 + 微浮起带投影选中块，立体感克制自然。",
         specs: [
           ["圆角结构", "Toolbar 13px / Panel 16px"],
-          ["光学模糊", "blur(28px) saturate(160%)"],
-          ["边界处理", "垂直天光微渐变 + 顶沿亮线"],
-          ["内部控件", "渐隐托盘 + 微顶光浮起选中态"]
+          ["边界语言", "双层柔和投影 + 顶沿微亮线"],
+          ["选中与分组", "微浮立体选中块 / 托盘分组"]
         ]
       }
     ];
 
     const state = {
       variantIdx: 0,
+      tintIdx: 0,    // obsidian (纯黑/纯白 74%)
       spacingIdx: 2, // standard
       theme: "dark",
       stage: "viewport",
@@ -1645,6 +1552,10 @@
         const foundV = VARIANTS.findIndex(item => item.key === v);
         if (foundV >= 0) state.variantIdx = foundV;
 
+        const tn = (params.get("tint") || "").toLowerCase();
+        const foundTn = TINT_PRESETS.findIndex(item => item.key === tn);
+        if (foundTn >= 0) state.tintIdx = foundTn;
+
         const sp = (params.get("spacing") || "").toLowerCase();
         const foundSp = SPACING_PRESETS.findIndex(item => item.key === sp);
         if (foundSp >= 0) state.spacingIdx = foundSp;
@@ -1661,6 +1572,7 @@
       try {
         const url = new URL(window.location.href);
         url.searchParams.set("variant", VARIANTS[state.variantIdx].key);
+        url.searchParams.set("tint", TINT_PRESETS[state.tintIdx].key);
         url.searchParams.set("spacing", SPACING_PRESETS[state.spacingIdx].key);
         window.history.replaceState({}, "", url.toString());
       } catch (_) {}
@@ -1677,30 +1589,23 @@
         });
         return;
       }
-      const v = VARIANTS[state.variantIdx];
-      const blur = state.customBlur ?? v.defaultBlur;
-      const opacity = state.customOpacity ?? v.defaultOpacity[state.theme];
+
+      const tn = TINT_PRESETS[state.tintIdx];
+      const blur = state.customBlur ?? tn.blur;
+      const opacity = state.customOpacity ?? tn.opacity[state.theme];
       const alpha = (opacity / 100).toFixed(2);
-      const panelAlpha = Math.min(0.95, (opacity + 5) / 100).toFixed(2);
+      const panelAlpha = Math.min(0.95, (opacity + 4) / 100).toFixed(2);
+      const rgb = tn.rgb[state.theme];
 
       surfaces.forEach(el => {
         const isPanel = el.classList.contains("floating-panel") || el.classList.contains("toolbar-popover");
-        el.style.backdropFilter = `blur(${blur}px) saturate(${v.saturate}%)`;
-        el.style.webkitBackdropFilter = `blur(${blur}px) saturate(${v.saturate}%)`;
-
-        if (v.gradient) {
-          const topA = Math.min(0.96, (opacity + (isPanel ? 10 : 6)) / 100).toFixed(2);
-          const botA = isPanel ? panelAlpha : alpha;
-          el.style.background = state.theme === "dark"
-            ? `linear-gradient(180deg, rgba(44, 50, 64, ${topA}) 0%, rgba(20, 23, 32, ${botA}) 100%)`
-            : `linear-gradient(180deg, rgba(255, 255, 255, ${topA}) 0%, rgba(240, 244, 250, ${botA}) 100%)`;
-        } else {
-          el.style.background = `rgba(${v.rgb[state.theme]}, ${isPanel ? panelAlpha : alpha})`;
-        }
+        el.style.backdropFilter = `blur(${blur}px) saturate(${tn.saturate}%)`;
+        el.style.webkitBackdropFilter = `blur(${blur}px) saturate(${tn.saturate}%)`;
+        el.style.background = `rgba(${rgb}, ${isPanel ? panelAlpha : alpha})`;
 
         if (!state.specular) {
           el.style.boxShadow = state.theme === "dark"
-            ? "0 16px 38px rgba(0, 0, 0, 0.44)"
+            ? "0 16px 38px rgba(0, 0, 0, 0.48)"
             : "0 14px 32px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.08)";
         } else {
           el.style.boxShadow = "";
@@ -1715,9 +1620,11 @@
 
     function renderAll() {
       const v = VARIANTS[state.variantIdx];
+      const tn = TINT_PRESETS[state.tintIdx];
       const sp = SPACING_PRESETS[state.spacingIdx];
 
       body.setAttribute("data-variant", v.key);
+      body.setAttribute("data-tint", tn.key);
       body.setAttribute("data-spacing", sp.key);
       body.setAttribute("data-theme", state.theme);
       body.setAttribute("data-compare", String(state.compare));
@@ -1733,13 +1640,13 @@
       const rows = state.compare
         ? [
             ["常见问题", "Box-in-Box 套娃边框"],
-            ["材质通透", "高不透明灰底，玻璃感弱"],
             ["当前间距", `${sp.name}（${sp.metrics}）`],
             ["切换恢复", "点击上方红色按钮退出对照"]
           ]
         : [
             ...v.specs,
-            ["当前间距", `${sp.name}（${sp.metrics}）`]
+            ["底色预设", `${tn.name}（${tn.summary}）`],
+            ["间距预设", `${sp.name}（${sp.metrics}）`]
           ];
       specGrid.innerHTML = rows.map(([k, val]) => `<div class="spec-k">${k}</div><div class="spec-v">${val}</div>`).join("");
 
@@ -1747,6 +1654,9 @@
         `<button class="proto-letter-btn ${idx === state.variantIdx ? "active" : ""}" data-letter-idx="${idx}" title="${item.key} · ${item.name}">${item.key}</button>`
       ).join("");
 
+      document.querySelectorAll("[data-tint-btn]").forEach(btn => {
+        btn.classList.toggle("tint-active", btn.getAttribute("data-tint-btn") === tn.key);
+      });
       document.querySelectorAll("[data-spacing-btn]").forEach(btn => {
         btn.classList.toggle("spacing-active", btn.getAttribute("data-spacing-btn") === sp.key);
       });
@@ -1767,10 +1677,18 @@
 
     function stepVariant(delta) {
       state.variantIdx = (state.variantIdx + delta + VARIANTS.length) % VARIANTS.length;
+      state.compare = false;
+      renderAll();
+    }
+
+    function stepTint(delta) {
+      state.tintIdx = (state.tintIdx + delta + TINT_PRESETS.length) % TINT_PRESETS.length;
       state.customBlur = null;
       state.customOpacity = null;
       state.compare = false;
       renderAll();
+      const tn = TINT_PRESETS[state.tintIdx];
+      showToast(`底色预设：${tn.name}（${tn.summary}）`);
     }
 
     function stepSpacing(delta) {
@@ -1786,10 +1704,24 @@
       const btn = e.target.closest("[data-letter-idx]");
       if (!btn) return;
       state.variantIdx = Number(btn.getAttribute("data-letter-idx"));
-      state.customBlur = null;
-      state.customOpacity = null;
       state.compare = false;
       renderAll();
+    });
+
+    document.querySelectorAll("[data-tint-btn]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const key = btn.getAttribute("data-tint-btn");
+        const idx = TINT_PRESETS.findIndex(item => item.key === key);
+        if (idx >= 0) {
+          state.tintIdx = idx;
+          state.customBlur = null;
+          state.customOpacity = null;
+          state.compare = false;
+          renderAll();
+          const tn = TINT_PRESETS[idx];
+          showToast(`底色预设：${tn.name}`);
+        }
+      });
     });
 
     document.querySelectorAll("[data-spacing-btn]").forEach(btn => {
@@ -1810,6 +1742,8 @@
       if (tag === "INPUT" || tag === "TEXTAREA" || document.activeElement?.isContentEditable) return;
       if (e.key === "ArrowLeft") { e.preventDefault(); stepVariant(-1); }
       if (e.key === "ArrowRight") { e.preventDefault(); stepVariant(1); }
+      if (e.key === "-") { e.preventDefault(); stepTint(-1); }
+      if (e.key === "=") { e.preventDefault(); stepTint(1); }
       if (e.key === "[") { e.preventDefault(); stepSpacing(-1); }
       if (e.key === "]") { e.preventDefault(); stepSpacing(1); }
       if (e.key.toLowerCase() === "b") { state.compare = !state.compare; renderAll(); }
@@ -1883,8 +1817,9 @@
         showToast("已重置悬浮面板位置");
       } else if (act === "复制样式参数") {
         const v = VARIANTS[state.variantIdx];
+        const tn = TINT_PRESETS[state.tintIdx];
         const sp = SPACING_PRESETS[state.spacingIdx];
-        const txt = `Variant ${v.key} (${v.name}) | spacing=${sp.key} (${sp.name}) | blur=${blurSlider.value}px | tint=${opacitySlider.value}% | theme=${state.theme}`;
+        const txt = `Style ${v.key} (${v.name}) | Tint=${tn.key} (${tn.name}, blur=${blurSlider.value}px, alpha=${opacitySlider.value}%) | Spacing=${sp.key} (${sp.name}) | Theme=${state.theme}`;
         try { navigator.clipboard?.writeText(txt); } catch (_) {}
         showToast(`已复制：${txt}`);
       } else if (act === "切换对照模式") {
@@ -1946,7 +1881,7 @@
       handle.addEventListener("pointermove", (e) => {
         if (!dragging) return;
         let nx = Math.max(10, Math.min(window.innerWidth - panel.offsetWidth - 10, origLeft + (e.clientX - startX)));
-        let ny = Math.max(54, Math.min(window.innerHeight - panel.offsetHeight - 70, origTop + (e.clientY - startY)));
+        let ny = Math.max(82, Math.min(window.innerHeight - panel.offsetHeight - 70, origTop + (e.clientY - startY)));
         panel.style.left = nx + "px";
         panel.style.top = ny + "px";
       });
