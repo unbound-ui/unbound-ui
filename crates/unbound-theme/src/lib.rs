@@ -1,6 +1,7 @@
 pub mod cascade;
 pub mod corner;
 pub mod date_time_format;
+pub mod floating_metrics;
 pub mod floating_surface;
 pub mod locale;
 pub mod outline;
@@ -30,6 +31,13 @@ pub use date_time_format::{
     Weekday, am_pm_labels, global_date_time_format, global_date_time_format_fingerprint,
     is_global_date_time_format_initialized, month_long_name, month_short_name, parse_iso8601_date,
     parse_rfc3339, set_global_date_time_format, weekday_long_name, weekday_short_name,
+};
+pub use floating_metrics::{
+    FLOATING_MAX_CTRL_HEIGHT, FLOATING_MAX_DOCK_WIDTH, FLOATING_MAX_DPI_SCALE,
+    FLOATING_MAX_PANEL_WIDTH, FLOATING_MAX_SEG_HEIGHT, FLOATING_MAX_SPACING,
+    FLOATING_MIN_CTRL_HEIGHT, FLOATING_MIN_DOCK_WIDTH, FLOATING_MIN_DPI_SCALE,
+    FLOATING_MIN_HIT_TARGET_HEIGHT, FLOATING_MIN_PANEL_WIDTH, FLOATING_MIN_SEG_HEIGHT,
+    FloatingMetrics, FloatingMetricsInput, FloatingSpacingPreset,
 };
 pub use floating_surface::{
     FLOATING_BLUR_MAX, FLOATING_BLUR_MIN, FLOATING_BORDER_OPACITY_MAX, FLOATING_BORDER_OPACITY_MIN,
