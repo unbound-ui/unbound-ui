@@ -983,3 +983,277 @@ fn cross_child_double_click_bubbles_while_isolated_control_stops() {
         "isolated button DoubleClick must not bubble to row"
     );
 }
+
+#[test]
+fn pointer_down_child_rebuild_preserves_first_double_click() {
+    const LIST_KEY: u64 = 9_200;
+    const ROW_A_KEY: u64 = 9_201;
+    const ROW_B_KEY: u64 = 9_202;
+    const LEAF_A_KEY: u64 = 9_203;
+    const LEAF_B_KEY: u64 = 9_204;
+    const CHECKBOX_KEY: u64 = 9_205;
+
+    #[derive(Default)]
+    struct RebuildDoubleClickState {
+        selected_a: bool,
+        row_a_clicks: usize,
+        row_a_double_clicks: usize,
+        list_clicks: usize,
+        checkbox_checked: bool,
+    }
+
+    struct RebuildDoubleClickApp;
+
+    impl Application for RebuildDoubleClickApp {
+        type State = RebuildDoubleClickState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            RebuildDoubleClickState::default()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::PointerDown {
+                    target: Some(node),
+                    button: PointerButton::Left,
+                    ..
+                } if node == ROW_A_KEY && !state.selected_a => {
+                    state.selected_a = true;
+                    EventOutcome::new(DirtyFlags::ALL)
+                }
+                AppEvent::Click { node, .. } if node == ROW_A_KEY => {
+                    state.row_a_clicks += 1;
+                    EventOutcome::stopping(DirtyFlags::PAINT)
+                }
+                AppEvent::Click { node, .. } if node == LIST_KEY => {
+                    state.list_clicks += 1;
+                    EventOutcome::new(DirtyFlags::NONE)
+                }
+                AppEvent::Click { node, .. } if node == CHECKBOX_KEY => {
+                    state.checkbox_checked = !state.checkbox_checked;
+                    EventOutcome::stopping(DirtyFlags::ALL)
+                }
+                AppEvent::DoubleClick { node, .. } if node == ROW_A_KEY => {
+                    state.row_a_double_clicks += 1;
+                    EventOutcome::stopping(DirtyFlags::PAINT)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                LIST_KEY,
+                RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(360.0))
+                    .height(Dim::px(120.0))
+                    .flags(unbound_abi::NodeFlags::INTERACTIVE),
+                |list| {
+                    list.container(
+                        ROW_A_KEY,
+                        RawNodeDesc::container()
+                            .row()
+                            .width(Dim::px(360.0))
+                            .height(Dim::px(48.0))
+                            .flags(unbound_abi::NodeFlags::INTERACTIVE),
+                        |row| {
+                            let active_leaf = if state.selected_a {
+                                LEAF_B_KEY
+                            } else {
+                                LEAF_A_KEY
+                            };
+                            row.container(
+                                active_leaf,
+                                RawNodeDesc::container()
+                                    .width(Dim::px(200.0))
+                                    .height(Dim::px(48.0))
+                                    .flags(unbound_abi::NodeFlags::INTERACTIVE),
+                                |_| {},
+                            );
+                            row.add_with_layout(
+                                CHECKBOX_KEY,
+                                RawNodeDesc::container()
+                                    .width(Dim::px(80.0))
+                                    .height(Dim::px(32.0))
+                                    .flags(
+                                        unbound_abi::NodeFlags::INTERACTIVE
+                                            | unbound_abi::NodeFlags::FOCUSABLE,
+                                    ),
+                                unbound_widgets::CheckboxDesc::new(Rect::ZERO, "Select")
+                                    .checked(state.checkbox_checked),
+                            );
+                        },
+                    );
+                    list.container(
+                        ROW_B_KEY,
+                        RawNodeDesc::container()
+                            .row()
+                            .width(Dim::px(360.0))
+                            .height(Dim::px(48.0))
+                            .flags(unbound_abi::NodeFlags::INTERACTIVE),
+                        |_| {},
+                    );
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(RebuildDoubleClickApp, Vec2::new(400.0, 200.0));
+    rt.frame(0.0);
+
+    let leaf_pos = rt
+        .widget_rect(LEAF_A_KEY)
+        .expect("leaf A must be mounted")
+        .center();
+    rt.pointer_down(leaf_pos, PointerButton::Left);
+    rt.frame(0.016);
+    assert!(
+        rt.state().selected_a,
+        "PointerDown must select row A and swap leaf"
+    );
+    rt.pointer_up(leaf_pos, PointerButton::Left);
+    assert_eq!(
+        rt.state().row_a_clicks,
+        1,
+        "first click must still reach row A after PointerDown child rebuild"
+    );
+
+    rt.frame(0.05);
+    rt.pointer_down(leaf_pos, PointerButton::Left);
+    rt.pointer_up(leaf_pos, PointerButton::Left);
+    assert_eq!(
+        rt.state().row_a_double_clicks,
+        1,
+        "first double-click must open row A without requiring a second double-click"
+    );
+
+    let row_b_pos = rt
+        .widget_rect(ROW_B_KEY)
+        .expect("row B must be mounted")
+        .center();
+    rt.frame(0.6);
+    rt.pointer_down(leaf_pos, PointerButton::Left);
+    rt.pointer_up(row_b_pos, PointerButton::Left);
+    assert_eq!(
+        rt.state().list_clicks,
+        0,
+        "sliding release onto sibling row must not synthesize container click"
+    );
+
+    let cb_pos = rt
+        .widget_rect(CHECKBOX_KEY)
+        .expect("checkbox must be mounted")
+        .center();
+    rt.frame(0.6);
+    rt.pointer_down(cb_pos, PointerButton::Left);
+    rt.pointer_up(cb_pos, PointerButton::Left);
+    rt.frame(0.05);
+    rt.pointer_down(cb_pos, PointerButton::Left);
+    rt.pointer_up(cb_pos, PointerButton::Left);
+    assert_eq!(
+        rt.state().row_a_double_clicks,
+        1,
+        "double-clicking nested checkbox must not bubble DoubleClick to row A"
+    );
+}
+
+#[test]
+fn pointer_event_click_after_pointer_down_rebuild_does_not_suppress_double_click() {
+    const ROW_KEY: u64 = 9_300;
+    const LEAF_A_KEY: u64 = 9_301;
+    const LEAF_B_KEY: u64 = 9_302;
+
+    #[derive(Default)]
+    struct DirectClickState {
+        selected: bool,
+        clicks: usize,
+        double_clicks: usize,
+    }
+
+    struct DirectClickApp;
+
+    impl Application for DirectClickApp {
+        type State = DirectClickState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            DirectClickState::default()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::PointerDown {
+                    target: Some(node),
+                    button: PointerButton::Left,
+                    ..
+                } if node == ROW_KEY && !state.selected => {
+                    state.selected = true;
+                    EventOutcome::new(DirtyFlags::ALL)
+                }
+                AppEvent::Click { node, .. } if node == ROW_KEY => {
+                    state.clicks += 1;
+                    EventOutcome::stopping(DirtyFlags::PAINT)
+                }
+                AppEvent::DoubleClick { node, .. } if node == ROW_KEY => {
+                    state.double_clicks += 1;
+                    EventOutcome::stopping(DirtyFlags::PAINT)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROW_KEY,
+                RawNodeDesc::container()
+                    .row()
+                    .width(Dim::px(240.0))
+                    .height(Dim::px(40.0))
+                    .flags(unbound_abi::NodeFlags::INTERACTIVE),
+                |row| {
+                    let leaf = if state.selected {
+                        LEAF_B_KEY
+                    } else {
+                        LEAF_A_KEY
+                    };
+                    row.container(
+                        leaf,
+                        RawNodeDesc::container()
+                            .width(Dim::px(240.0))
+                            .height(Dim::px(40.0))
+                            .flags(unbound_abi::NodeFlags::INTERACTIVE),
+                        |_| {},
+                    );
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(DirectClickApp, Vec2::new(320.0, 120.0));
+    rt.frame(0.0);
+
+    let pos = rt
+        .widget_rect(LEAF_A_KEY)
+        .expect("leaf A must be mounted")
+        .center();
+    rt.pointer_down(pos, PointerButton::Left);
+    rt.frame(0.016);
+    assert!(rt.state().selected);
+    rt.pointer_up(pos, PointerButton::Left);
+    assert_eq!(rt.state().clicks, 1);
+
+    rt.frame(0.05);
+    rt.pointer_down(pos, PointerButton::Left);
+    rt.pointer_up(pos, PointerButton::Left);
+    assert_eq!(rt.state().double_clicks, 1);
+}
