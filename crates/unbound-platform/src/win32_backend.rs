@@ -450,6 +450,37 @@ pub(crate) const fn should_post_wake_on_size_change(
     width > 0 && height > 0 && !in_modal_loop
 }
 
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "仅在 Win32 模态循环定时器回调中使用")
+)]
+pub(crate) const MODAL_RENDER_TIMER_ID: usize = 0x5542_4D52;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "仅在 Win32 模态循环帧调度中使用")
+)]
+pub(crate) enum ModalFrameTrigger {
+    Resize,
+    Tick,
+}
+
+#[must_use]
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "仅在 Win32 后端与单元测试中使用")
+)]
+pub(crate) fn modal_render_timer_interval_ms(refresh_hz: Option<f32>) -> u32 {
+    let Some(hz) = refresh_hz else {
+        return 10;
+    };
+    if !hz.is_finite() || hz <= 0.0 {
+        return 10;
+    }
+    ((1000.0 / f64::from(hz)).floor() as u32).clamp(10, 16)
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) type BorderlessNcCalcSizeAction = crate::resize::NcCalcSizeAction;
 
@@ -589,25 +620,26 @@ mod win32 {
         DestroyWindow, DispatchMessageW, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetClientRect,
         GetCursorPos, GetWindowLongPtrW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
         HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-        HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsChild, IsIconic, IsZoomed, LWA_ALPHA,
+        HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsChild, IsIconic, IsZoomed, KillTimer, LWA_ALPHA,
         LoadCursorW, MA_NOACTIVATE, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE,
         MsgWaitForMultipleObjectsEx, NCCALCSIZE_PARAMS, PM_REMOVE, PeekMessageW, PostMessageW,
         QS_ALLINPUT, RegisterClassExW, SC_KEYMENU, SIZE_MINIMIZED, SW_MAXIMIZE, SW_MINIMIZE,
         SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
-        SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-        WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED,
-        WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-        WM_DROPFILES, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP,
-        WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-        WM_IME_NOTIFY, WM_IME_REQUEST, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
-        WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-        WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE,
-        WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
-        WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_PAINT, WM_POWERBROADCAST, WM_QUIT,
-        WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT,
-        WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SIZING, WM_SYSCHAR, WM_SYSCOLORCHANGE,
-        WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_THEMECHANGED, WM_WINDOWPOSCHANGED,
-        WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED, WS_SYSMENU,
+        SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        TranslateMessage, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CANCELMODE,
+        WM_CAPTURECHANGED, WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
+        WM_DPICHANGED, WM_DROPFILES, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
+        WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION,
+        WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST, WM_IME_SETCONTEXT,
+        WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+        WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST,
+        WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_PAINT,
+        WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS,
+        WM_SETICON, WM_SETTEXT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SIZING, WM_SYSCHAR,
+        WM_SYSCOLORCHANGE, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_THEMECHANGED, WM_TIMER,
+        WM_WINDOWPOSCHANGED, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW,
+        WS_EX_LAYERED, WS_SYSMENU,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
 
@@ -760,19 +792,20 @@ mod win32 {
     pub(crate) const MODAL_FRAME_MIN_INTERVAL: std::time::Duration = std::time::Duration::ZERO;
 
     std::thread_local! {
-        static MODAL_FRAME_CALLBACK: std::cell::Cell<Option<*mut dyn FnMut(HWND)>> = const { std::cell::Cell::new(None) };
+        static MODAL_FRAME_CALLBACK: std::cell::Cell<Option<*mut dyn FnMut(HWND, super::ModalFrameTrigger)>> = const { std::cell::Cell::new(None) };
         static MODAL_FRAME_BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     struct ModalDispatchGuard;
 
     impl ModalDispatchGuard {
-        fn install<'a>(cb: &'a mut dyn FnMut(HWND)) -> Self {
+        fn install<'a>(cb: &'a mut dyn FnMut(HWND, super::ModalFrameTrigger)) -> Self {
             // SAFETY: 裸指针仅在当前栈帧 `ModalDispatchGuard` 存活期内有效，`Drop` 时无条件清空。
-            let raw: *mut dyn FnMut(HWND) = unsafe {
-                core::mem::transmute::<&'a mut dyn FnMut(HWND), *mut (dyn FnMut(HWND) + 'static)>(
-                    cb,
-                )
+            let raw: *mut dyn FnMut(HWND, super::ModalFrameTrigger) = unsafe {
+                core::mem::transmute::<
+                    &'a mut dyn FnMut(HWND, super::ModalFrameTrigger),
+                    *mut (dyn FnMut(HWND, super::ModalFrameTrigger) + 'static),
+                >(cb)
             };
             MODAL_FRAME_CALLBACK.with(|slot| slot.set(Some(raw)));
             Self
@@ -785,7 +818,7 @@ mod win32 {
         }
     }
 
-    fn trigger_modal_immediate_frame(hwnd: HWND) {
+    fn trigger_modal_frame(hwnd: HWND, trigger: super::ModalFrameTrigger) {
         let busy = MODAL_FRAME_BUSY.with(|flag| {
             if flag.get() {
                 true
@@ -809,7 +842,33 @@ mod win32 {
         if let Some(ptr) = cb_ptr {
             // SAFETY: `ptr` 由当前线程上层的 `ModalDispatchGuard` 挂载，且 `MODAL_FRAME_BUSY` 已阻止重入。
             unsafe {
-                (*ptr)(hwnd);
+                (*ptr)(hwnd, trigger);
+            }
+        }
+    }
+
+    fn enter_modal_render_timer(hwnd: HWND, data: &WindowUserData) {
+        let depth = data.modal_timer_depth.get();
+        data.modal_timer_depth.set(depth.saturating_add(1));
+        if depth == 0 {
+            let interval_ms = super::modal_render_timer_interval_ms(
+                crate::win32_window::win32::refresh_rate_hz(hwnd.0 as isize),
+            );
+            unsafe {
+                let _ = SetTimer(Some(hwnd), super::MODAL_RENDER_TIMER_ID, interval_ms, None);
+            }
+        }
+    }
+
+    fn exit_modal_render_timer(hwnd: HWND, data: &WindowUserData) {
+        let depth = data.modal_timer_depth.get();
+        if depth > 0 {
+            let next = depth - 1;
+            data.modal_timer_depth.set(next);
+            if next == 0 {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), super::MODAL_RENDER_TIMER_ID);
+                }
             }
         }
     }
@@ -1134,6 +1193,7 @@ mod win32 {
         accept_file_drops: bool,
         mouse_down_inside: std::cell::Cell<bool>,
         nc_mouse_down_or_sizemove: std::cell::Cell<bool>,
+        modal_timer_depth: std::cell::Cell<u32>,
         pressed_mouse_mask: std::cell::Cell<usize>,
         releasing_capture: std::cell::Cell<bool>,
         child_focus_yielded: std::cell::Cell<bool>,
@@ -1567,6 +1627,9 @@ mod win32 {
                 if let Some(reg) = data.inbound_drop_reg.take() {
                     crate::drag_bridge::revoke_inbound_drop_bridge(hwnd.0 as isize, reg);
                 }
+                if data.modal_timer_depth.replace(0) > 0 {
+                    let _ = unsafe { KillTimer(Some(hwnd), super::MODAL_RENDER_TIMER_ID) };
+                }
                 data.destroyed.store(true, Ordering::Release);
                 unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -1609,6 +1672,7 @@ mod win32 {
                 }
                 data.nc_mouse_down_or_sizemove.set(true);
                 MainLoopHeartbeat::global().push_modal_loop();
+                enter_modal_render_timer(hwnd, data);
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_SIZING => {
@@ -1625,15 +1689,25 @@ mod win32 {
                     crate::resize::ResizeAnchor::NONE.to_bits(),
                     Ordering::Release,
                 );
+                exit_modal_render_timer(hwnd, data);
                 MainLoopHeartbeat::global().pop_modal_loop();
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_ENTERMENULOOP => {
                 MainLoopHeartbeat::global().push_modal_loop();
+                enter_modal_render_timer(hwnd, data);
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_EXITMENULOOP => {
+                exit_modal_render_timer(hwnd, data);
                 MainLoopHeartbeat::global().pop_modal_loop();
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            WM_TIMER => {
+                if wparam.0 == super::MODAL_RENDER_TIMER_ID {
+                    trigger_modal_frame(hwnd, super::ModalFrameTrigger::Tick);
+                    return LRESULT(0);
+                }
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_SIZE => {
@@ -1685,7 +1759,7 @@ mod win32 {
                                     PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0))
                                 };
                             }
-                            trigger_modal_immediate_frame(hwnd);
+                            trigger_modal_frame(hwnd, super::ModalFrameTrigger::Resize);
                         }
                     }
                 }
@@ -2680,6 +2754,7 @@ mod win32 {
             accept_file_drops: should_accept_file_drops(config),
             mouse_down_inside: std::cell::Cell::new(false),
             nc_mouse_down_or_sizemove: std::cell::Cell::new(false),
+            modal_timer_depth: std::cell::Cell::new(0),
             pressed_mouse_mask: std::cell::Cell::new(0),
             releasing_capture: std::cell::Cell::new(false),
             child_focus_yielded: std::cell::Cell::new(false),
@@ -3072,6 +3147,7 @@ mod win32 {
             accept_file_drops: false,
             mouse_down_inside: std::cell::Cell::new(false),
             nc_mouse_down_or_sizemove: std::cell::Cell::new(false),
+            modal_timer_depth: std::cell::Cell::new(0),
             pressed_mouse_mask: std::cell::Cell::new(0),
             releasing_capture: std::cell::Cell::new(false),
             child_focus_yielded: std::cell::Cell::new(false),
@@ -3323,44 +3399,187 @@ mod win32 {
                     let _ = TranslateMessage(&msg);
                 }
                 {
-                    let mut modal_step = |target_hwnd: HWND| {
+                    let mut modal_step = |target_hwnd: HWND, trigger: super::ModalFrameTrigger| {
                         if modal_exit {
                             return;
                         }
-                        let Some(entry) = windows.iter_mut().find(|e| e.hwnd == target_hwnd) else {
-                            return;
-                        };
-                        let pending: Vec<PlatformEvent> =
-                            entry.user_data.events.borrow_mut().drain(..).collect();
-                        if pending.is_empty() {
-                            return;
-                        }
-                        let now = Instant::now();
-                        let active_anchor = crate::resize::ResizeAnchor::from_bits(
-                            entry.user_data.resize_anchor.load(Ordering::Acquire),
-                        );
-                        entry.state.set_resize_anchor(active_anchor);
-                        entry
-                            .state
-                            .set_modal_resize_active(active_anchor.is_active());
-                        entry
-                            .state
-                            .set_pointer_captured(entry.window.has_mouse_capture());
-                        for platform_event in pending {
-                            if matches!(platform_event, PlatformEvent::CloseRequested) {
-                                entry.user_data.events.borrow_mut().push(platform_event);
-                                return;
-                            }
-                            for out in apply(&mut entry.state, &platform_event, now) {
-                                if app.event(&mut entry.state, &entry.window, out) == Flow::Exit {
-                                    modal_exit = true;
+                        match trigger {
+                            super::ModalFrameTrigger::Resize => {
+                                let Some(entry) =
+                                    windows.iter_mut().find(|e| e.hwnd == target_hwnd)
+                                else {
+                                    return;
+                                };
+                                let pending: Vec<PlatformEvent> =
+                                    entry.user_data.events.borrow_mut().drain(..).collect();
+                                if pending.is_empty() {
                                     return;
                                 }
+                                let now = Instant::now();
+                                let active_anchor = crate::resize::ResizeAnchor::from_bits(
+                                    entry.user_data.resize_anchor.load(Ordering::Acquire),
+                                );
+                                entry.state.set_resize_anchor(active_anchor);
+                                entry
+                                    .state
+                                    .set_modal_resize_active(active_anchor.is_active());
+                                entry
+                                    .state
+                                    .set_pointer_captured(entry.window.has_mouse_capture());
+                                for platform_event in pending {
+                                    if matches!(platform_event, PlatformEvent::CloseRequested) {
+                                        entry.user_data.events.borrow_mut().push(platform_event);
+                                        return;
+                                    }
+                                    for out in apply(&mut entry.state, &platform_event, now) {
+                                        if app.event(&mut entry.state, &entry.window, out)
+                                            == Flow::Exit
+                                        {
+                                            modal_exit = true;
+                                            return;
+                                        }
+                                    }
+                                }
+                                entry.state.pacer.request_immediate(now);
+                                if app.frame(&mut entry.state, &entry.window) == Flow::Exit {
+                                    modal_exit = true;
+                                }
                             }
-                        }
-                        entry.state.pacer.request_immediate(now);
-                        if app.frame(&mut entry.state, &entry.window) == Flow::Exit {
-                            modal_exit = true;
+                            super::ModalFrameTrigger::Tick => {
+                                let tick_now = Instant::now();
+                                for entry in &mut windows {
+                                    let pending: Vec<PlatformEvent> =
+                                        entry.user_data.events.borrow_mut().drain(..).collect();
+                                    if pending.is_empty() {
+                                        continue;
+                                    }
+                                    let active_anchor = crate::resize::ResizeAnchor::from_bits(
+                                        entry.user_data.resize_anchor.load(Ordering::Acquire),
+                                    );
+                                    entry.state.set_resize_anchor(active_anchor);
+                                    entry
+                                        .state
+                                        .set_modal_resize_active(active_anchor.is_active());
+                                    entry
+                                        .state
+                                        .set_pointer_captured(entry.window.has_mouse_capture());
+                                    for platform_event in pending {
+                                        if matches!(platform_event, PlatformEvent::CloseRequested) {
+                                            entry
+                                                .user_data
+                                                .events
+                                                .borrow_mut()
+                                                .push(platform_event);
+                                            continue;
+                                        }
+                                        if matches!(
+                                            platform_event,
+                                            PlatformEvent::MonitorChanged { .. }
+                                                | PlatformEvent::DisplayTopologyChanged
+                                        ) && let Some(hz) = entry.window.refresh_rate_hz()
+                                        {
+                                            entry.state.pacer.set_display_refresh_hz(hz);
+                                        }
+                                        for out in
+                                            apply(&mut entry.state, &platform_event, tick_now)
+                                        {
+                                            if app.event(&mut entry.state, &entry.window, out)
+                                                == Flow::Exit
+                                            {
+                                                modal_exit = true;
+                                                return;
+                                            }
+                                        }
+                                    }
+                                }
+                                for (_, popup_entry) in &mut popup_windows {
+                                    let pending: Vec<PlatformEvent> = popup_entry
+                                        .user_data
+                                        .events
+                                        .borrow_mut()
+                                        .drain(..)
+                                        .collect();
+                                    for platform_event in pending {
+                                        for out in
+                                            apply(&mut popup_entry.state, &platform_event, tick_now)
+                                        {
+                                            if app.event(
+                                                &mut popup_entry.state,
+                                                &popup_entry.window,
+                                                out,
+                                            ) == Flow::Exit
+                                            {
+                                                modal_exit = true;
+                                                return;
+                                            }
+                                        }
+                                    }
+                                }
+                                let woke = wake_pending.swap(false, Ordering::AcqRel);
+                                if woke {
+                                    for entry in &mut windows {
+                                        if !entry.state.pacer.is_suspended() {
+                                            entry.state.pacer.request_frame(tick_now);
+                                        }
+                                    }
+                                }
+                                let frame_now = Instant::now();
+                                let app_wake_due = app.next_wake().is_some_and(|t| t <= frame_now);
+                                for entry in &mut windows {
+                                    if entry.state.pacer.is_suspended() {
+                                        if woke
+                                            && app.frame(&mut entry.state, &entry.window)
+                                                == Flow::Exit
+                                        {
+                                            modal_exit = true;
+                                            return;
+                                        }
+                                        continue;
+                                    }
+                                    let redraw = entry
+                                        .user_data
+                                        .redraw_requested
+                                        .swap(false, Ordering::AcqRel);
+                                    let should_render = crate::pacing::evaluate_window_render_gate(
+                                        &mut entry.state.pacer,
+                                        redraw,
+                                        app_wake_due,
+                                        frame_now,
+                                    );
+                                    if !should_render {
+                                        continue;
+                                    }
+                                    entry.state.pacer.clear_pending_frame();
+                                    if app.frame(&mut entry.state, &entry.window) == Flow::Exit {
+                                        modal_exit = true;
+                                        return;
+                                    }
+                                }
+                                for (_, popup_entry) in &mut popup_windows {
+                                    if popup_entry.state.pacer.is_suspended() {
+                                        continue;
+                                    }
+                                    let redraw = popup_entry
+                                        .user_data
+                                        .redraw_requested
+                                        .swap(false, Ordering::AcqRel);
+                                    let should_render = crate::pacing::evaluate_window_render_gate(
+                                        &mut popup_entry.state.pacer,
+                                        redraw,
+                                        app_wake_due,
+                                        frame_now,
+                                    );
+                                    if should_render {
+                                        popup_entry.state.pacer.clear_pending_frame();
+                                        if app.frame(&mut popup_entry.state, &popup_entry.window)
+                                            == Flow::Exit
+                                        {
+                                            modal_exit = true;
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
                         }
                     };
                     let _guard = ModalDispatchGuard::install(&mut modal_step);
@@ -4610,6 +4829,21 @@ mod style_tests {
             std::time::Duration::ZERO,
             "modal WM_SIZE immediate frame must not drop latest size frames via time throttling"
         );
+    }
+
+    #[test]
+    fn modal_render_timer_interval_clamps_to_win32_timer_bounds() {
+        use super::modal_render_timer_interval_ms;
+
+        assert_eq!(modal_render_timer_interval_ms(None), 10);
+        assert_eq!(modal_render_timer_interval_ms(Some(0.0)), 10);
+        assert_eq!(modal_render_timer_interval_ms(Some(-60.0)), 10);
+        assert_eq!(modal_render_timer_interval_ms(Some(f32::NAN)), 10);
+        assert_eq!(modal_render_timer_interval_ms(Some(f32::INFINITY)), 10);
+        assert_eq!(modal_render_timer_interval_ms(Some(30.0)), 16);
+        assert_eq!(modal_render_timer_interval_ms(Some(60.0)), 16);
+        assert_eq!(modal_render_timer_interval_ms(Some(120.0)), 10);
+        assert_eq!(modal_render_timer_interval_ms(Some(240.0)), 10);
     }
 
     #[cfg(windows)]
