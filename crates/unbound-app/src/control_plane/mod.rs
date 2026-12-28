@@ -12,7 +12,7 @@ pub mod signal;
 use std::collections::HashMap;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -20,6 +20,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use unbound_math::Vec2;
 use unbound_platform::{WindowConfig, WindowId};
 
+use crate::capability::{
+    CapabilityError, CapabilityHandler, CapabilityProvider, CapabilityRegistry, CapabilitySpec,
+};
 use crate::clock::ClockMode;
 use crate::multi_window::MultiWindowFactory;
 use crate::testing::{DesktopCompositeMetadata, VirtualDesktopHarness};
@@ -43,7 +46,13 @@ pub use ipc::{
     IpcListener, IpcStream, build_ipc_endpoint, cleanup_stale_ipc_endpoint, connect_ipc,
     is_ipc_endpoint_reachable,
 };
-pub use mcp_provider::UiControlToolProvider;
+pub use jobs::{
+    CancellationToken, JobCapabilityProvider, JobHandle, JobId, JobManager, JobProgressReporter,
+    JobSnapshot, JobState,
+};
+pub use mcp_provider::{
+    UiControlToolProvider, capability_spec_to_mcp_tool, command_risk_to_mcp_tier,
+};
 pub use protocol::{
     ActionOutcome, ClipboardOutcome, ClipboardRequest, ClockAdvanceOutcome, CommandInfo,
     ConsoleEntryJson, ConsoleQueryRequest, ConsoleQueryResponse, ControlStatus, CursorSnapshot,
@@ -78,8 +87,13 @@ pub use render_protocol::{
     RenderReadbackTargetRequest, RenderReadbackTargetResponse, RenderRtSnapshotDto,
     RenderSetDiagnosticModeRequest, RenderSetDiagnosticModeResponse,
 };
-pub use server::{DesktopScreenshotCallback, GatewayExtensionCallback, is_origin_allowed};
-use server::{GatewayState, GatewayWindowEntry, spawn_gateway_server, spawn_ipc_gateway_server};
+pub use server::{
+    AsyncCapabilityHandler, DesktopScreenshotCallback, GatewayExtensionCallback, is_origin_allowed,
+};
+use server::{
+    GatewayState, GatewayWindowEntry, RegisteredCapabilityHandler, spawn_gateway_server,
+    spawn_ipc_gateway_server,
+};
 pub use signal::{install_graceful_shutdown_handler, is_shutdown_requested};
 
 #[derive(Clone, Debug)]
@@ -374,6 +388,15 @@ impl ControlPlaneGateway {
             mcp_policy.clone(),
         ));
 
+        let job_manager = JobManager::with_defaults();
+        let mut capability_registry = CapabilityRegistry::new();
+        let mut capability_handlers = HashMap::new();
+        GatewayState::init_builtin_jobs(
+            &mut capability_registry,
+            &mut capability_handlers,
+            &job_manager,
+        );
+
         let state = Arc::new(GatewayState {
             app_name: config.app_name.clone(),
             addr,
@@ -388,6 +411,10 @@ impl ControlPlaneGateway {
             desktop_screenshot: Mutex::new(None),
             gateway_extension: RwLock::new(None),
             custom_commands: Arc::new(RwLock::new(Vec::new())),
+            capability_registry: RwLock::new(capability_registry),
+            capability_handlers: RwLock::new(capability_handlers),
+            job_manager,
+            next_invocation_id: AtomicU64::new(0),
             repro_steps: Mutex::new(Vec::new()),
             mcp_registry: Arc::clone(&mcp_registry),
             mcp_policy,
@@ -595,11 +622,20 @@ impl ControlPlaneGateway {
 
     pub fn register_custom_commands(&self, commands: Vec<ControlCommandSpec>) {
         if let Ok(mut guard) = self.state.custom_commands.write() {
-            for cmd in commands {
+            for cmd in &commands {
                 if let Some(existing) = guard.iter_mut().find(|c| c.name == cmd.name) {
-                    *existing = cmd;
+                    *existing = cmd.clone();
                 } else {
-                    guard.push(cmd);
+                    guard.push(cmd.clone());
+                }
+            }
+        }
+        if let Ok(mut registry) = self.state.capability_registry.write() {
+            for cmd in commands {
+                if let Ok(spec) = CapabilitySpec::from_control_command(cmd)
+                    && !registry.contains(&spec.name)
+                {
+                    let _ = registry.register(spec);
                 }
             }
         }
@@ -608,6 +644,116 @@ impl ControlPlaneGateway {
     #[must_use]
     pub fn custom_commands(&self) -> Vec<ControlCommandSpec> {
         self.state.custom_commands_snapshot()
+    }
+
+    #[must_use]
+    pub fn job_manager(&self) -> JobManager {
+        self.state.job_manager.clone()
+    }
+
+    #[must_use]
+    pub fn capability_registry_snapshot(&self) -> CapabilityRegistry {
+        self.state
+            .capability_registry
+            .read()
+            .map(|reg| reg.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn register_capability_spec(&self, spec: CapabilitySpec) -> Result<(), CapabilityError> {
+        let mut registry = self
+            .state
+            .capability_registry
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        registry.register(spec)
+    }
+
+    pub fn register_capability_provider(
+        &self,
+        provider: &dyn CapabilityProvider,
+    ) -> Result<(), CapabilityError> {
+        let mut registry = self
+            .state
+            .capability_registry
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        registry.register_provider(provider)
+    }
+
+    pub fn register_capability_handler(
+        &self,
+        name: &str,
+        handler: Arc<dyn CapabilityHandler>,
+    ) -> Result<(), CapabilityError> {
+        let canonical = {
+            let registry = self
+                .state
+                .capability_registry
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            registry
+                .resolve_name(name)
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    CapabilityError::not_found(
+                        format!("capability '{name}' is not registered"),
+                        Some(name.to_owned()),
+                    )
+                })?
+        };
+        let mut handlers = self
+            .state
+            .capability_handlers
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        handlers.insert(canonical, RegisteredCapabilityHandler::Sync(handler));
+        Ok(())
+    }
+
+    pub fn register_capability(
+        &self,
+        spec: CapabilitySpec,
+        handler: Arc<dyn CapabilityHandler>,
+    ) -> Result<(), CapabilityError> {
+        let canonical = spec.name.clone();
+        self.register_capability_spec(spec)?;
+        let mut handlers = self
+            .state
+            .capability_handlers
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        handlers.insert(canonical, RegisteredCapabilityHandler::Sync(handler));
+        Ok(())
+    }
+
+    pub fn register_async_capability(
+        &self,
+        spec: CapabilitySpec,
+        handler: AsyncCapabilityHandler,
+    ) -> Result<(), CapabilityError> {
+        let canonical = spec.name.clone();
+        self.register_capability_spec(spec)?;
+        let mut handlers = self
+            .state
+            .capability_handlers
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        handlers.insert(canonical, RegisteredCapabilityHandler::Async(handler));
+        Ok(())
+    }
+
+    pub fn register_capability_alias(
+        &self,
+        alias: impl Into<String>,
+        target: &str,
+    ) -> Result<(), CapabilityError> {
+        let mut registry = self
+            .state
+            .capability_registry
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        registry.register_alias(alias, target)
     }
 
     pub fn register_window(&self, summary: WindowSummary) -> ControlBridgeHandle {
