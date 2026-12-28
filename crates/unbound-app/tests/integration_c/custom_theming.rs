@@ -5,7 +5,8 @@ use unbound_a11y::A11yAction;
 use unbound_anim::MotionPolicy;
 use unbound_app::theme_driver::{ThemeTransitionDriver, make_theme_snapshot_key};
 use unbound_app::{
-    AppContext, CustomLayoutEmitContext, CustomPaletteSet, StylePatch, WidgetStyleDefaults,
+    AppContext, AppEvent, AppRuntime, Application, CpuRedrawTier, CustomLayoutEmitContext,
+    CustomPaletteSet, DirtyFlags, EventOutcome, StylePatch, ViewBuilder, WidgetStyleDefaults,
     WidgetStyleKind,
 };
 use unbound_math::{Color, Rect, Vec2};
@@ -17,6 +18,7 @@ use unbound_widgets::button::{ButtonDesc, ButtonTokens, emit_button_with_default
 use unbound_widgets::control_behavior::{
     ActivationKey, ControlBehavior, ControlPointerInput, KeyTransition,
 };
+use unbound_widgets::diff::SceneDiff;
 use unbound_widgets::selectable_text::SelectableTextDesc;
 use unbound_widgets::style_patch::{resolve_four_level_f32, resolve_four_level_token};
 use unbound_widgets::{ControlState, FocusVisualMargin, PointerPhase};
@@ -365,4 +367,190 @@ fn selectable_text_default_selection_token_is_token_selection() {
     assert_eq!(desc.selection_color, Token::SELECTION);
     let auto = SelectableTextDesc::text("Select me");
     assert_eq!(auto.selection_color, Token::SELECTION);
+}
+
+#[test]
+fn app_context_pending_dirty_decouples_theme_lut_chrome_paint_and_layout() {
+    let mut ctx = AppContext::new(Vec2::new(800.0, 600.0));
+    assert_eq!(ctx.pending_dirty(), DirtyFlags::NONE);
+
+    ctx.set_theme(ThemeKind::Light);
+    assert_eq!(ctx.pending_dirty(), DirtyFlags::THEME_LUT);
+    assert_eq!(ctx.take_pending_dirty_flags(), DirtyFlags::THEME_LUT);
+    assert_eq!(ctx.pending_dirty(), DirtyFlags::NONE);
+
+    ctx.set_theme(ThemeKind::Light);
+    assert_eq!(ctx.pending_dirty(), DirtyFlags::NONE);
+
+    let custom_palettes = CustomPaletteSet::new(
+        unbound_theme::win11::light(),
+        unbound_theme::win11::dark()
+            .with_color(Token::PRIMARY, Color::from_srgb8(0x33, 0x99, 0xFF, 0xFF)),
+    );
+    ctx.set_custom_palettes(custom_palettes);
+    assert_eq!(ctx.pending_dirty(), DirtyFlags::THEME_LUT);
+    assert_eq!(ctx.take_pending_dirty_flags(), DirtyFlags::THEME_LUT);
+
+    assert!(ctx.clear_custom_palettes());
+    assert_eq!(ctx.pending_dirty(), DirtyFlags::THEME_LUT);
+    assert_eq!(ctx.take_pending_dirty_flags(), DirtyFlags::THEME_LUT);
+
+    ctx.set_surface_style(unbound_theme::SurfaceStyle::Solid);
+    assert_eq!(ctx.pending_dirty(), DirtyFlags::CHROME_PAINT);
+    assert_eq!(ctx.take_pending_dirty_flags(), DirtyFlags::CHROME_PAINT);
+
+    ctx.set_transparency_enabled(!ctx.transparency_enabled());
+    assert_eq!(ctx.pending_dirty(), DirtyFlags::CHROME_PAINT);
+    assert_eq!(ctx.take_pending_dirty_flags(), DirtyFlags::CHROME_PAINT);
+
+    let mut outline = ctx.outline_settings();
+    outline.primary_width += 1.0;
+    ctx.set_outline_settings(outline);
+    assert_eq!(ctx.pending_dirty(), DirtyFlags::CHROME_PAINT);
+    assert_eq!(ctx.take_pending_dirty_flags(), DirtyFlags::CHROME_PAINT);
+
+    ctx.set_widget_style_defaults(Arc::new(WidgetStyleDefaults::default()));
+    assert_eq!(
+        ctx.pending_dirty(),
+        DirtyFlags::LAYOUT | DirtyFlags::CHROME_PAINT
+    );
+    assert_eq!(
+        ctx.take_pending_dirty_flags(),
+        DirtyFlags::LAYOUT | DirtyFlags::CHROME_PAINT
+    );
+
+    assert!(ctx.clear_widget_style_defaults());
+    assert_eq!(
+        ctx.pending_dirty(),
+        DirtyFlags::LAYOUT | DirtyFlags::CHROME_PAINT
+    );
+    assert_eq!(
+        ctx.take_pending_dirty_flags(),
+        DirtyFlags::LAYOUT | DirtyFlags::CHROME_PAINT
+    );
+
+    let mut tab_sizing = ctx.tab_sizing();
+    tab_sizing.min_width += 12.0;
+    ctx.set_tab_sizing(tab_sizing);
+    assert_eq!(
+        ctx.pending_dirty(),
+        DirtyFlags::LAYOUT | DirtyFlags::CHROME_PAINT
+    );
+    assert_eq!(
+        ctx.take_pending_dirty_flags(),
+        DirtyFlags::LAYOUT | DirtyFlags::CHROME_PAINT
+    );
+
+    ctx.set_theme(ThemeKind::Dark);
+    ctx.set_surface_style(unbound_theme::SurfaceStyle::Acrylic);
+    assert_eq!(
+        ctx.pending_dirty(),
+        DirtyFlags::THEME_LUT | DirtyFlags::CHROME_PAINT
+    );
+    assert!(ctx.take_pending_dirty());
+    assert_eq!(ctx.pending_dirty(), DirtyFlags::NONE);
+}
+
+#[test]
+fn sixty_palette_updates_run_zero_layouts_and_zero_view_rebuilds_with_instant_driver_sync() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct PaletteProbeApp {
+        view_calls: Arc<AtomicUsize>,
+    }
+
+    impl Application for PaletteProbeApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::default()
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+            self.view_calls.fetch_add(1, Ordering::Relaxed);
+            let _ = view.button(
+                101,
+                ButtonDesc::new(Rect::new(16.0, 16.0, 140.0, 36.0), "Probe"),
+            );
+        }
+    }
+
+    let view_calls = Arc::new(AtomicUsize::new(0));
+    let mut rt = AppRuntime::new(
+        PaletteProbeApp {
+            view_calls: Arc::clone(&view_calls),
+        },
+        Vec2::new(640.0, 360.0),
+    );
+    let initial = rt.frame(1.0 / 60.0);
+    assert!(rt.last_frame_ran_layout());
+    assert_eq!(initial.cpu_redraw_tier, CpuRedrawTier::FullRebuild);
+    let initial_views = view_calls.load(Ordering::Relaxed);
+    assert!(initial_views >= 1);
+
+    let mut driver = ThemeTransitionDriver::new(
+        ThemeSet::for_product(ProductPreset::Win11, AccentBrand::Blue),
+        ThemeKind::Dark,
+    );
+    let _ = rt.sync_theme_driver_palette_at(&mut driver, 0.0, true);
+
+    let mut layout_runs = 0usize;
+    let views_before = view_calls.load(Ordering::Relaxed);
+    for step in 1..=60u32 {
+        let primary = Color::from_srgb8(
+            ((step * 4) % 256) as u8,
+            ((step * 7) % 256) as u8,
+            ((255 - step * 3) % 256) as u8,
+            0xFF,
+        );
+        let palettes = CustomPaletteSet::new(
+            unbound_theme::win11::light().with_color(Token::PRIMARY, primary),
+            unbound_theme::win11::dark().with_color(Token::PRIMARY, primary),
+        );
+        rt.context_mut().set_custom_palettes(palettes);
+        assert!(rt.has_pending_dirty());
+        assert_eq!(rt.dirty(), DirtyFlags::THEME_LUT);
+
+        let sync = rt.sync_theme_driver_palette_at(&mut driver, f64::from(step) * 0.016, true);
+        assert!(sync.lut_updated);
+        assert!(!sync.animating);
+        assert_eq!(sync.remaining_secs, 0.0);
+        assert!((driver.progress() - 1.0).abs() < 1e-6);
+
+        let report = rt.frame(1.0 / 60.0);
+        assert_eq!(report.dirty, DirtyFlags::THEME_LUT);
+        assert_eq!(report.diff, SceneDiff::Identical);
+        assert_eq!(report.damage_rect, None);
+        assert_eq!(report.cpu_redraw_tier, CpuRedrawTier::Tier1ZeroLayout);
+        if rt.last_frame_ran_layout() {
+            layout_runs += 1;
+        }
+    }
+
+    assert_eq!(layout_runs, 0);
+    assert_eq!(view_calls.load(Ordering::Relaxed) - views_before, 0);
+
+    rt.context_mut()
+        .set_surface_style(unbound_theme::SurfaceStyle::Solid);
+    let chrome_report = rt.frame(1.0 / 60.0);
+    assert_eq!(chrome_report.dirty, DirtyFlags::CHROME_PAINT);
+    assert!(!rt.last_frame_ran_layout());
+    assert!(view_calls.load(Ordering::Relaxed) > views_before);
+
+    let mut tab_sizing = rt.context().tab_sizing();
+    tab_sizing.min_width += 16.0;
+    rt.context_mut().set_tab_sizing(tab_sizing);
+    let layout_report = rt.frame(1.0 / 60.0);
+    assert_eq!(
+        layout_report.dirty,
+        DirtyFlags::LAYOUT | DirtyFlags::CHROME_PAINT
+    );
+    assert!(rt.last_frame_ran_layout());
 }
