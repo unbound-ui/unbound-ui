@@ -17,7 +17,7 @@ use unbound_workspace::DropEffect;
 
 impl AppContext {
     pub fn invalidate(&mut self) {
-        self.pending_dirty.set(true);
+        self.mark_pending_dirty(crate::DirtyFlags::PAINT);
     }
 
     pub(crate) fn recompute_date_time_format(&mut self) -> bool {

@@ -194,7 +194,7 @@ impl AppContext {
     pub fn set_theme(&mut self, theme: ThemeKind) {
         if self.theme != theme {
             self.theme = theme;
-            self.pending_dirty.set(true);
+            self.mark_pending_dirty(crate::DirtyFlags::THEME_LUT);
         }
     }
 
@@ -231,9 +231,24 @@ impl AppContext {
         unbound_platform::clipboard::SystemClipboard::sequence_number()
     }
 
+    pub(crate) fn mark_pending_dirty(&self, flags: crate::DirtyFlags) {
+        self.pending_dirty
+            .set(self.pending_dirty.get().merge(flags));
+    }
+
+    #[must_use]
+    pub fn pending_dirty(&self) -> crate::DirtyFlags {
+        self.pending_dirty.get()
+    }
+
+    #[must_use]
+    pub fn take_pending_dirty_flags(&self) -> crate::DirtyFlags {
+        self.pending_dirty.replace(crate::DirtyFlags::NONE)
+    }
+
     #[must_use]
     pub fn take_pending_dirty(&self) -> bool {
-        self.pending_dirty.replace(false)
+        self.take_pending_dirty_flags() != crate::DirtyFlags::NONE
     }
 
     #[must_use]
@@ -413,7 +428,7 @@ impl AppContext {
             custom_viewport_slots: FxHashMap::default(),
             pending_viewport_render_scales: Vec::new(),
             pending_viewport_pass_ops: Vec::new(),
-            pending_dirty: Cell::new(false),
+            pending_dirty: Cell::new(crate::DirtyFlags::NONE),
             animation_requested: Cell::new(false),
         }
     }
@@ -602,7 +617,7 @@ impl AppContext {
     pub fn set_custom_palettes(&mut self, palettes: unbound_theme::CustomPaletteSet) {
         self.custom_palettes = Some(palettes);
         self.custom_palette_revision = self.custom_palette_revision.wrapping_add(1);
-        self.pending_dirty.set(true);
+        self.mark_pending_dirty(crate::DirtyFlags::THEME_LUT);
     }
 
     pub fn clear_custom_palettes(&mut self) -> bool {
@@ -616,7 +631,7 @@ impl AppContext {
         if let Some(accent) = self.stashed_accent.take() {
             self.accent = accent;
         }
-        self.pending_dirty.set(true);
+        self.mark_pending_dirty(crate::DirtyFlags::THEME_LUT);
         true
     }
 
@@ -635,14 +650,14 @@ impl AppContext {
         defaults: Arc<unbound_widgets::WidgetStyleDefaults>,
     ) {
         self.widget_style_defaults = Some(defaults);
-        self.pending_dirty.set(true);
+        self.mark_pending_dirty(crate::DirtyFlags::LAYOUT | crate::DirtyFlags::CHROME_PAINT);
     }
 
     pub fn clear_widget_style_defaults(&mut self) -> bool {
         if self.widget_style_defaults.take().is_none() {
             return false;
         }
-        self.pending_dirty.set(true);
+        self.mark_pending_dirty(crate::DirtyFlags::LAYOUT | crate::DirtyFlags::CHROME_PAINT);
         true
     }
 
@@ -1191,7 +1206,10 @@ impl AppContext {
     }
 
     pub fn set_transparency_enabled(&mut self, enabled: bool) {
-        self.transparency_enabled = enabled;
+        if self.transparency_enabled != enabled {
+            self.transparency_enabled = enabled;
+            self.mark_pending_dirty(crate::DirtyFlags::CHROME_PAINT);
+        }
     }
 
     #[must_use]
@@ -1200,7 +1218,10 @@ impl AppContext {
     }
 
     pub fn set_surface_style(&mut self, style: unbound_theme::SurfaceStyle) {
-        self.surface_style = style;
+        if self.surface_style != style {
+            self.surface_style = style;
+            self.mark_pending_dirty(crate::DirtyFlags::CHROME_PAINT);
+        }
     }
 
     #[must_use]
@@ -1237,7 +1258,11 @@ impl AppContext {
     }
 
     pub fn set_outline_settings(&mut self, settings: unbound_theme::OutlineSettings) {
-        self.outline_settings = settings.sanitized();
+        let sanitized = settings.sanitized();
+        if self.outline_settings != sanitized {
+            self.outline_settings = sanitized;
+            self.mark_pending_dirty(crate::DirtyFlags::CHROME_PAINT);
+        }
     }
 
     #[must_use]
@@ -1246,7 +1271,11 @@ impl AppContext {
     }
 
     pub fn set_tab_sizing(&mut self, settings: unbound_theme::TabSizingSettings) {
-        self.tab_sizing = settings.sanitized();
+        let sanitized = settings.sanitized();
+        if self.tab_sizing != sanitized {
+            self.tab_sizing = sanitized;
+            self.mark_pending_dirty(crate::DirtyFlags::LAYOUT | crate::DirtyFlags::CHROME_PAINT);
+        }
     }
 
     #[must_use]

@@ -212,7 +212,7 @@ pub struct AppContext {
     pub(crate) custom_viewport_slots: FxHashMap<unbound_gpu::ViewportId, u32>,
     pub(crate) pending_viewport_render_scales: Vec<(unbound_gpu::ViewportId, f32)>,
     pub(crate) pending_viewport_pass_ops: Vec<ViewportPassOp>,
-    pub(crate) pending_dirty: Cell<bool>,
+    pub(crate) pending_dirty: Cell<crate::DirtyFlags>,
     pub(crate) animation_requested: Cell<bool>,
 }
 

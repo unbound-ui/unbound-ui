@@ -4880,12 +4880,15 @@ impl<A: Application> AppRuntime<A> {
 
     #[must_use]
     pub fn dirty(&self) -> DirtyFlags {
-        self.dirty
+        self.dirty.merge(self.ctx.pending_dirty())
     }
 
     #[must_use]
     pub fn has_pending_dirty(&self) -> bool {
-        self.dirty.bits() != 0 || self.force_rebuild || self.asset_hub.has_pending_external_redraw()
+        self.dirty.bits() != 0
+            || self.ctx.pending_dirty().bits() != 0
+            || self.force_rebuild
+            || self.asset_hub.has_pending_external_redraw()
     }
 
     pub fn invalidate(&mut self) {
@@ -5937,13 +5940,50 @@ impl<A: Application> AppRuntime<A> {
     }
 
     pub fn set_theme(&mut self, kind: ThemeKind) -> DirtyFlags {
+        let prev = self.ctx.theme;
         self.ctx.theme = kind;
         self.tray_host.borrow().sync_theme(kind);
-        let flags = self
-            .dispatch(AppEvent::Theme { kind })
-            .merge(DirtyFlags::PAINT);
+        let base_dirty = if (prev == ThemeKind::HighContrast) != (kind == ThemeKind::HighContrast) {
+            DirtyFlags::THEME_LUT | DirtyFlags::CHROME_PAINT
+        } else {
+            DirtyFlags::THEME_LUT
+        };
+        let flags = self.dispatch(AppEvent::Theme { kind }).merge(base_dirty);
         self.mark(flags);
         flags
+    }
+
+    pub fn sync_theme_driver_palette_at(
+        &self,
+        driver: &mut crate::theme_driver::ThemeTransitionDriver,
+        now_secs: f64,
+        force_instant: bool,
+    ) -> crate::theme_driver::ThemeSyncOutcome {
+        let sync_id = if self.ctx.custom_palettes().is_some() {
+            crate::theme_driver::make_custom_palette_sync_id(
+                self.ctx.custom_palette_revision(),
+                self.ctx.theme,
+            )
+        } else {
+            let key = crate::theme_driver::make_theme_snapshot_key(
+                self.ctx.theme,
+                self.ctx.preset,
+                self.ctx.accent,
+                self.ctx.resolved_system_accent(),
+            );
+            let mut hasher = rustc_hash::FxHasher::default();
+            core::hash::Hash::hash(&key, &mut hasher);
+            core::hash::Hasher::finish(&hasher) & ((1u64 << 63) - 1)
+        };
+        let palette = self.ctx.active_palette();
+        driver.sync_palette_at(
+            sync_id,
+            &palette,
+            self.ctx.theme_transition,
+            now_secs,
+            self.motion_policy(),
+            force_instant,
+        )
     }
 
     #[must_use]
@@ -7089,8 +7129,8 @@ impl<A: Application> AppRuntime<A> {
                     .pool()
                     .on_theme_changed(self.snapshot_theme_generation);
             }
-            self.force_rebuild = true;
-            self.dirty |= DirtyFlags::ALL;
+            self.only_builtin_anim_dirty = false;
+            self.dirty |= DirtyFlags::CHROME_PAINT;
         }
         if let Some(settings) = self.ctx.text_settings.take() {
             self.apply_text_settings(&settings);
@@ -7146,6 +7186,14 @@ impl<A: Application> AppRuntime<A> {
             self.only_builtin_anim_dirty = false;
         }
         self.dirty = self.dirty.merge(asset_dirty);
+        let ctx_dirty = self.ctx.take_pending_dirty_flags();
+        if ctx_dirty != DirtyFlags::NONE {
+            self.only_builtin_anim_dirty = false;
+            self.dirty = self.dirty.merge(ctx_dirty);
+            if ctx_dirty.needs_rebuild() {
+                self.force_rebuild = true;
+            }
+        }
         if self.ctx.take_scale_osd_dirty() {
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -7200,6 +7248,68 @@ impl<A: Application> AppRuntime<A> {
                 diff: SceneDiff::Identical,
                 damage_rect: Some(unbound_gpu::damage::DamageRect::EMPTY),
                 cpu_redraw_tier: CpuRedrawTier::Skipped,
+                dirty,
+                primitives: self.collector.primitives.len(),
+                bytes: 0,
+                aux_changed: false,
+                backdrops: self.backdrops.clone(),
+                atlas_uploads: self.collect_atlas_uploads(),
+                external_texture_ops: self.take_external_texture_ops_merged(),
+                managed_external_texture_ops: self.take_managed_external_texture_ops_merged(),
+                video_surface_ops: Vec::new(),
+                texture_blurs: self.last_texture_blurs.clone(),
+                video_frame_upload_count: video_metrics.frame_upload_count,
+                video_frame_dropped_count: video_metrics.frame_dropped_count,
+                active_video_surfaces: video_metrics.active_surfaces,
+                video_vram_bytes: video_metrics.vram_bytes,
+                video_eviction_count: video_metrics.eviction_count,
+                video_upload_tier: video_metrics.upload_tier,
+                custom_viewports,
+                active_custom_viewports,
+                viewport_pass_dispatches,
+                viewport_resize_count,
+                bc7_active_pages: self.asset_hub.bc7_active_pages(),
+                bc7_vram_bytes: self.asset_hub.bc7_vram_bytes(),
+                bc7_uploads_this_frame: self.asset_hub.bc7_uploads_this_frame(),
+                bc7_pending_uploads: self.asset_hub.bc7_pending_uploads(),
+                bc7_eviction_count: self.asset_hub.bc7_eviction_count(),
+                bc7_fallback_active: self.asset_hub.bc7_fallback_active(),
+                bc7_ops: self.take_bc7_ops_merged(),
+                tile_atlas_ops: self.take_tile_atlas_ops_merged(),
+            };
+            return self.apply_deferred_scene_sync(report);
+        }
+
+        if dirty.is_theme_lut_only() && !self.force_rebuild && self.layout_initialized {
+            self.only_builtin_anim_dirty = false;
+            self.last_frame_cpu_timing.view_ms = 0.0;
+            self.last_frame_cpu_timing.layout_ms = 0.0;
+            self.last_frame_cpu_timing.upload_ms = 0.0;
+            self.last_layout_stats = LayoutStats::default();
+            self.last_frame_ran_layout = false;
+            self.last_damage_rect = None;
+            self.last_cpu_redraw_tier = CpuRedrawTier::Tier1ZeroLayout;
+            self.tier1_zero_layout_frames = self.tier1_zero_layout_frames.saturating_add(1);
+            self.hit_router_skipped_frames = self.hit_router_skipped_frames.saturating_add(1);
+            self.diff = SceneDiff::Identical;
+            let video_metrics = self.asset_hub.video_surface_metrics();
+            let custom_viewports = self.custom_viewport_last_entries.clone();
+            let active_custom_viewports = custom_viewports.len();
+            let viewport_pass_dispatches =
+                core::mem::take(&mut self.custom_viewport_pending_dispatches);
+            let viewport_resize_count =
+                core::mem::take(&mut self.custom_viewport_frame_resize_count);
+            if viewport_resize_count > 0 || viewport_pass_dispatches > 0 {
+                self.active_preview_custom_viewport_epoch =
+                    self.active_preview_custom_viewport_epoch.wrapping_add(1);
+            }
+            if self.asset_hub.finish_bc7_frame_lru() {
+                self.dirty = self.dirty.merge(DirtyFlags::PAINT);
+            }
+            let report = FrameReport {
+                diff: SceneDiff::Identical,
+                damage_rect: None,
+                cpu_redraw_tier: CpuRedrawTier::Tier1ZeroLayout,
                 dirty,
                 primitives: self.collector.primitives.len(),
                 bytes: 0,

@@ -797,7 +797,9 @@ impl DirtyFlags {
     pub const LAYOUT: Self = Self { bits: 1 << 1 };
     pub const A11Y: Self = Self { bits: 1 << 2 };
     pub const TEXT: Self = Self { bits: 1 << 3 };
-    pub const ALL: Self = Self { bits: 0b1111 };
+    pub const THEME_LUT: Self = Self { bits: 1 << 4 };
+    pub const CHROME_PAINT: Self = Self { bits: 1 << 5 };
+    pub const ALL: Self = Self { bits: 0b0011_1111 };
 
     #[must_use]
     pub const fn bits(self) -> u8 {
@@ -824,7 +826,17 @@ impl DirtyFlags {
     }
 
     #[must_use]
+    pub const fn is_theme_lut_only(self) -> bool {
+        self.bits == Self::THEME_LUT.bits
+    }
+
+    #[must_use]
     pub const fn needs_rebuild(self) -> bool {
+        self.contains(Self::LAYOUT) || self.contains(Self::ALL)
+    }
+
+    #[must_use]
+    pub const fn needs_layout(self) -> bool {
         self.contains(Self::LAYOUT) || self.contains(Self::ALL)
     }
 
@@ -1810,5 +1822,49 @@ pub(crate) const fn default_frame_pacing_telemetry() -> unbound_platform::FrameP
         gpu_timestamp_supported: false,
         gpu_sample_seq: 0,
         cpu_frame_ms: 0.0,
+    }
+}
+
+#[cfg(test)]
+mod dirty_flags_tests {
+    use super::DirtyFlags;
+
+    #[test]
+    fn dirty_flags_theme_lut_and_chrome_paint_decoupled_from_layout_and_rebuild() {
+        assert_eq!(DirtyFlags::THEME_LUT.bits(), 1 << 4);
+        assert_eq!(DirtyFlags::CHROME_PAINT.bits(), 1 << 5);
+        assert!(DirtyFlags::ALL.contains(DirtyFlags::PAINT));
+        assert!(DirtyFlags::ALL.contains(DirtyFlags::LAYOUT));
+        assert!(DirtyFlags::ALL.contains(DirtyFlags::A11Y));
+        assert!(DirtyFlags::ALL.contains(DirtyFlags::TEXT));
+        assert!(DirtyFlags::ALL.contains(DirtyFlags::THEME_LUT));
+        assert!(DirtyFlags::ALL.contains(DirtyFlags::CHROME_PAINT));
+        assert_eq!(DirtyFlags::from_bits_truncate(0xFF), DirtyFlags::ALL);
+
+        let non_layout = DirtyFlags::PAINT
+            | DirtyFlags::A11Y
+            | DirtyFlags::TEXT
+            | DirtyFlags::THEME_LUT
+            | DirtyFlags::CHROME_PAINT;
+        assert!(!DirtyFlags::NONE.needs_rebuild());
+        assert!(!DirtyFlags::NONE.needs_layout());
+        assert!(!DirtyFlags::THEME_LUT.needs_rebuild());
+        assert!(!DirtyFlags::THEME_LUT.needs_layout());
+        assert!(!DirtyFlags::CHROME_PAINT.needs_rebuild());
+        assert!(!DirtyFlags::CHROME_PAINT.needs_layout());
+        assert!(!non_layout.needs_rebuild());
+        assert!(!non_layout.needs_layout());
+
+        assert!(DirtyFlags::LAYOUT.needs_rebuild());
+        assert!(DirtyFlags::LAYOUT.needs_layout());
+        assert!((DirtyFlags::LAYOUT | DirtyFlags::CHROME_PAINT).needs_rebuild());
+        assert!((DirtyFlags::LAYOUT | DirtyFlags::CHROME_PAINT).needs_layout());
+        assert!(DirtyFlags::ALL.needs_rebuild());
+        assert!(DirtyFlags::ALL.needs_layout());
+
+        assert!(DirtyFlags::THEME_LUT.is_theme_lut_only());
+        assert!(!DirtyFlags::NONE.is_theme_lut_only());
+        assert!(!DirtyFlags::CHROME_PAINT.is_theme_lut_only());
+        assert!(!(DirtyFlags::THEME_LUT | DirtyFlags::CHROME_PAINT).is_theme_lut_only());
     }
 }
