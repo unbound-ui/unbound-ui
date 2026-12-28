@@ -1,6 +1,7 @@
 pub mod cascade;
 pub mod corner;
 pub mod date_time_format;
+pub mod floating_surface;
 pub mod locale;
 pub mod outline;
 pub mod presets;
@@ -29,6 +30,15 @@ pub use date_time_format::{
     Weekday, am_pm_labels, global_date_time_format, global_date_time_format_fingerprint,
     is_global_date_time_format_initialized, month_long_name, month_short_name, parse_iso8601_date,
     parse_rfc3339, set_global_date_time_format, weekday_long_name, weekday_short_name,
+};
+pub use floating_surface::{
+    FLOATING_BLUR_MAX, FLOATING_BLUR_MIN, FLOATING_BORDER_OPACITY_MAX, FLOATING_BORDER_OPACITY_MIN,
+    FLOATING_BORDER_WIDTH_MAX, FLOATING_BORDER_WIDTH_MIN, FLOATING_LUMINOSITY_OPACITY_MAX,
+    FLOATING_LUMINOSITY_OPACITY_MIN, FLOATING_NOISE_OPACITY_MAX, FLOATING_NOISE_OPACITY_MIN,
+    FLOATING_PANEL_ALPHA_DELTA_DEFAULT, FLOATING_PANEL_ALPHA_MAX, FLOATING_SATURATION_MAX,
+    FLOATING_SATURATION_MIN, FLOATING_SURFACE_OPACITY_MAX, FLOATING_SURFACE_OPACITY_MIN,
+    FloatingSurfaceRecipe, FloatingTintPreset, ResolvedFloatingSurface, TabActiveStyle,
+    TabActiveTokens, apply_floating_glass_tokens,
 };
 pub use locale::{AUTO_LOCALE_TAG, Locale, global_locale, set_global_locale};
 pub use outline::{
@@ -71,6 +81,7 @@ pub use typography::SectionDensity;
 pub use win11::Win11AccentPalette;
 pub use zoom::{MAX_APP_ZOOM, MIN_APP_ZOOM, ZoomLayers};
 
+use serde::{Deserialize, Serialize};
 use unbound_math::color::Color;
 
 pub const MAX_TOKENS: usize = 512;
@@ -332,6 +343,15 @@ impl Token {
     pub const DAG_LANE_6: Self = Self(163);
     pub const DAG_LANE_7: Self = Self(164);
 
+    pub const FLOATING_GLASS_TINT: Self = Self(165);
+    pub const FLOATING_GLASS_PANEL_TINT: Self = Self(166);
+    pub const FLOATING_GLASS_BORDER: Self = Self(167);
+    pub const FLOATING_GLASS_SUBTLE_DIVIDER: Self = Self(168);
+    pub const TAB_ACTIVE_FILL_ADAPTIVE: Self = Self(169);
+    pub const TAB_ACTIVE_TEXT_ADAPTIVE: Self = Self(170);
+    pub const TAB_ACTIVE_FILL_ACCENT_SOFT: Self = Self(171);
+    pub const TAB_ACTIVE_BORDER_ACCENT_SOFT: Self = Self(172);
+
     #[must_use]
     pub const fn dag_lane(index: usize) -> Self {
         match index % 8 {
@@ -537,6 +557,14 @@ impl Token {
             Self::DAG_LANE_5 => Some("DAG_LANE_5"),
             Self::DAG_LANE_6 => Some("DAG_LANE_6"),
             Self::DAG_LANE_7 => Some("DAG_LANE_7"),
+            Self::FLOATING_GLASS_TINT => Some("FLOATING_GLASS_TINT"),
+            Self::FLOATING_GLASS_PANEL_TINT => Some("FLOATING_GLASS_PANEL_TINT"),
+            Self::FLOATING_GLASS_BORDER => Some("FLOATING_GLASS_BORDER"),
+            Self::FLOATING_GLASS_SUBTLE_DIVIDER => Some("FLOATING_GLASS_SUBTLE_DIVIDER"),
+            Self::TAB_ACTIVE_FILL_ADAPTIVE => Some("TAB_ACTIVE_FILL_ADAPTIVE"),
+            Self::TAB_ACTIVE_TEXT_ADAPTIVE => Some("TAB_ACTIVE_TEXT_ADAPTIVE"),
+            Self::TAB_ACTIVE_FILL_ACCENT_SOFT => Some("TAB_ACTIVE_FILL_ACCENT_SOFT"),
+            Self::TAB_ACTIVE_BORDER_ACCENT_SOFT => Some("TAB_ACTIVE_BORDER_ACCENT_SOFT"),
             _ => None,
         }
     }
@@ -707,7 +735,19 @@ pub const TOKENS: [Token; 162] = [
     Token::DAG_LANE_7,
 ];
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub const FLOATING_GLASS_TOKENS: [Token; 8] = [
+    Token::FLOATING_GLASS_TINT,
+    Token::FLOATING_GLASS_PANEL_TINT,
+    Token::FLOATING_GLASS_BORDER,
+    Token::FLOATING_GLASS_SUBTLE_DIVIDER,
+    Token::TAB_ACTIVE_FILL_ADAPTIVE,
+    Token::TAB_ACTIVE_TEXT_ADAPTIVE,
+    Token::TAB_ACTIVE_FILL_ACCENT_SOFT,
+    Token::TAB_ACTIVE_BORDER_ACCENT_SOFT,
+];
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ThemeKind {
     Light,
     Dark,
@@ -924,7 +964,7 @@ impl ThemeSet {
     }
 
     fn build_standard() -> Self {
-        let light = Palette::new(
+        let mut light = Palette::new(
             ThemeKind::Light,
             &[
                 (Token::SURFACE, Color::from_srgb8(255, 255, 255, 255)),
@@ -1238,7 +1278,7 @@ impl ThemeSet {
             ],
         );
 
-        let dark = Palette::new(
+        let mut dark = Palette::new(
             ThemeKind::Dark,
             &[
                 (Token::SURFACE, Color::from_srgb8(18, 18, 22, 255)),
@@ -1787,7 +1827,10 @@ impl ThemeSet {
         for (idx, brand) in AccentBrand::ALL.iter().enumerate() {
             high_contrast_entries.push((Token::accent_swatch(idx), brand.light_ramp().0));
         }
-        let high_contrast = Palette::new(ThemeKind::HighContrast, &high_contrast_entries);
+        let mut high_contrast = Palette::new(ThemeKind::HighContrast, &high_contrast_entries);
+        apply_floating_glass_tokens(&mut light, FloatingTintPreset::default());
+        apply_floating_glass_tokens(&mut dark, FloatingTintPreset::default());
+        apply_floating_glass_tokens(&mut high_contrast, FloatingTintPreset::default());
 
         Self {
             light,
@@ -3000,5 +3043,67 @@ mod tests {
         assert_eq!(lut.entries(), expected.entries());
         assert_eq!(lut.bytes(), expected.bytes());
         assert_eq!(lut.color(Token::NONE), Color::TRANSPARENT);
+    }
+
+    #[test]
+    fn floating_glass_tokens_occupy_reserved_slots_165_to_172_without_altering_frozen_partitions() {
+        let expected = [
+            (Token::FLOATING_GLASS_TINT, 165u16, "FLOATING_GLASS_TINT"),
+            (
+                Token::FLOATING_GLASS_PANEL_TINT,
+                166u16,
+                "FLOATING_GLASS_PANEL_TINT",
+            ),
+            (
+                Token::FLOATING_GLASS_BORDER,
+                167u16,
+                "FLOATING_GLASS_BORDER",
+            ),
+            (
+                Token::FLOATING_GLASS_SUBTLE_DIVIDER,
+                168u16,
+                "FLOATING_GLASS_SUBTLE_DIVIDER",
+            ),
+            (
+                Token::TAB_ACTIVE_FILL_ADAPTIVE,
+                169u16,
+                "TAB_ACTIVE_FILL_ADAPTIVE",
+            ),
+            (
+                Token::TAB_ACTIVE_TEXT_ADAPTIVE,
+                170u16,
+                "TAB_ACTIVE_TEXT_ADAPTIVE",
+            ),
+            (
+                Token::TAB_ACTIVE_FILL_ACCENT_SOFT,
+                171u16,
+                "TAB_ACTIVE_FILL_ACCENT_SOFT",
+            ),
+            (
+                Token::TAB_ACTIVE_BORDER_ACCENT_SOFT,
+                172u16,
+                "TAB_ACTIVE_BORDER_ACCENT_SOFT",
+            ),
+        ];
+
+        assert_eq!(FLOATING_GLASS_TOKENS.len(), expected.len());
+        let mut seen_names = std::collections::BTreeSet::new();
+        for tok in TOKENS {
+            seen_names.insert(tok.name().expect("standard token name"));
+        }
+        for (idx, (tok, raw, name)) in expected.into_iter().enumerate() {
+            assert_eq!(FLOATING_GLASS_TOKENS[idx], tok);
+            assert_eq!(tok.raw(), raw);
+            assert_eq!(Token::new(raw), tok);
+            assert_eq!(tok.name(), Some(name));
+            assert!(
+                (raw as usize) >= FRAMEWORK_RESERVED_START
+                    && (raw as usize) <= FRAMEWORK_RESERVED_END
+            );
+            assert!(!tok.is_custom());
+            assert_eq!(tok.custom_offset(), None);
+            assert!(seen_names.insert(name));
+        }
+        assert_eq!(Token::new(173).name(), None);
     }
 }
