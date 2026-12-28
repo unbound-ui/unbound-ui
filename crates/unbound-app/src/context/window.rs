@@ -344,7 +344,7 @@ impl AppContext {
             hovered_ancestors: Vec::new(),
             pressed: None,
             pressed_ancestors: Vec::new(),
-            cursor: CursorKind::Pointer,
+            cursor: CursorKind::Default,
             pointer: Vec2::ZERO,
             modifiers: Modifiers::default(),
             time: 0.0,
