@@ -384,7 +384,7 @@ pub fn emit_grid_view(
                     radii: [8.0; 4],
                     corner_n: 2.0,
                 })
-                .with_cursor(CursorKind::Pointer)
+                .with_cursor(CursorKind::Default)
         }),
         a11y: Some({
             let mut root = A11yNode::new(Role::Grid, "Grid view", rect)
@@ -419,7 +419,7 @@ pub fn emit_grid_view(
                 out.with_sub_control(
                     key,
                     HitRegion::new(key, CONTROL_LAYER, u32::from(z) + 1, cell)
-                        .with_cursor(CursorKind::Pointer),
+                        .with_cursor(CursorKind::Default),
                     A11yNode::new(Role::ListItem, format!("Item {}", index + 1), cell).clickable(),
                     true,
                 );

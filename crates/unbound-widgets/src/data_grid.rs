@@ -549,7 +549,7 @@ pub fn emit_data_grid(
 
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
-            .with_cursor(CursorKind::Pointer)
+            .with_cursor(CursorKind::Default)
     });
     let grid_label = if desc.label.trim().is_empty() {
         "Data grid".to_owned()
@@ -629,7 +629,7 @@ pub fn emit_data_grid(
                 out.with_sub_control(
                     cell_key,
                     HitRegion::new(cell_key, CONTROL_LAYER, u32::from(desc.z) + 1, cell_r)
-                        .with_cursor(CursorKind::Pointer),
+                        .with_cursor(CursorKind::Default),
                     cell_a11y,
                     false,
                 );

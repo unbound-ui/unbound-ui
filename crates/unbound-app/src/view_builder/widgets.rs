@@ -4866,6 +4866,7 @@ impl<'a> ViewBuilder<'a> {
             expanded: bool,
             is_drag_source: bool,
             is_flex: bool,
+            panel_hovered: bool,
         }
 
         let resizable_panels = config.resizable_panels;
@@ -5114,13 +5115,10 @@ impl<'a> ViewBuilder<'a> {
                         || self.ctx.is_hovered(eff_row)
                         || self.ctx.is_hovered(eff_body_slot);
                     let is_drag_source = drag_source_id.as_deref() == Some(item.id.as_str());
-                    let hide_header = match item.header_visibility {
-                        unbound_widgets::PanelHeaderVisibility::Visible => false,
-                        unbound_widgets::PanelHeaderVisibility::Hidden => true,
-                        unbound_widgets::PanelHeaderVisibility::HoverOnly => {
-                            expanded && !panel_hovered && !is_drag_source
-                        }
-                    };
+                    let hide_header = matches!(
+                        item.header_visibility,
+                        unbound_widgets::PanelHeaderVisibility::Hidden
+                    );
                     let effective_sizing = match item.sizing {
                         unbound_widgets::PanelSizing::Flex { weight, min_height }
                             if resizable_panels =>
@@ -5139,6 +5137,7 @@ impl<'a> ViewBuilder<'a> {
                         expanded,
                         is_drag_source,
                         is_flex,
+                        panel_hovered,
                     });
                     inputs.push(PanelLayoutInput {
                         id: item.id.clone(),
@@ -5324,6 +5323,13 @@ impl<'a> ViewBuilder<'a> {
 
                         let item_node = stack.container(item_raw_key, item_desc, |panel_ui| {
                             if !hide_header {
+                            let is_hover_only_header = entry.item.header_visibility
+                                == unbound_widgets::PanelHeaderVisibility::HoverOnly;
+                            let header_hover_hidden = is_hover_only_header
+                                && snap.expanded
+                                && !snap.panel_hovered
+                                && !snap.is_drag_source;
+                            let header_opacity = if header_hover_hidden { 0.0 } else { 1.0 };
                             let eff_header_row = panel_ui.scoped_key(header_row_raw_key);
                             let eff_header_main = panel_ui.scoped_key(header_main_raw_key);
                             let eff_header_trailing = panel_ui.scoped_key(header_trailing_raw_key);
@@ -5331,9 +5337,11 @@ impl<'a> ViewBuilder<'a> {
                                 unbound_input::FocusId::new(eff_header_row),
                                 0x5053_4852_5F46_4F43,
                             );
-                            let row_hovered = panel_ui.ctx.is_hovered(eff_header_row);
-                            let row_pressed =
-                                snap.is_drag_source || panel_ui.ctx.is_pressed(eff_header_main);
+                            let row_hovered =
+                                !header_hover_hidden && panel_ui.ctx.is_hovered(eff_header_row);
+                            let row_pressed = !header_hover_hidden
+                                && (snap.is_drag_source
+                                    || panel_ui.ctx.is_pressed(eff_header_main));
                             let focus_visual_visible = panel_ui.ctx.window_focused
                                 && match panel_ui.focus.visual_policy() {
                                     unbound_input::FocusVisualPolicy::Auto => {
@@ -5342,7 +5350,8 @@ impl<'a> ViewBuilder<'a> {
                                     unbound_input::FocusVisualPolicy::Always => true,
                                     unbound_input::FocusVisualPolicy::Never => false,
                                 };
-                            let row_focus_visible = focus_visual_visible
+                            let row_focus_visible = !header_hover_hidden
+                                && focus_visual_visible
                                 && (panel_ui.ctx.focused == Some(eff_header_main)
                                     || panel_ui.ctx.focused == Some(eff_header_trailing)
                                     || panel_ui
@@ -5377,9 +5386,14 @@ impl<'a> ViewBuilder<'a> {
                                 .align(unbound_abi::Align::Center)
                                 .width(Dim::percent(100.0))
                                 .height(Dim::px(header_height))
-                                .radius(unbound_widgets::PANEL_STACK_CORNER_RADIUS)
-                                .flags(NodeFlags::INTERACTIVE)
-                                .receive_ancestor_hover();
+                                .radius(unbound_widgets::PANEL_STACK_CORNER_RADIUS);
+                            if header_hover_hidden {
+                                row_desc = row_desc.flags(NodeFlags::POINTER_THROUGH);
+                            } else {
+                                row_desc = row_desc
+                                    .flags(NodeFlags::INTERACTIVE)
+                                    .receive_ancestor_hover();
+                            }
                             row_desc.flex_shrink = 0.0;
                             if row_bg_token != unbound_theme::Token::NONE {
                                 row_desc = row_desc.fill_token(u32::from(row_bg_token.raw()));
@@ -5389,121 +5403,162 @@ impl<'a> ViewBuilder<'a> {
                                     .border(u32::from(unbound_theme::Token::ACCENT.raw()), 1.0);
                             }
 
-                            panel_ui.container_semantic(
-                                header_row_raw_key,
-                                row_desc,
-                                SemanticIntent::new(Role::Group, entry.item.title.clone()),
-                                |row| {
-                                    row.focus_scope(FocusScope::new(header_row_scope_id), |row| {
-                                        let mut main_desc = RawNodeDesc::container()
-                                            .flex_grow(1.0)
-                                            .height(Dim::percent(100.0))
-                                            .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE);
-                                        main_desc.min_width = Dim::px(0.0);
-                                        let header_widget =
-                                            unbound_widgets::PanelStackHeaderWidget::from_item(
-                                                &entry.item,
-                                                snap.expanded,
-                                            )
-                                            .with_allow_reorder(allow_reorder)
-                                            .with_dragging(snap.is_drag_source)
-                                            .with_density(density)
-                                            .with_variant(variant)
-                                            .with_title_style(title_style)
-                                            .with_drag_handle_visibility(drag_handle_visibility)
-                                            .with_chevron_visibility(chevron_visibility)
-                                            .with_chevron_placement(chevron_placement)
-                                            .with_chevron_active(row_active)
-                                            .with_card_chrome(false)
-                                            .with_surface_bg(false)
-                                            .with_bottom_divider(false)
-                                            .with_position_in_set(slot_idx + 1, total_panels);
-                                        if allow_reorder && entry.item.draggable {
-                                            let reorder_scope = FocusScope::new(ScopeId::from_raw(
-                                                mix_key(header_main_raw_key, 0xF0C0_0001),
-                                            ))
-                                            .with_shortcut_context(
-                                                unbound_input::commands::builtin_contexts::REORDERABLE_ITEM,
-                                            );
-                                            row.focus_scope(reorder_scope, |scoped| {
-                                                scoped.add_with_layout(
-                                                    header_main_raw_key,
-                                                    main_desc,
-                                                    header_widget,
-                                                );
-                                            });
-                                        } else {
-                                            row.add_with_layout(
+                            let build_header_row = |row: &mut ViewBuilder<'_>| {
+                                row.focus_scope(FocusScope::new(header_row_scope_id), |row| {
+                                    let mut main_desc = RawNodeDesc::container()
+                                        .flex_grow(1.0)
+                                        .height(Dim::percent(100.0));
+                                    main_desc = if header_hover_hidden {
+                                        main_desc.flags(NodeFlags::POINTER_THROUGH)
+                                    } else {
+                                        main_desc
+                                            .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE)
+                                    };
+                                    main_desc.min_width = Dim::px(0.0);
+                                    let header_widget =
+                                        unbound_widgets::PanelStackHeaderWidget::from_item(
+                                            &entry.item,
+                                            snap.expanded,
+                                        )
+                                        .with_allow_reorder(allow_reorder)
+                                        .with_dragging(snap.is_drag_source)
+                                        .with_density(density)
+                                        .with_variant(variant)
+                                        .with_title_style(title_style)
+                                        .with_drag_handle_visibility(drag_handle_visibility)
+                                        .with_chevron_visibility(chevron_visibility)
+                                        .with_chevron_placement(chevron_placement)
+                                        .with_chevron_active(row_active)
+                                        .with_card_chrome(false)
+                                        .with_surface_bg(false)
+                                        .with_bottom_divider(false)
+                                        .with_position_in_set(slot_idx + 1, total_panels);
+                                    if !header_hover_hidden
+                                        && allow_reorder
+                                        && entry.item.draggable
+                                    {
+                                        let reorder_scope = FocusScope::new(ScopeId::from_raw(
+                                            mix_key(header_main_raw_key, 0xF0C0_0001),
+                                        ))
+                                        .with_shortcut_context(
+                                            unbound_input::commands::builtin_contexts::REORDERABLE_ITEM,
+                                        );
+                                        row.focus_scope(reorder_scope, |scoped| {
+                                            scoped.add_with_layout(
                                                 header_main_raw_key,
                                                 main_desc,
                                                 header_widget,
                                             );
-                                        }
+                                        });
+                                    } else {
+                                        row.add_with_layout(
+                                            header_main_raw_key,
+                                            main_desc,
+                                            header_widget,
+                                        );
+                                    }
 
-                                        if let Some(trailing_fn) = entry.header_trailing {
-                                            let mut trailing_desc = RawNodeDesc::container()
-                                                .row()
-                                                .align(unbound_abi::Align::Center)
-                                                .height(Dim::percent(100.0))
-                                                .gap(4.0);
-                                            trailing_desc.flex_shrink = 0.0;
-                                            match header_trailing_visibility {
-                                                unbound_widgets::HeaderTrailingVisibility::Always => {
-                                                    row.container(
-                                                        header_trailing_raw_key,
-                                                        trailing_desc,
-                                                        trailing_fn,
-                                                    );
-                                                }
-                                                unbound_widgets::HeaderTrailingVisibility::OnHover => {
-                                                    let trailing_opacity =
-                                                        if row_active { 1.0 } else { 0.0 };
-                                                    row.container_with_opacity(
-                                                        header_trailing_raw_key,
-                                                        trailing_desc,
-                                                        trailing_opacity,
-                                                        trailing_fn,
-                                                    );
-                                                }
+                                    if let Some(trailing_fn) = entry.header_trailing {
+                                        let mut trailing_desc = RawNodeDesc::container()
+                                            .row()
+                                            .align(unbound_abi::Align::Center)
+                                            .height(Dim::percent(100.0))
+                                            .gap(4.0);
+                                        if header_hover_hidden {
+                                            trailing_desc =
+                                                trailing_desc.flags(NodeFlags::POINTER_THROUGH);
+                                        }
+                                        trailing_desc.flex_shrink = 0.0;
+                                        match header_trailing_visibility {
+                                            unbound_widgets::HeaderTrailingVisibility::Always => {
+                                                row.container(
+                                                    header_trailing_raw_key,
+                                                    trailing_desc,
+                                                    trailing_fn,
+                                                );
+                                            }
+                                            unbound_widgets::HeaderTrailingVisibility::OnHover => {
+                                                let trailing_opacity =
+                                                    if row_active { 1.0 } else { 0.0 };
+                                                row.container_with_opacity(
+                                                    header_trailing_raw_key,
+                                                    trailing_desc,
+                                                    trailing_opacity,
+                                                    trailing_fn,
+                                                );
                                             }
                                         }
+                                    }
 
-                                        if chevron_placement
-                                            == unbound_widgets::ChevronPlacement::Trailing
-                                        {
-                                            let pad_x = density.horizontal_padding();
-                                            let mut chevron_desc = RawNodeDesc::container()
-                                                .width(Dim::px(
-                                                    unbound_widgets::PANEL_STACK_CHEVRON_SIZE,
-                                                ))
-                                                .height(Dim::px(
-                                                    unbound_widgets::PANEL_STACK_CHEVRON_SIZE,
-                                                ))
-                                                .margin(unbound_abi::Edges {
-                                                    left: 4.0,
-                                                    top: 0.0,
-                                                    right: pad_x,
-                                                    bottom: 0.0,
-                                                })
-                                                .flags(NodeFlags::INTERACTIVE);
-                                            chevron_desc.flex_shrink = 0.0;
-                                            let trailing_chevron =
-                                                unbound_widgets::PanelStackTrailingChevronWidget::new(
-                                                    entry.item.title.clone(),
-                                                    snap.expanded,
-                                                )
-                                                .with_collapsible(entry.item.collapsible)
-                                                .with_active(row_active)
-                                                .with_chevron_visibility(chevron_visibility);
-                                            row.add_with_layout(
-                                                header_chevron_raw_key,
-                                                chevron_desc,
-                                                trailing_chevron,
-                                            );
-                                        }
-                                    });
-                                },
-                            );
+                                    if chevron_placement
+                                        == unbound_widgets::ChevronPlacement::Trailing
+                                    {
+                                        let pad_x = density.horizontal_padding();
+                                        let mut chevron_desc = RawNodeDesc::container()
+                                            .width(Dim::px(
+                                                unbound_widgets::PANEL_STACK_CHEVRON_SIZE,
+                                            ))
+                                            .height(Dim::px(
+                                                unbound_widgets::PANEL_STACK_CHEVRON_SIZE,
+                                            ))
+                                            .margin(unbound_abi::Edges {
+                                                left: 4.0,
+                                                top: 0.0,
+                                                right: pad_x,
+                                                bottom: 0.0,
+                                            });
+                                        chevron_desc = if header_hover_hidden {
+                                            chevron_desc.flags(NodeFlags::POINTER_THROUGH)
+                                        } else {
+                                            chevron_desc.flags(NodeFlags::INTERACTIVE)
+                                        };
+                                        chevron_desc.flex_shrink = 0.0;
+                                        let trailing_chevron =
+                                            unbound_widgets::PanelStackTrailingChevronWidget::new(
+                                                entry.item.title.clone(),
+                                                snap.expanded,
+                                            )
+                                            .with_collapsible(entry.item.collapsible)
+                                            .with_active(row_active)
+                                            .with_chevron_visibility(chevron_visibility);
+                                        row.add_with_layout(
+                                            header_chevron_raw_key,
+                                            chevron_desc,
+                                            trailing_chevron,
+                                        );
+                                    }
+                                });
+                            };
+
+                            if is_hover_only_header {
+                                let header_node = panel_ui.container_with_opacity(
+                                    header_row_raw_key,
+                                    row_desc,
+                                    header_opacity,
+                                    |row| build_header_row(row),
+                                );
+                                if !header_hover_hidden {
+                                    let intent =
+                                        SemanticIntent::new(Role::Group, entry.item.title.clone());
+                                    let actual_key = panel_ui
+                                        .world
+                                        .get(header_node)
+                                        .map_or(header_row_raw_key, |n| n.desc.key);
+                                    if actual_key != 0 {
+                                        panel_ui
+                                            .memo_cache
+                                            .record_semantic_intent(actual_key, &intent);
+                                        panel_ui.semantic_intents.insert(actual_key, intent);
+                                    }
+                                }
+                            } else {
+                                panel_ui.container_semantic(
+                                    header_row_raw_key,
+                                    row_desc,
+                                    SemanticIntent::new(Role::Group, entry.item.title.clone()),
+                                    |row| build_header_row(row),
+                                );
+                            }
                             }
 
                             match body_height {
@@ -5661,7 +5716,7 @@ impl<'a> ViewBuilder<'a> {
                                 .with_align(unbound_widgets::SplitterLineAlign::Center)
                                 .with_grip_style(grip_style)
                                 .with_tokens(splitter_tokens)
-                                .with_idle_visible(true)
+                                .with_idle_visible(show_dividers)
                                 .with_z(crate::panel_stack::PANEL_STACK_SPLITTER_Z)
                                 .with_hit_z(crate::panel_stack::PANEL_STACK_SPLITTER_HIT_Z)
                                 .with_a11y_label(format!("Resize {upper_id} and {lower_id}"))

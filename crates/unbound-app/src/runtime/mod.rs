@@ -1960,6 +1960,7 @@ pub struct AppRuntime<A: Application> {
     pub(crate) last_pointer_down_stopped: bool,
     pub(crate) last_pointer_down_stopped_node: Option<u64>,
     pub(crate) last_click_consumed_target: Option<u64>,
+    pub(crate) last_left_click_record: Option<input::LastLeftClickRecord>,
     pub(crate) last_pointer_down_target: Option<u64>,
     pub(crate) active_split_drag: Option<u64>,
     pub(crate) suppress_context_menu_on_up: bool,

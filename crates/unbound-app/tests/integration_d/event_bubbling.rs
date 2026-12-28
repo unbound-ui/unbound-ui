@@ -824,3 +824,162 @@ fn custom_title_bar_software_drag_emits_drag_start_on_root_key() {
         vec![WindowCommand::RequestClose]
     );
 }
+
+#[test]
+fn window_initial_cursor_is_default() {
+    struct EmptyApp;
+
+    impl Application for EmptyApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                1,
+                RawNodeDesc::container()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::percent(100.0)),
+                |_| {},
+            );
+        }
+    }
+
+    let rt = AppRuntime::new(EmptyApp, Vec2::new(400.0, 300.0));
+    assert_eq!(rt.cursor(), unbound_input::CursorKind::Default);
+}
+
+#[test]
+fn cross_child_double_click_bubbles_while_isolated_control_stops() {
+    const ROW_KEY: u64 = 9_100;
+    const CHILD_A_KEY: u64 = 9_101;
+    const CHILD_B_KEY: u64 = 9_102;
+    const ISOLATED_BTN_KEY: u64 = 9_103;
+
+    #[derive(Default)]
+    struct DblClickState {
+        swapped: bool,
+        row_double_clicks: usize,
+        btn_double_clicks: usize,
+    }
+
+    struct DblClickApp;
+
+    impl Application for DblClickApp {
+        type State = DblClickState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            DblClickState::default()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Click { node, .. } if node == CHILD_A_KEY => {
+                    state.swapped = true;
+                    EventOutcome::stopping(DirtyFlags::ALL)
+                }
+                AppEvent::DoubleClick { node, .. } if node == ROW_KEY => {
+                    state.row_double_clicks += 1;
+                    EventOutcome::stopping(DirtyFlags::PAINT)
+                }
+                AppEvent::DoubleClick { node, .. } if node == ISOLATED_BTN_KEY => {
+                    state.btn_double_clicks += 1;
+                    EventOutcome::new(DirtyFlags::PAINT)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROW_KEY,
+                RawNodeDesc::container()
+                    .row()
+                    .width(Dim::px(320.0))
+                    .height(Dim::px(48.0))
+                    .flags(unbound_abi::NodeFlags::INTERACTIVE),
+                |row| {
+                    let active_child = if state.swapped {
+                        CHILD_B_KEY
+                    } else {
+                        CHILD_A_KEY
+                    };
+                    row.container(
+                        active_child,
+                        RawNodeDesc::container()
+                            .width(Dim::px(160.0))
+                            .height(Dim::px(48.0))
+                            .flags(unbound_abi::NodeFlags::INTERACTIVE),
+                        |_| {},
+                    );
+                    row.add_with_layout(
+                        ISOLATED_BTN_KEY,
+                        RawNodeDesc::container()
+                            .width(Dim::px(80.0))
+                            .height(Dim::px(32.0))
+                            .flags(
+                                unbound_abi::NodeFlags::INTERACTIVE
+                                    | unbound_abi::NodeFlags::FOCUSABLE,
+                            ),
+                        ButtonDesc::new(Rect::ZERO, "Action"),
+                    );
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(DblClickApp, Vec2::new(400.0, 200.0));
+    rt.frame(0.0);
+
+    let child_a_center = rt
+        .widget_rect(CHILD_A_KEY)
+        .expect("child A must be mounted")
+        .center();
+    rt.pointer_down(child_a_center, PointerButton::Left);
+    rt.pointer_up(child_a_center, PointerButton::Left);
+    rt.frame(0.016);
+    assert!(rt.state().swapped, "first click must swap active child");
+
+    rt.pointer_down(child_a_center, PointerButton::Left);
+    rt.pointer_up(child_a_center, PointerButton::Left);
+    assert_eq!(
+        rt.state().row_double_clicks,
+        1,
+        "second click on sibling child must still bubble DoubleClick to row"
+    );
+
+    let btn_center = rt
+        .widget_rect(ISOLATED_BTN_KEY)
+        .expect("isolated button must be mounted")
+        .center();
+    rt.frame(0.6);
+    rt.pointer_down(btn_center, PointerButton::Left);
+    rt.pointer_up(btn_center, PointerButton::Left);
+    rt.frame(0.05);
+    rt.pointer_down(btn_center, PointerButton::Left);
+    rt.pointer_up(btn_center, PointerButton::Left);
+    assert_eq!(
+        rt.state().btn_double_clicks,
+        1,
+        "isolated button should receive its own DoubleClick"
+    );
+    assert_eq!(
+        rt.state().row_double_clicks,
+        1,
+        "isolated button DoubleClick must not bubble to row"
+    );
+}

@@ -1254,7 +1254,7 @@ pub fn emit_generic_data_table(
         primitives,
         payloads,
         hit: (!control.disabled)
-            .then(|| HitRegion::new(node, LAYER, u32::from(z), r).with_cursor(CursorKind::Pointer)),
+            .then(|| HitRegion::new(node, LAYER, u32::from(z), r).with_cursor(CursorKind::Default)),
         a11y: Some(table_a11y),
         sub_a11y: sub_a11y.into(),
         focusable: !control.disabled,

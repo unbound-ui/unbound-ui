@@ -341,6 +341,7 @@ impl<A: Application> AppRuntime<A> {
             last_pointer_down_stopped: false,
             last_pointer_down_stopped_node: None,
             last_click_consumed_target: None,
+            last_left_click_record: None,
             last_pointer_down_target: None,
             active_split_drag: None,
             suppress_context_menu_on_up: false,

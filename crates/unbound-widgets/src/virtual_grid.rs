@@ -847,7 +847,7 @@ pub fn emit_virtual_grid(
             out.with_sub_control(
                 cell_id,
                 HitRegion::new(cell_id, CONTROL_LAYER, u32::from(z) + 1, cell_r)
-                    .with_cursor(CursorKind::Pointer),
+                    .with_cursor(CursorKind::Default),
                 A11yNode::new(Role::Cell, cell_label, cell_r)
                     .selected(is_selected)
                     .with_position_in_set(idx + 1, desc.item_count)

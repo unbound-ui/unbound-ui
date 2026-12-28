@@ -1,4 +1,13 @@
 use crate::ActiveContextMenuSliderDrag;
+
+#[derive(Debug, Clone)]
+pub(crate) struct LastLeftClickRecord {
+    pub(crate) target: u64,
+    pub(crate) isolated_control_owner: Option<u64>,
+    pub(crate) path: Vec<u64>,
+    pub(crate) position: Vec2,
+    pub(crate) time: f64,
+}
 use crate::ActiveFlyoutResizeDrag;
 use crate::AppEvent;
 use crate::AppKey;
@@ -3545,13 +3554,80 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }));
                 }
-                let (dirty, stopped_at) =
+                let (mut dirty, stopped_at) =
                     self.dispatch_bubbling_inner("Click", target, |ancestor| AppEvent::Click {
                         node: ancestor,
                         pos: position,
                         count,
                     });
                 self.last_click_consumed_target = stopped_at;
+                if count == 1 {
+                    let current_path = self.ancestors_of(target);
+                    let current_isolated = self.isolated_double_click_control_owner(target);
+                    let mut synthesized_double_click = false;
+                    if let Some(prev) = self.last_left_click_record.take() {
+                        let cfg = unbound_input::PointerConfig::default();
+                        let dt = self.time - prev.time;
+                        let within_window =
+                            dt.is_finite() && dt >= 0.0 && dt <= cfg.double_click_window;
+                        let within_slop = (position - prev.position).length_squared()
+                            <= cfg.double_click_slop * cfg.double_click_slop;
+                        if prev.target != target
+                            && within_window
+                            && within_slop
+                            && prev.isolated_control_owner.is_none()
+                            && current_isolated.is_none()
+                        {
+                            let mut common_path: Vec<u64> = current_path
+                                .iter()
+                                .copied()
+                                .filter(|node| prev.path.contains(node))
+                                .collect();
+                            if !common_path.is_empty() {
+                                let suppressed = self
+                                    .pointer_gesture_absorption
+                                    .take_double_click_suppression();
+                                if !suppressed
+                                    && !self.is_scrollbar_target(target)
+                                    && !self.is_context_menu_target(target)
+                                    && !self.is_select_popup_target(target)
+                                    && !self.is_tree_toggle_target(target)
+                                {
+                                    if let Some(stopper) = stopped_at
+                                        && let Some(pos) =
+                                            common_path.iter().position(|&node| node == stopper)
+                                    {
+                                        common_path.truncate(pos + 1);
+                                    }
+                                    dirty = dirty.merge(
+                                        self.dispatch_bubbling_with_path(
+                                            "DoubleClick",
+                                            target,
+                                            common_path,
+                                            |ancestor| AppEvent::DoubleClick {
+                                                node: ancestor,
+                                                pos: position,
+                                            },
+                                        )
+                                        .0,
+                                    );
+                                    synthesized_double_click = true;
+                                }
+                            }
+                        }
+                    }
+                    if !synthesized_double_click {
+                        self.last_left_click_record = Some(LastLeftClickRecord {
+                            target,
+                            isolated_control_owner: current_isolated,
+                            path: current_path,
+                            position,
+                            time: self.time,
+                        });
+                    }
+                } else {
+                    self.last_left_click_record = None;
+                }
                 dirty
             }
             PointerEvent::DoubleClick { target, position } => {
@@ -3600,12 +3676,9 @@ impl<A: Application> AppRuntime<A> {
                 if let Some(stopper) = self
                     .last_click_consumed_target
                     .or(self.last_pointer_down_stopped_node)
+                    && let Some(pos) = path.iter().position(|&node| node == stopper)
                 {
-                    if let Some(pos) = path.iter().position(|&node| node == stopper) {
-                        path.truncate(pos + 1);
-                    } else {
-                        return DirtyFlags::NONE;
-                    }
+                    path.truncate(pos + 1);
                 }
                 self.dispatch_bubbling_with_path("DoubleClick", target, path, |ancestor| {
                     AppEvent::DoubleClick {
@@ -3631,6 +3704,7 @@ impl<A: Application> AppRuntime<A> {
         self.active_context_menu_slider_drag = None;
         self.last_pointer_down_stopped_node = None;
         self.last_click_consumed_target = None;
+        self.last_left_click_record = None;
         self.last_pointer_down_target = None;
         self.last_pointer_down_path.clear();
         let _ = self.cancel_marquee_select();

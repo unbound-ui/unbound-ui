@@ -852,7 +852,7 @@ pub fn emit_table(
             out.with_sub_control(
                 row_key,
                 HitRegion::new(row_key, CONTROL_LAYER, u32::from(desc.z) + 1, rect)
-                    .with_cursor(CursorKind::Pointer),
+                    .with_cursor(CursorKind::Default),
                 row_a11y,
                 false,
             );
