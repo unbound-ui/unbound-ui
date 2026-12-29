@@ -87,6 +87,7 @@ pub struct AppContext {
     pub(crate) custom_palette_revision: u64,
     pub(crate) stashed_preset: Option<unbound_theme::ProductPreset>,
     pub(crate) stashed_accent: Option<unbound_theme::AccentBrand>,
+    pub(crate) resolved_theme: Option<Arc<unbound_theme::ResolvedTheme>>,
     pub(crate) widget_style_defaults: Option<Arc<unbound_widgets::WidgetStyleDefaults>>,
     pub system_accent: Option<unbound_math::Color>,
     pub os_system_accent: Option<unbound_math::Color>,
@@ -215,6 +216,144 @@ pub struct AppContext {
     pub(crate) pending_viewport_pass_ops: Vec<ViewportPassOp>,
     pub(crate) pending_dirty: Cell<crate::DirtyFlags>,
     pub(crate) animation_requested: Cell<bool>,
+}
+
+impl AppContext {
+    pub fn set_resolved_theme(&mut self, resolved: Arc<unbound_theme::ResolvedTheme>) {
+        self.set_resolved_theme_with_dirty(
+            resolved,
+            crate::DirtyFlags::THEME_LUT | crate::DirtyFlags::CHROME_PAINT,
+        );
+    }
+
+    pub(crate) fn set_resolved_theme_with_dirty(
+        &mut self,
+        resolved: Arc<unbound_theme::ResolvedTheme>,
+        dirty: crate::DirtyFlags,
+    ) {
+        self.resolved_theme = Some(resolved);
+        if dirty != crate::DirtyFlags::NONE {
+            self.mark_pending_dirty(dirty);
+        }
+    }
+
+    pub fn clear_resolved_theme(&mut self) -> bool {
+        if self.resolved_theme.take().is_none() {
+            return false;
+        }
+        self.mark_pending_dirty(crate::DirtyFlags::THEME_LUT | crate::DirtyFlags::CHROME_PAINT);
+        true
+    }
+
+    pub(crate) fn set_widget_style_defaults_with_dirty(
+        &mut self,
+        defaults: Arc<unbound_widgets::WidgetStyleDefaults>,
+        dirty: crate::DirtyFlags,
+    ) {
+        self.widget_style_defaults = Some(defaults);
+        if dirty != crate::DirtyFlags::NONE {
+            self.mark_pending_dirty(dirty);
+        }
+    }
+
+    #[must_use]
+    pub fn resolved_theme(&self) -> Option<&Arc<unbound_theme::ResolvedTheme>> {
+        self.resolved_theme.as_ref()
+    }
+
+    #[must_use]
+    pub fn floating_metrics(&self) -> unbound_theme::FloatingMetrics {
+        if let Some(resolved) = &self.resolved_theme {
+            return resolved.metrics;
+        }
+        unbound_theme::FloatingMetrics::resolve(
+            unbound_theme::FloatingMetricsInput::default(),
+            self.corner_context(),
+            self.effective_scale(),
+        )
+    }
+
+    #[must_use]
+    pub fn floating_surface(&self) -> unbound_theme::ResolvedFloatingSurface {
+        let a11y = unbound_theme::AccessibilityContext::new(self.theme, self.transparency_enabled);
+        let base = if let Some(resolved) = &self.resolved_theme {
+            resolved.surface
+        } else {
+            let preset = unbound_theme::FloatingTintPreset::default();
+            let recipe = preset.recipe(self.theme);
+            recipe.resolve(
+                preset,
+                self.theme,
+                self.surface_style,
+                self.transparency_enabled,
+            )
+        };
+        if a11y.forces_solid() {
+            let mut diagnostics = unbound_theme::ThemeDiagnostics::new();
+            unbound_theme::apply_l2_accessibility_degradation(base, a11y, &mut diagnostics)
+        } else {
+            base
+        }
+    }
+
+    #[must_use]
+    pub fn tab_active_style(&self) -> unbound_theme::TabActiveStyle {
+        self.resolved_theme
+            .as_ref()
+            .map(|resolved| resolved.surface.tab_active_style)
+            .or_else(|| {
+                self.widget_style_defaults
+                    .as_ref()
+                    .and_then(|defaults| defaults.tab_active_style())
+            })
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn surface_recipe(&self, role: unbound_theme::SurfaceRole) -> unbound_theme::SurfaceRecipe {
+        let effective_style = self
+            .resolved_theme
+            .as_ref()
+            .map_or(self.surface_style, |resolved| {
+                resolved.surface.effective_style
+            });
+        unbound_theme::SurfaceRecipe::resolve(
+            self.theme,
+            effective_style,
+            role,
+            self.transparency_enabled,
+        )
+    }
+
+    #[must_use]
+    pub fn widget_style(
+        &self,
+        kind: unbound_widgets::WidgetStyleKind,
+    ) -> unbound_widgets::StylePatch {
+        self.widget_style_defaults
+            .as_ref()
+            .map_or(unbound_widgets::StylePatch::EMPTY, |defaults| {
+                defaults.get(kind)
+            })
+    }
+
+    #[must_use]
+    pub fn density_metrics(&self) -> unbound_theme::SectionDensity {
+        match self.floating_metrics().preset {
+            unbound_theme::FloatingSpacingPreset::UltraCompact
+            | unbound_theme::FloatingSpacingPreset::Compact => {
+                unbound_theme::SectionDensity::Compact
+            }
+            unbound_theme::FloatingSpacingPreset::Standard
+            | unbound_theme::FloatingSpacingPreset::Relaxed => {
+                unbound_theme::SectionDensity::Balanced
+            }
+            unbound_theme::FloatingSpacingPreset::Airy
+            | unbound_theme::FloatingSpacingPreset::Spacious => {
+                unbound_theme::SectionDensity::Spacious
+            }
+        }
+    }
 }
 
 impl core::fmt::Debug for AppContext {

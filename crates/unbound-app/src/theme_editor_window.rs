@@ -13,9 +13,11 @@ use unbound_platform::{
     WindowConfig, WindowId, WindowRole,
 };
 use unbound_theme::{
-    AccessibilityContext, CornerContext, CustomPaletteSet, Palette, ResolvedTheme, ThemeDirtyFlags,
-    ThemeFile, ThemeKind, ThemeLut, ThemeMeta, ThemeResolveContext, ThemeSet,
+    AccessibilityContext, CornerContext, CustomPaletteSet, Palette, ResolvedTheme, SurfaceStyle,
+    ThemeDiagnostics, ThemeDirtyFlags, ThemeFile, ThemeKind, ThemeLut, ThemeMeta,
+    ThemeResolveContext, ThemeSet, Token, apply_l2_accessibility_degradation,
 };
+use unbound_widgets::StylePatch;
 
 use crate::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
@@ -77,6 +79,18 @@ pub fn safe_theme_lut(host_theme: ThemeKind) -> ThemeLut {
     ThemeLut::from_palette(&safe_theme_palette(host_theme))
 }
 
+pub fn enforce_safe_editor_theme_on_context(ctx: &mut AppContext, host_theme: ThemeKind) {
+    let safe_kind = resolve_safe_editor_theme_kind(host_theme);
+    let _ = ctx.clear_custom_palettes();
+    let _ = ctx.clear_resolved_theme();
+    let _ = ctx.clear_widget_style_defaults();
+    ctx.set_theme(safe_kind);
+    let a11y = AccessibilityContext::new(safe_kind, ctx.transparency_enabled());
+    if a11y.forces_solid() {
+        ctx.set_surface_style(SurfaceStyle::Solid);
+    }
+}
+
 #[must_use]
 pub fn theme_dirty_flags_to_app_dirty_flags(flags: ThemeDirtyFlags) -> DirtyFlags {
     if flags.is_empty() {
@@ -87,6 +101,11 @@ pub fn theme_dirty_flags_to_app_dirty_flags(flags: ThemeDirtyFlags) -> DirtyFlag
         || flags.contains(ThemeDirtyFlags::PIPELINE_MATERIAL)
     {
         out |= DirtyFlags::THEME_LUT;
+    }
+    if flags.contains(ThemeDirtyFlags::GEOMETRY_PAINT)
+        || flags.contains(ThemeDirtyFlags::PIPELINE_MATERIAL)
+    {
+        out |= DirtyFlags::CHROME_PAINT;
     }
     if flags.contains(ThemeDirtyFlags::LAYOUT_METRICS) {
         out |= DirtyFlags::LAYOUT;
@@ -99,6 +118,15 @@ pub fn apply_resolved_theme_to_context(
     resolved: &ResolvedTheme,
     flags: ThemeDirtyFlags,
 ) -> DirtyFlags {
+    let a11y = AccessibilityContext::new(resolved.theme_kind, ctx.transparency_enabled());
+    let mut normalized = resolved.clone();
+    if a11y.forces_solid() {
+        let mut diagnostics = ThemeDiagnostics::new();
+        normalized.surface =
+            apply_l2_accessibility_degradation(normalized.surface, a11y, &mut diagnostics);
+    }
+
+    let was_resolved_absent = ctx.resolved_theme().is_none();
     let mut palettes = ctx.custom_palettes().cloned().unwrap_or_else(|| {
         let defaults = ThemeSet::default_set();
         CustomPaletteSet::new(
@@ -106,14 +134,69 @@ pub fn apply_resolved_theme_to_context(
             defaults.palette(ThemeKind::Dark).clone(),
         )
     });
-    match resolved.theme_kind {
-        ThemeKind::Light => palettes.light = resolved.palette.clone(),
-        ThemeKind::Dark => palettes.dark = resolved.palette.clone(),
-        ThemeKind::HighContrast => palettes.high_contrast = Some(resolved.palette.clone()),
+    let palette_changed = match normalized.theme_kind {
+        ThemeKind::Light => {
+            let changed = palettes.light != normalized.palette;
+            palettes.light = normalized.palette.clone();
+            changed
+        }
+        ThemeKind::Dark => {
+            let changed = palettes.dark != normalized.palette;
+            palettes.dark = normalized.palette.clone();
+            changed
+        }
+        ThemeKind::HighContrast => {
+            let changed = palettes.high_contrast.as_ref() != Some(&normalized.palette);
+            palettes.high_contrast = Some(normalized.palette.clone());
+            changed
+        }
+    };
+    let should_sync_palettes = ctx.custom_palettes().is_none() || palette_changed;
+    if should_sync_palettes {
+        ctx.set_custom_palettes(palettes);
     }
-    ctx.set_custom_palettes(palettes);
-    ctx.set_surface_style(resolved.requested_style);
-    theme_dirty_flags_to_app_dirty_flags(flags) | DirtyFlags::THEME_LUT | DirtyFlags::PAINT
+
+    let surface_changed = ctx.surface_style() != normalized.surface.effective_style;
+    if surface_changed {
+        ctx.set_surface_style(normalized.surface.effective_style);
+    }
+
+    let existing_defaults = ctx
+        .widget_style_defaults()
+        .map(|defaults| **defaults)
+        .unwrap_or_default();
+    let floating_panel_patch = StylePatch::new()
+        .with_bg(Token::FLOATING_GLASS_PANEL_TINT)
+        .with_border(Token::FLOATING_GLASS_BORDER)
+        .with_border_width(normalized.surface.border_width)
+        .with_radius(normalized.metrics.panel_outer_radius)
+        .merge(existing_defaults.floating_panel);
+    let canvas_toolbar_patch = StylePatch::new()
+        .with_bg(Token::FLOATING_GLASS_TINT)
+        .with_border(Token::FLOATING_GLASS_BORDER)
+        .with_border_width(normalized.surface.border_width)
+        .with_radius(normalized.metrics.bar_outer_radius)
+        .with_height(normalized.metrics.bar_h)
+        .merge(existing_defaults.canvas_toolbar);
+    let bridged_defaults = existing_defaults
+        .with_tab_active_style(normalized.surface.tab_active_style)
+        .with_floating_panel(floating_panel_patch)
+        .with_canvas_toolbar(canvas_toolbar_patch);
+
+    let mut out = theme_dirty_flags_to_app_dirty_flags(flags);
+    if should_sync_palettes || was_resolved_absent {
+        out |= DirtyFlags::THEME_LUT | DirtyFlags::PAINT;
+    }
+    if surface_changed {
+        out |= DirtyFlags::CHROME_PAINT | DirtyFlags::PAINT;
+    }
+
+    ctx.set_resolved_theme_with_dirty(Arc::new(normalized), DirtyFlags::NONE);
+    ctx.set_widget_style_defaults_with_dirty(Arc::new(bridged_defaults), DirtyFlags::NONE);
+    if out != DirtyFlags::NONE {
+        ctx.mark_pending_dirty(out);
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -462,8 +545,7 @@ impl ThemeEditorWindowSurface {
         );
         let mut runtime = AppRuntime::new(app, viewport);
         let safe_theme = resolve_safe_editor_theme_kind(host_theme);
-        runtime.context_mut().set_theme(safe_theme);
-        let _ = runtime.context_mut().clear_custom_palettes();
+        enforce_safe_editor_theme_on_context(runtime.context_mut(), safe_theme);
         let _ = runtime.sync_physical_viewport(Vec2::new(width as f32, height as f32), scale);
         runtime.mark(DirtyFlags::ALL);
         bridge.set_editor_open(true);
@@ -530,8 +612,9 @@ impl ThemeEditorWindowSurface {
 
     pub fn sync_safe_theme_from_host(&mut self, host_theme: ThemeKind) {
         let safe_kind = resolve_safe_editor_theme_kind(host_theme);
-        let _ = self.runtime.context_mut().clear_custom_palettes();
-        if self.host_theme != safe_kind || self.runtime.context().theme != safe_kind {
+        let prev_theme = self.runtime.context().theme;
+        enforce_safe_editor_theme_on_context(self.runtime.context_mut(), safe_kind);
+        if self.host_theme != safe_kind || prev_theme != safe_kind {
             self.host_theme = safe_kind;
             let _ = self.runtime.set_theme(safe_kind);
             self.dirty = true;
@@ -756,9 +839,10 @@ impl ThemeEditorWindowSurface {
         if self.minimized {
             return Ok(());
         }
-        let _ = self.runtime.context_mut().clear_custom_palettes();
         let safe_theme = resolve_safe_editor_theme_kind(self.host_theme);
-        if self.runtime.context().theme != safe_theme {
+        let prev_theme = self.runtime.context().theme;
+        enforce_safe_editor_theme_on_context(self.runtime.context_mut(), safe_theme);
+        if prev_theme != safe_theme {
             let _ = self.runtime.set_theme(safe_theme);
         }
 
@@ -882,6 +966,7 @@ impl ThemeEditorWindowSurface {
 mod tests {
     use unbound_math::Color;
     use unbound_theme::{ThemeMeta, Token, resolve_theme_file};
+    use unbound_widgets::WidgetStyleDefaults;
 
     use super::*;
 
@@ -991,10 +1076,137 @@ mod tests {
             apply_resolved_theme_to_context(&mut ctx, &resolved, ThemeDirtyFlags::VISUAL_UNIFORM);
         assert!(flags.contains(DirtyFlags::THEME_LUT));
         assert!(flags.contains(DirtyFlags::PAINT));
+        assert!(!flags.contains(DirtyFlags::LAYOUT));
+        assert!(!ctx.take_pending_dirty_flags().contains(DirtyFlags::LAYOUT));
         assert_eq!(
             ctx.custom_palettes().map(|p| p.dark.color(Token::SURFACE)),
             Some(Color::new(0.11, 0.22, 0.33, 1.0))
         );
         assert_eq!(safe_theme_palette(ThemeKind::Dark), base_dark);
+    }
+
+    #[test]
+    fn apply_resolved_theme_syncs_accessors_widget_bridge_and_dirty_flags() {
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        ctx.set_widget_style_defaults(Arc::new(
+            WidgetStyleDefaults::new().with_button(StylePatch::new().with_bg(Token::custom(9))),
+        ));
+        let _ = ctx.take_pending_dirty_flags();
+
+        let (mut resolved, _) = resolve_theme_file(
+            &ThemeFile::new(ThemeMeta::default()),
+            &ThemeSet::default_set(),
+            ThemeEditorHostEnv::default().resolve_context(),
+        );
+        resolved.surface.tab_active_style = unbound_theme::TabActiveStyle::TranslucentAccentBorder;
+        resolved.surface.border_width = 2.0;
+        resolved.metrics.preset = unbound_theme::FloatingSpacingPreset::Compact;
+        resolved.metrics.bar_h = 44.0;
+        resolved.metrics.bar_outer_radius = 12.0;
+        resolved.metrics.panel_outer_radius = 16.0;
+
+        let visual_flags =
+            apply_resolved_theme_to_context(&mut ctx, &resolved, ThemeDirtyFlags::VISUAL_UNIFORM);
+        assert!(visual_flags.contains(DirtyFlags::THEME_LUT));
+        assert!(visual_flags.contains(DirtyFlags::PAINT));
+        assert!(!visual_flags.contains(DirtyFlags::LAYOUT));
+        let pending_visual = ctx.take_pending_dirty_flags();
+        assert!(!pending_visual.contains(DirtyFlags::LAYOUT));
+
+        assert!(ctx.resolved_theme().is_some());
+        assert_eq!(ctx.floating_metrics(), resolved.metrics);
+        assert_eq!(ctx.floating_surface(), resolved.surface);
+        assert_eq!(
+            ctx.tab_active_style(),
+            unbound_theme::TabActiveStyle::TranslucentAccentBorder
+        );
+        assert_eq!(
+            ctx.density_metrics(),
+            unbound_theme::SectionDensity::Compact
+        );
+        assert_eq!(
+            ctx.surface_recipe(unbound_theme::SurfaceRole::Overlay),
+            unbound_theme::SurfaceRecipe::resolve(
+                ctx.theme(),
+                resolved.surface.effective_style,
+                unbound_theme::SurfaceRole::Overlay,
+                ctx.transparency_enabled(),
+            )
+        );
+
+        let panel_patch = ctx.widget_style(unbound_widgets::WidgetStyleKind::FloatingPanel);
+        assert_eq!(panel_patch.border_width, Some(2.0));
+        assert_eq!(panel_patch.radius, Some(16.0));
+        let bar_patch = ctx.widget_style(unbound_widgets::WidgetStyleKind::CanvasToolbar);
+        assert_eq!(bar_patch.height, Some(44.0));
+        assert_eq!(bar_patch.radius, Some(12.0));
+        assert_eq!(
+            ctx.widget_style(unbound_widgets::WidgetStyleKind::Button)
+                .bg,
+            Some(Token::custom(9))
+        );
+
+        resolved.surface.tab_active_style = unbound_theme::TabActiveStyle::AdaptiveMonochrome;
+        resolved.metrics.bar_h = 48.0;
+        let geom_flags = apply_resolved_theme_to_context(
+            &mut ctx,
+            &resolved,
+            ThemeDirtyFlags::GEOMETRY_PAINT | ThemeDirtyFlags::PIPELINE_MATERIAL,
+        );
+        assert!(geom_flags.contains(DirtyFlags::CHROME_PAINT));
+        assert!(geom_flags.contains(DirtyFlags::THEME_LUT));
+        assert!(!geom_flags.contains(DirtyFlags::LAYOUT));
+        let pending_geom = ctx.take_pending_dirty_flags();
+        assert!(pending_geom.contains(DirtyFlags::CHROME_PAINT));
+        assert!(!pending_geom.contains(DirtyFlags::LAYOUT));
+        assert_eq!(
+            ctx.tab_active_style(),
+            unbound_theme::TabActiveStyle::AdaptiveMonochrome
+        );
+        assert_eq!(
+            ctx.widget_style(unbound_widgets::WidgetStyleKind::CanvasToolbar)
+                .height,
+            Some(48.0)
+        );
+        assert_eq!(
+            ctx.widget_style(unbound_widgets::WidgetStyleKind::Button)
+                .bg,
+            Some(Token::custom(9))
+        );
+
+        let layout_flags =
+            apply_resolved_theme_to_context(&mut ctx, &resolved, ThemeDirtyFlags::LAYOUT_METRICS);
+        assert!(layout_flags.contains(DirtyFlags::LAYOUT));
+        assert!(ctx.take_pending_dirty_flags().contains(DirtyFlags::LAYOUT));
+    }
+
+    #[test]
+    fn enforce_safe_editor_theme_clears_overrides_and_applies_l2_solid_degradation() {
+        let mut ctx = AppContext::new(Vec2::new(460.0, 760.0));
+        let (resolved, _) = resolve_theme_file(
+            &ThemeFile::new(ThemeMeta::default()),
+            &ThemeSet::default_set(),
+            ThemeEditorHostEnv::default().resolve_context(),
+        );
+        let _ =
+            apply_resolved_theme_to_context(&mut ctx, &resolved, ThemeDirtyFlags::VISUAL_UNIFORM);
+        assert!(ctx.resolved_theme().is_some());
+        assert!(ctx.custom_palettes().is_some());
+        assert!(ctx.widget_style_defaults().is_some());
+
+        enforce_safe_editor_theme_on_context(&mut ctx, ThemeKind::HighContrast);
+        assert!(ctx.resolved_theme().is_none());
+        assert!(ctx.custom_palettes().is_none());
+        assert!(ctx.widget_style_defaults().is_none());
+        assert_eq!(ctx.theme(), ThemeKind::HighContrast);
+        assert_eq!(ctx.surface_style(), SurfaceStyle::Solid);
+        assert_eq!(ctx.floating_surface().effective_style, SurfaceStyle::Solid);
+
+        ctx.set_surface_style(SurfaceStyle::Acrylic);
+        ctx.set_transparency_enabled(false);
+        enforce_safe_editor_theme_on_context(&mut ctx, ThemeKind::Dark);
+        assert_eq!(ctx.theme(), ThemeKind::Dark);
+        assert_eq!(ctx.surface_style(), SurfaceStyle::Solid);
+        assert_eq!(ctx.floating_surface().effective_style, SurfaceStyle::Solid);
     }
 }
