@@ -5,7 +5,8 @@ use unbound_theme::{AcrylicPreset, CornerContext, ThemeKind, Token};
 
 pub use unbound_theme::{
     FloatingSurfaceRecipe, FloatingTintPreset, OverlayElevationTier, ResolvedFloatingSurface,
-    SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle, TabActiveStyle,
+    ResolvedSurface, ResolvedSurfaces, SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle,
+    TabActiveStyle,
 };
 
 use crate::overlay::BackdropRequest;
@@ -18,6 +19,7 @@ pub struct SurfaceContext {
     pub system_transparency_enabled: bool,
     pub corner: CornerContext,
     pub supports_backdrop: bool,
+    pub resolved_surfaces: Option<ResolvedSurfaces>,
 }
 
 impl Default for SurfaceContext {
@@ -28,6 +30,7 @@ impl Default for SurfaceContext {
             system_transparency_enabled: true,
             corner: CornerContext::default(),
             supports_backdrop: false,
+            resolved_surfaces: None,
         }
     }
 }
@@ -43,6 +46,31 @@ impl SurfaceContext {
     pub const fn with_supports_backdrop(mut self, supports_backdrop: bool) -> Self {
         self.supports_backdrop = supports_backdrop;
         self
+    }
+
+    #[must_use]
+    pub const fn with_resolved_surfaces(mut self, surfaces: ResolvedSurfaces) -> Self {
+        self.resolved_surfaces = Some(surfaces);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_resolved_theme(mut self, theme: &unbound_theme::ResolvedTheme) -> Self {
+        self.resolved_surfaces = Some(theme.surfaces);
+        self
+    }
+
+    #[must_use]
+    pub const fn resolved_surface(&self, role: SurfaceRole) -> ResolvedSurface {
+        match self.resolved_surfaces {
+            Some(surfaces) => surfaces.get(role),
+            None => ResolvedSurface::resolve(
+                self.theme,
+                self.style,
+                role,
+                self.system_transparency_enabled,
+            ),
+        }
     }
 
     #[must_use]
@@ -277,13 +305,23 @@ impl SurfaceChrome {
 
     #[must_use = "resolved surface primitives and backdrop request must be submitted to SceneCollector"]
     pub fn resolve(&self, ctx: SurfaceContext) -> ResolvedSurfaceChrome {
-        self.resolve_internal(ctx, self.floating_surface)
+        self.resolve_internal(ctx, None, self.floating_surface)
+    }
+
+    #[must_use = "resolved surface primitives and backdrop request must be submitted to SceneCollector"]
+    pub fn resolve_surface(
+        &self,
+        surface: ResolvedSurface,
+        ctx: SurfaceContext,
+    ) -> ResolvedSurfaceChrome {
+        self.resolve_internal(ctx, Some(surface), self.floating_surface)
     }
 
     #[must_use = "resolved surface primitives and backdrop request must be submitted to SceneCollector"]
     pub fn resolve_floating(&self, ctx: FloatingSurfaceContext) -> ResolvedSurfaceChrome {
         self.resolve_internal(
             ctx.surface,
+            None,
             Some(FloatingSurfaceSpec::Resolved(ctx.floating)),
         )
     }
@@ -291,30 +329,81 @@ impl SurfaceChrome {
     fn resolve_internal(
         &self,
         ctx: SurfaceContext,
+        explicit_surface: Option<ResolvedSurface>,
         floating_spec: Option<FloatingSurfaceSpec>,
     ) -> ResolvedSurfaceChrome {
-        let mut recipe = SurfaceRecipe::resolve_with_override(
-            ctx.theme,
-            ctx.style,
-            self.role,
-            ctx.system_transparency_enabled,
-            self.surface_override,
-        );
-        if !ctx.supports_backdrop && recipe.acrylic_preset.is_some() {
-            recipe = SurfaceRecipe::resolve(
+        let mut resolved_surface = match (explicit_surface, self.surface_override) {
+            (Some(surface), Some(SurfaceOverride::Style(locked))) => apply_surface_style_override(
+                surface,
+                locked,
+                ctx.theme,
+                ctx.system_transparency_enabled,
+            ),
+            (Some(surface), None) => surface,
+            (None, Some(SurfaceOverride::Style(locked))) => match ctx.resolved_surfaces {
+                Some(surfaces) => apply_surface_style_override(
+                    surfaces.get(self.role),
+                    locked,
+                    ctx.theme,
+                    ctx.system_transparency_enabled,
+                ),
+                None => ResolvedSurface::resolve(
+                    ctx.theme,
+                    locked,
+                    self.role,
+                    ctx.system_transparency_enabled,
+                ),
+            },
+            (None, None) => ctx.resolved_surface(self.role),
+        };
+
+        let a11y_forced_solid =
+            matches!(ctx.theme, ThemeKind::HighContrast) || !ctx.system_transparency_enabled;
+        if a11y_forced_solid {
+            resolved_surface =
+                resolved_surface.apply_a11y_degradation(ctx.theme, ctx.system_transparency_enabled);
+        }
+
+        if !ctx.supports_backdrop && resolved_surface.acrylic_preset.is_some() {
+            let fallback = ResolvedSurface::resolve(
                 ctx.theme,
                 SurfaceStyle::Solid,
                 self.role,
                 ctx.system_transparency_enabled,
             );
+            resolved_surface.effective_style = SurfaceStyle::Solid;
+            resolved_surface.acrylic_preset = None;
+            resolved_surface.blur_radius = 0.0;
+            resolved_surface.fill_opacity = 1.0;
+            resolved_surface.luminosity_opacity = 0.0;
+            resolved_surface.noise_opacity = 0.0;
+            if matches!(
+                resolved_surface.fill_token,
+                Token::ACRYLIC_TINT_TRANSIENT
+                    | Token::FLOATING_GLASS_TINT
+                    | Token::FLOATING_GLASS_PANEL_TINT
+            ) {
+                resolved_surface.fill_token = fallback.fill_token;
+            }
         }
+
+        let mut recipe = SurfaceRecipe {
+            fill_token: resolved_surface.fill_token,
+            fill_opacity: resolved_surface.fill_opacity,
+            border_token: resolved_surface.border_token,
+            border_width: resolved_surface.border_width,
+            top_highlight_token: resolved_surface.top_highlight_token,
+            shadow_scale: resolved_surface.shadow_scale,
+            acrylic_preset: resolved_surface.acrylic_preset,
+            blur_radius: (resolved_surface.blur_radius > 0.0)
+                .then_some(resolved_surface.blur_radius),
+        };
 
         let requested_style = match self.surface_override {
             Some(SurfaceOverride::Style(locked)) => locked,
-            None => ctx.style,
+            None => resolved_surface.effective_style,
         };
-        let hard_degraded = matches!(ctx.theme, ThemeKind::HighContrast)
-            || !ctx.system_transparency_enabled
+        let hard_degraded = a11y_forced_solid
             || (!ctx.supports_backdrop && matches!(requested_style, SurfaceStyle::Acrylic));
         let effective_style = if hard_degraded {
             SurfaceStyle::Solid
@@ -322,7 +411,28 @@ impl SurfaceChrome {
             requested_style
         };
 
-        let mut floating_material = None;
+        let mut floating_material =
+            if matches!(resolved_surface.effective_style, SurfaceStyle::Acrylic)
+                && resolved_surface.acrylic_preset.is_some()
+                && (resolved_surface.tint_srgb.is_some()
+                    || resolved_surface.luminosity_opacity > 0.0
+                    || resolved_surface.noise_opacity > 0.0
+                    || (resolved_surface.saturation - 1.0).abs() > f32::EPSILON)
+            {
+                Some(FloatingBackdropMaterial {
+                    tint_color: resolved_surface.tint_srgb.unwrap_or([
+                        0.0,
+                        0.0,
+                        0.0,
+                        resolved_surface.fill_opacity,
+                    ]),
+                    luminosity_opacity: resolved_surface.luminosity_opacity,
+                    noise_opacity: resolved_surface.noise_opacity,
+                    saturation: resolved_surface.saturation,
+                })
+            } else {
+                None
+            };
         if let Some(spec) = floating_spec
             && matches!(self.role, SurfaceRole::Overlay | SurfaceRole::Panel)
         {
@@ -518,6 +628,64 @@ impl SurfaceChrome {
             backdrop,
         }
     }
+}
+
+fn apply_surface_style_override(
+    mut surface: ResolvedSurface,
+    locked: SurfaceStyle,
+    theme: ThemeKind,
+    system_transparency_enabled: bool,
+) -> ResolvedSurface {
+    let locked_base =
+        ResolvedSurface::resolve(theme, locked, surface.role, system_transparency_enabled);
+    surface.effective_style = locked_base.effective_style;
+    surface.acrylic_preset = locked_base.acrylic_preset;
+    match locked_base.effective_style {
+        SurfaceStyle::Acrylic => {
+            if surface.blur_radius <= 0.0 {
+                surface.blur_radius = locked_base.blur_radius;
+            }
+            if surface.fill_opacity >= 1.0 {
+                surface.fill_opacity = locked_base.fill_opacity;
+            }
+        }
+        SurfaceStyle::Translucent => {
+            surface.blur_radius = 0.0;
+            if surface.fill_opacity >= 1.0 {
+                surface.fill_opacity = locked_base.fill_opacity;
+            }
+        }
+        SurfaceStyle::Solid => {
+            surface.blur_radius = 0.0;
+            surface.fill_opacity = 1.0;
+            surface.luminosity_opacity = 0.0;
+            surface.noise_opacity = 0.0;
+            if matches!(
+                surface.fill_token,
+                Token::ACRYLIC_TINT_TRANSIENT
+                    | Token::FLOATING_GLASS_TINT
+                    | Token::FLOATING_GLASS_PANEL_TINT
+            ) {
+                surface.fill_token = locked_base.fill_token;
+            }
+        }
+        SurfaceStyle::Flat => {
+            surface.blur_radius = 0.0;
+            surface.fill_opacity = 1.0;
+            surface.shadow_scale = 0.0;
+            surface.luminosity_opacity = 0.0;
+            surface.noise_opacity = 0.0;
+            if matches!(
+                surface.fill_token,
+                Token::ACRYLIC_TINT_TRANSIENT
+                    | Token::FLOATING_GLASS_TINT
+                    | Token::FLOATING_GLASS_PANEL_TINT
+            ) {
+                surface.fill_token = locked_base.fill_token;
+            }
+        }
+    }
+    surface
 }
 
 #[cfg(test)]
@@ -800,6 +968,104 @@ mod tests {
                 ..SurfaceContext::default()
             });
             assert_eq!(flat.primitives[0].shadow_blur, 0);
+        }
+    }
+
+    #[test]
+    fn surface_chrome_consumes_resolved_surfaces_and_enforces_l2_hard_degradation_all_four_roles() {
+        let mut file = unbound_theme::ThemeFile::new(unbound_theme::ThemeMeta::new(
+            "m3-t4-surfaces",
+            "M3-T4 Surfaces",
+        ));
+        file.surfaces.card = Some(unbound_theme::ThemeSurfacePatch {
+            border_width: Some(2.0),
+            ..unbound_theme::ThemeSurfacePatch::default()
+        });
+        file.surfaces.dialog = Some(unbound_theme::ThemeSurfacePatch {
+            border_width: Some(1.75),
+            ..unbound_theme::ThemeSurfacePatch::default()
+        });
+        file.surfaces.panel = Some(unbound_theme::ThemeSurfacePatch {
+            surface_style: Some(SurfaceStyle::Acrylic),
+            blur_radius: Some(26.0),
+            border_width: Some(1.5),
+            ..unbound_theme::ThemeSurfacePatch::default()
+        });
+        file.surfaces.overlay = Some(unbound_theme::ThemeSurfacePatch {
+            surface_style: Some(SurfaceStyle::Acrylic),
+            blur_radius: Some(30.0),
+            border_width: Some(1.25),
+            ..unbound_theme::ThemeSurfacePatch::default()
+        });
+
+        let resolve_ctx = unbound_theme::ThemeResolveContext::new(
+            unbound_theme::AccessibilityContext::new(ThemeKind::Dark, true),
+            CornerContext::default(),
+            1.0,
+        );
+        let (resolved_theme, _) = unbound_theme::resolve_theme_file(
+            &file,
+            &unbound_theme::ThemeSet::default_set(),
+            resolve_ctx,
+        );
+        let ctx = SurfaceContext::default()
+            .with_supports_backdrop(true)
+            .with_resolved_theme(&resolved_theme);
+        let rect = Rect::new(0.0, 0.0, 240.0, 140.0);
+
+        let card = SurfaceChrome::card(rect, 10).with_node(1).resolve(ctx);
+        assert_eq!(card.recipe.border_width, 2.0);
+        assert!(card.backdrop.is_none());
+
+        let dialog = SurfaceChrome::dialog(rect, 20).with_node(2).resolve(ctx);
+        assert_eq!(dialog.recipe.border_width, 1.75);
+        assert!(dialog.backdrop.is_none());
+
+        let panel = SurfaceChrome::panel(rect, 30).with_node(3).resolve(ctx);
+        assert_eq!(panel.recipe.border_width, 1.5);
+        assert_eq!(panel.backdrop.as_ref().expect("panel backdrop").blur, 26.0);
+
+        let overlay = SurfaceChrome::overlay(rect, 40).with_node(4).resolve(ctx);
+        assert_eq!(overlay.recipe.border_width, 1.25);
+        assert_eq!(
+            overlay.backdrop.as_ref().expect("overlay backdrop").blur,
+            30.0
+        );
+
+        let hc_ctx = SurfaceContext {
+            theme: ThemeKind::HighContrast,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            supports_backdrop: true,
+            resolved_surfaces: Some(resolved_theme.surfaces),
+            ..SurfaceContext::default()
+        };
+        let no_trans_ctx = SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: false,
+            supports_backdrop: true,
+            resolved_surfaces: Some(resolved_theme.surfaces),
+            ..SurfaceContext::default()
+        };
+        for degraded_ctx in [hc_ctx, no_trans_ctx] {
+            for role in [
+                SurfaceRole::Card,
+                SurfaceRole::Dialog,
+                SurfaceRole::Panel,
+                SurfaceRole::Overlay,
+            ] {
+                let resolved = SurfaceChrome::new(role, rect, 50)
+                    .with_node(99)
+                    .resolve(degraded_ctx);
+                assert!(resolved.backdrop.is_none());
+                assert!(resolved.recipe.blur_radius.is_none());
+                assert_eq!(resolved.recipe.fill_opacity, 1.0);
+                assert_eq!(resolved.primitives[0].opacity(), 1.0);
+                if matches!(degraded_ctx.theme, ThemeKind::HighContrast) {
+                    assert!(resolved.recipe.border_width >= 1.0);
+                }
+            }
         }
     }
 }

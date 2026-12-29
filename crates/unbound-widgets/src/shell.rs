@@ -1690,6 +1690,7 @@ mod tests {
             system_transparency_enabled: true,
             corner: unbound_theme::CornerContext::default(),
             supports_backdrop: true,
+            resolved_surfaces: None,
         });
         flat.push(50, out);
         assert!(flat.backdrops.is_empty());

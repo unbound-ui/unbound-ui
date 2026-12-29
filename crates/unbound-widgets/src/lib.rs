@@ -279,8 +279,9 @@ pub use shell_chrome_tabs::{
 };
 pub use surface_chrome::{
     FloatingSurfaceContext, FloatingSurfaceRecipe, FloatingSurfaceSpec, FloatingTintPreset,
-    OverlayElevationTier, ResolvedFloatingSurface, ResolvedSurfaceChrome, SurfaceChrome,
-    SurfaceContext, SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle, TabActiveStyle,
+    OverlayElevationTier, ResolvedFloatingSurface, ResolvedSurface, ResolvedSurfaceChrome,
+    ResolvedSurfaces, SurfaceChrome, SurfaceContext, SurfaceOverride, SurfaceRecipe, SurfaceRole,
+    SurfaceStyle, TabActiveStyle,
 };
 pub use surface_fill::{
     CheckerboardDesc, GradientDirection, GradientSurfaceDesc, checkerboard_cell_parity,

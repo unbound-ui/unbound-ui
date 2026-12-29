@@ -99,6 +99,7 @@ pub struct ListBoxDesc {
     pub hovered: Option<usize>,
     pub disabled: bool,
     pub z: u16,
+    pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl ListBoxDesc {
@@ -119,7 +120,14 @@ impl ListBoxDesc {
             hovered: None,
             disabled: false,
             z: 714,
+            style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
     }
 
     #[must_use]
@@ -504,6 +512,17 @@ pub fn emit_list_box(
     control: ControlState,
     item_glyphs: &mut [GlyphQuad],
 ) -> WidgetOutput {
+    emit_list_box_with_defaults(node, desc, control, item_glyphs, None)
+}
+
+#[must_use]
+pub fn emit_list_box_with_defaults(
+    node: u64,
+    desc: &ListBoxDesc,
+    control: ControlState,
+    item_glyphs: &mut [GlyphQuad],
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> WidgetOutput {
     emit_list_box_inner(
         node,
         desc,
@@ -511,6 +530,7 @@ pub fn emit_list_box(
         item_glyphs,
         None,
         None::<&mut fn(&str, Vec2, f32) -> Vec<GlyphQuad>>,
+        style_defaults,
     )
 }
 
@@ -529,6 +549,7 @@ pub fn emit_list_box_with_text_ctx(
         item_glyphs,
         text_ctx,
         None::<&mut fn(&str, Vec2, f32) -> Vec<GlyphQuad>>,
+        None,
     )
 }
 
@@ -540,7 +561,7 @@ pub fn emit_list_box_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     item_glyphs: &mut [GlyphQuad],
     mut shape: F,
 ) -> WidgetOutput {
-    emit_list_box_inner(node, desc, control, item_glyphs, None, Some(&mut shape))
+    emit_list_box_inner(node, desc, control, item_glyphs, None, Some(&mut shape), None)
 }
 
 fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
@@ -550,7 +571,13 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     item_glyphs: &mut [GlyphQuad],
     mut text_ctx: Option<&mut TextCtx<'_>>,
     mut shaper: Option<&mut F>,
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
 ) -> WidgetOutput {
+    let patch = crate::style_patch::resolve_patch_with_defaults(
+        desc.style_patch,
+        style_defaults,
+        crate::style_patch::WidgetStyleKind::ListBox,
+    );
     let rect = desc.rect;
     let z = desc.z;
     let disabled = control.disabled || desc.disabled;
@@ -558,28 +585,30 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     let pressed = !disabled && control.phase == PointerPhase::Pressed;
 
     let border = if disabled {
-        Token::CONTROL_DISABLED_BORDER
+        patch.border_disabled.unwrap_or(Token::CONTROL_DISABLED_BORDER)
     } else if control.focused {
-        Token::FOCUS_RING
+        patch.focus_ring.unwrap_or(Token::FOCUS_RING)
     } else if hovered {
-        Token::INPUT_BORDER_HOVER
+        patch.border_hover.unwrap_or(Token::INPUT_BORDER_HOVER)
     } else {
-        Token::CONTROL_STROKE
+        patch.border.unwrap_or(Token::CONTROL_STROKE)
     };
+    let radius = patch.radius.unwrap_or(LIST_BOX_RADIUS);
+    let border_width = patch.border_width.unwrap_or(1.0);
 
     let mut primitives = Vec::with_capacity(3 + desc.items.len() * 2 + item_glyphs.len());
     let mut payloads = Vec::with_capacity(item_glyphs.len());
 
     primitives.push(outlined(
         rect,
-        LIST_BOX_RADIUS,
+        radius,
         if disabled {
-            Token::CONTROL_DISABLED_BG
+            patch.bg_disabled.unwrap_or(Token::CONTROL_DISABLED_BG)
         } else {
-            Token::CARD_BG
+            patch.bg.unwrap_or(Token::CARD_BG)
         },
         border,
-        1.0,
+        border_width,
         0.0,
         z,
     ));
@@ -594,13 +623,13 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         let row_hovered = desc.hovered == Some(index);
         let row_pressed = pressed && !disabled && (row_hovered || desc.hovered.is_none());
         let fill = if disabled {
-            Token::CONTROL_DISABLED_BG
+            patch.bg_disabled.unwrap_or(Token::CONTROL_DISABLED_BG)
         } else if selected {
-            Token::NAV_SELECTED
+            patch.bg_checked.unwrap_or(Token::NAV_SELECTED)
         } else if row_pressed {
-            Token::PRESSED
+            patch.bg_pressed.unwrap_or(Token::PRESSED)
         } else if row_hovered || hovered {
-            Token::HOVER
+            patch.bg_hover.unwrap_or(Token::HOVER)
         } else {
             Token::NONE
         };
@@ -1322,6 +1351,7 @@ pub fn render_list_box_with_state(
         hovered: projected_hovered,
         disabled: desc.disabled,
         z: desc.z,
+        style_patch: desc.style_patch,
     };
 
     let mut out = emit_list_box(node, &projected_desc, control, item_glyphs);

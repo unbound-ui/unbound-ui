@@ -1347,13 +1347,17 @@ impl AppContext {
     }
 
     #[must_use]
-    pub const fn surface_context(&self) -> unbound_widgets::SurfaceContext {
+    pub fn surface_context(&self) -> unbound_widgets::SurfaceContext {
         unbound_widgets::SurfaceContext {
             theme: self.theme,
             style: self.surface_style,
             system_transparency_enabled: self.transparency_enabled,
             corner: self.corner_context(),
             supports_backdrop: true,
+            resolved_surfaces: self
+                .resolved_theme
+                .as_ref()
+                .map(|_| self.resolved_surfaces()),
         }
     }
 

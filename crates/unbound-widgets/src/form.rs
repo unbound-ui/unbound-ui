@@ -31,6 +31,7 @@ pub struct FormFieldDesc {
     pub help: String,
     pub layout: FormLayout,
     pub input_height: f32,
+    pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl FormFieldDesc {
@@ -42,7 +43,14 @@ impl FormFieldDesc {
             help: String::new(),
             layout: FormLayout::Vertical,
             input_height: FORM_INPUT_HEIGHT,
+            style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
     }
 
     #[must_use]
@@ -585,6 +593,21 @@ pub fn emit_form_label(
     layout: &FormFieldLayout,
     glyphs: &mut [GlyphQuad],
 ) -> WidgetOutput {
+    emit_form_label_with_defaults(field, layout, glyphs, None)
+}
+
+#[must_use]
+pub fn emit_form_label_with_defaults(
+    field: &FormField,
+    layout: &FormFieldLayout,
+    glyphs: &mut [GlyphQuad],
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> WidgetOutput {
+    let patch = crate::style_patch::resolve_patch_with_defaults(
+        field.desc.style_patch,
+        style_defaults,
+        crate::style_patch::WidgetStyleKind::FormField,
+    );
     let mut primitives = Vec::new();
     let mut payloads = Vec::with_capacity(glyphs.len());
     if field.desc.required {
@@ -593,7 +616,7 @@ pub fn emit_form_label(
     if !glyphs.is_empty() {
         crate::primitive::glyphs(
             glyphs,
-            Token::TEXT_SECONDARY,
+            patch.fg.unwrap_or(Token::TEXT_SECONDARY),
             0,
             &mut primitives,
             &mut payloads,
@@ -619,17 +642,35 @@ pub fn emit_form_message(
     glyphs: &mut [GlyphQuad],
     z: u16,
 ) -> WidgetOutput {
+    emit_form_message_with_defaults(field, layout, error, glyphs, z, None)
+}
+
+#[must_use]
+pub fn emit_form_message_with_defaults(
+    field: &FormField,
+    layout: &FormFieldLayout,
+    error: Option<&str>,
+    glyphs: &mut [GlyphQuad],
+    z: u16,
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> WidgetOutput {
+    let patch = crate::style_patch::resolve_patch_with_defaults(
+        field.desc.style_patch,
+        style_defaults,
+        crate::style_patch::WidgetStyleKind::FormField,
+    );
     let mut primitives = Vec::new();
     let mut payloads = Vec::with_capacity(glyphs.len());
     let has_message = error.is_some() || !field.desc.help.is_empty();
+    let radius = patch.radius.unwrap_or(0.0);
     if has_message {
         primitives.push(surface(
             layout.message,
-            0.0,
+            radius,
             if error.is_some() {
-                Token::ERROR_SOFT
+                patch.bg.unwrap_or(Token::ERROR_SOFT)
             } else {
-                Token::NONE
+                patch.bg.unwrap_or(Token::NONE)
             },
             z,
         ));
@@ -643,7 +684,7 @@ pub fn emit_form_message(
                 layout.message.size.y - 2.0,
             ),
             [1.0; 4],
-            Token::ERROR,
+            patch.accent.unwrap_or(Token::ERROR),
             Token::NONE,
             0.0,
             0.0,
@@ -655,9 +696,9 @@ pub fn emit_form_message(
     crate::primitive::glyphs(
         glyphs,
         if error.is_some() {
-            Token::ERROR
+            patch.accent.unwrap_or(Token::ERROR)
         } else {
-            Token::TEXT_SECONDARY
+            patch.fg.unwrap_or(Token::TEXT_SECONDARY)
         },
         z,
         &mut primitives,

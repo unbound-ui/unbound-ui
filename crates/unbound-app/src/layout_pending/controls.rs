@@ -643,7 +643,7 @@ impl<A: Application> AppRuntime<A> {
             ) {
                 overlay_dropdown_flip = Some(ov_flip);
                 out
-            } else if let Some(defaults) = self.ctx.widget_style_defaults() {
+            } else if let Some(defaults) = self.ctx.effective_widget_style_defaults() {
                 emit_with_style_defaults(
                     widget.as_ref(),
                     entry.key,
@@ -651,7 +651,7 @@ impl<A: Application> AppRuntime<A> {
                     state,
                     &store,
                     &mut text_ctx,
-                    defaults,
+                    &defaults,
                 )
             } else {
                 widget.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
@@ -847,7 +847,7 @@ impl<A: Application> AppRuntime<A> {
         };
         let mut desc = desc.clone();
         desc.rect = rect;
-        if let Some(defaults) = self.ctx.widget_style_defaults() {
+        if let Some(defaults) = self.ctx.effective_widget_style_defaults() {
             let slot = defaults.progress();
             if !slot.is_empty() {
                 desc.style_patch = desc.style_patch.merge(slot);
@@ -1023,6 +1023,63 @@ fn emit_with_style_defaults(
         .downcast_ref::<unbound_widgets::TextInputDesc>()
     {
         let slot = defaults.text_input();
+        if !slot.is_empty() {
+            let mut patched = desc.clone();
+            patched.style_patch = patched.style_patch.merge(slot);
+            return patched.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        }
+    } else if let Some(desc) = widget.as_any().downcast_ref::<unbound_widgets::TabsDesc>() {
+        let slot = defaults.tabs();
+        if !slot.is_empty() {
+            let mut patched = desc.clone();
+            patched.style_patch = patched.style_patch.merge(slot);
+            return patched.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        }
+    } else if let Some(desc) = widget
+        .as_any()
+        .downcast_ref::<unbound_widgets::SettingsCardDesc>()
+    {
+        let slot = defaults.card();
+        if !slot.is_empty() {
+            let mut patched = desc.clone();
+            patched.style_patch = patched.style_patch.merge(slot);
+            return patched.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        }
+    } else if let Some(desc) = widget
+        .as_any()
+        .downcast_ref::<unbound_widgets::ListBoxDesc>()
+    {
+        let slot = defaults.list_box();
+        if !slot.is_empty() {
+            let mut patched = desc.clone();
+            patched.style_patch = patched.style_patch.merge(slot);
+            return patched.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        }
+    } else if let Some(desc) = widget
+        .as_any()
+        .downcast_ref::<unbound_widgets::ComboboxDesc>()
+    {
+        let slot = defaults.dropdown();
+        if !slot.is_empty() {
+            let mut patched = desc.clone();
+            patched.style_patch = patched.style_patch.merge(slot);
+            return patched.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        }
+    } else if let Some(desc) = widget
+        .as_any()
+        .downcast_ref::<unbound_widgets::SliderDesc>()
+    {
+        let slot = defaults.slider();
+        if !slot.is_empty() {
+            let mut patched = desc.clone();
+            patched.style_patch = patched.style_patch.merge(slot);
+            return patched.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        }
+    } else if let Some(desc) = widget
+        .as_any()
+        .downcast_ref::<unbound_widgets::NavigationViewDesc>()
+    {
+        let slot = defaults.navigation_view();
         if !slot.is_empty() {
             let mut patched = desc.clone();
             patched.style_patch = patched.style_patch.merge(slot);

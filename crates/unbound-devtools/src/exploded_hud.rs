@@ -907,6 +907,7 @@ fn emit_exploded_hud_inner(
         snap_points: Vec::new(),
         snap_tolerance: 0.0,
         z: EXPLODED_HUD_Z_BASE + 2,
+        style_patch: unbound_widgets::StylePatch::EMPTY,
     };
     layout.z_slider_track_rect = slider_desc.track_rect();
     let slider_out = emit_slider(

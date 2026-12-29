@@ -103,6 +103,7 @@ pub struct SliderDesc {
     pub snap_points: Vec<f32>,
     pub snap_tolerance: f32,
     pub z: u16,
+    pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl SliderDesc {
@@ -136,7 +137,14 @@ impl SliderDesc {
             snap_points: Vec::new(),
             snap_tolerance,
             z: 700,
+            style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
     }
 
     #[must_use]
@@ -518,6 +526,41 @@ pub fn emit_slider(
     label: &[GlyphQuad],
     tokens: SliderTokens,
 ) -> WidgetOutput {
+    emit_slider_with_defaults(node, desc, state, label, tokens, None)
+}
+
+#[must_use]
+pub fn emit_slider_with_defaults(
+    node: u64,
+    desc: &SliderDesc,
+    state: ControlState,
+    label: &[GlyphQuad],
+    tokens: SliderTokens,
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> WidgetOutput {
+    let patch = crate::style_patch::resolve_patch_with_defaults(
+        desc.style_patch,
+        style_defaults,
+        crate::style_patch::WidgetStyleKind::Slider,
+    );
+    let tokens = SliderTokens {
+        track: patch.track.unwrap_or(tokens.track),
+        fill: patch.accent.unwrap_or(tokens.fill),
+        fill_hover: patch.bg_hover.or(patch.accent).unwrap_or(tokens.fill_hover),
+        fill_pressed: patch
+            .bg_pressed
+            .or(patch.accent)
+            .unwrap_or(tokens.fill_pressed),
+        thumb: patch.thumb.or(patch.accent).unwrap_or(tokens.thumb),
+        thumb_border: patch.border.unwrap_or(tokens.thumb_border),
+        track_disabled: patch.bg_disabled.unwrap_or(tokens.track_disabled),
+        fill_disabled: patch.bg_disabled.unwrap_or(tokens.fill_disabled),
+        thumb_disabled: patch.thumb_disabled.unwrap_or(tokens.thumb_disabled),
+        thumb_border_disabled: patch.border_disabled.unwrap_or(tokens.thumb_border_disabled),
+        label: patch.fg.unwrap_or(tokens.label),
+        label_disabled: patch.fg_disabled.unwrap_or(tokens.label_disabled),
+        focus_ring: patch.focus_ring.unwrap_or(tokens.focus_ring),
+    };
     let mut primitives = Vec::with_capacity(8 + label.len());
     let mut payloads = Vec::with_capacity(label.len());
     let z = desc.z;

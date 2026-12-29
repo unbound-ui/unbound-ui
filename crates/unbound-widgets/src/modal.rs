@@ -117,6 +117,7 @@ pub struct ModalDesc {
     pub title_bar_height: f32,
     pub footer_height: f32,
     pub surface_override: Option<SurfaceOverride>,
+    pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl ModalDesc {
@@ -132,7 +133,14 @@ impl ModalDesc {
             title_bar_height: 44.0,
             footer_height: 0.0,
             surface_override: None,
+            style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
     }
 
     #[must_use]
@@ -297,15 +305,40 @@ pub fn emit_modal(
     focus_scope: ScopeId,
     state: ControlState,
 ) -> ModalOutput {
+    emit_modal_with_defaults(node, viewport, desc, focus_scope, state, None)
+}
+
+#[must_use]
+pub fn emit_modal_with_defaults(
+    node: u64,
+    viewport: Rect,
+    desc: &ModalDesc,
+    focus_scope: ScopeId,
+    state: ControlState,
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> ModalOutput {
+    let patch = crate::style_patch::resolve_patch_with_defaults(
+        desc.style_patch,
+        style_defaults,
+        crate::style_patch::WidgetStyleKind::Dialog,
+    );
     let rect = desc.rect;
     let card_z = desc.z.saturating_add(1);
     let content_z = desc.z.saturating_add(2);
-    let chrome = SurfaceChrome::dialog(rect, card_z)
+    let mut chrome = SurfaceChrome::dialog(rect, card_z)
         .with_node(node)
-        .with_radius(desc.radius)
+        .with_radius(patch.radius.unwrap_or(desc.radius))
         .with_elevation(OverlayElevationTier::Modal)
-        .with_border_width(MODAL_BORDER_WIDTH)
         .with_override_opt(desc.surface_override);
+    if let Some(bg) = patch.bg {
+        chrome = chrome.with_fill_token(bg);
+    }
+    if let Some(border) = patch.border {
+        chrome = chrome.with_border_token(border);
+    }
+    if let Some(border_width) = patch.border_width {
+        chrome = chrome.with_border_width(border_width);
+    }
     let mut primitives: Vec<GpuPrimitiveInstance> =
         vec![surface(viewport, 0.0, Token::SCRIM, desc.z)];
     let mut payloads: Vec<GpuPayload> = Vec::new();

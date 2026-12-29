@@ -379,6 +379,21 @@ impl AppContext {
     }
 
     #[must_use]
+    pub fn effective_widget_style_defaults(&self) -> Option<unbound_widgets::WidgetStyleDefaults> {
+        let theme_defaults = self
+            .resolved_theme
+            .as_deref()
+            .map(unbound_widgets::WidgetStyleDefaults::from_resolved_theme);
+        let explicit_defaults = self.widget_style_defaults.as_deref().copied();
+        match (theme_defaults, explicit_defaults) {
+            (Some(theme), Some(explicit)) => Some(theme.merge(explicit)),
+            (Some(theme), None) => Some(theme),
+            (None, Some(explicit)) => Some(explicit),
+            (None, None) => None,
+        }
+    }
+
+    #[must_use]
     pub fn widget_style(
         &self,
         kind: unbound_widgets::WidgetStyleKind,
@@ -393,7 +408,7 @@ impl AppContext {
             return defaults_patch;
         };
         let theme_patch =
-            resolved_widget_patch_to_style_patch(resolved.widget_style(widget_kind_to_theme(kind)));
+            unbound_widgets::StylePatch::from_resolved(resolved.widget_style(kind.to_theme_kind()));
         if theme_patch.is_empty() {
             defaults_patch
         } else {
@@ -423,60 +438,6 @@ impl AppContext {
             }
         }
     }
-}
-
-const fn widget_kind_to_theme(
-    kind: unbound_widgets::WidgetStyleKind,
-) -> unbound_theme::ThemeWidgetKind {
-    match kind {
-        unbound_widgets::WidgetStyleKind::Button => unbound_theme::ThemeWidgetKind::Button,
-        unbound_widgets::WidgetStyleKind::Checkbox => unbound_theme::ThemeWidgetKind::Checkbox,
-        unbound_widgets::WidgetStyleKind::Switch => unbound_theme::ThemeWidgetKind::Switch,
-        unbound_widgets::WidgetStyleKind::Radio => unbound_theme::ThemeWidgetKind::Radio,
-        unbound_widgets::WidgetStyleKind::Segmented => unbound_theme::ThemeWidgetKind::Segmented,
-        unbound_widgets::WidgetStyleKind::Progress => unbound_theme::ThemeWidgetKind::Progress,
-        unbound_widgets::WidgetStyleKind::Card => unbound_theme::ThemeWidgetKind::Card,
-        unbound_widgets::WidgetStyleKind::TextInput => unbound_theme::ThemeWidgetKind::TextInput,
-        unbound_widgets::WidgetStyleKind::Tabs => unbound_theme::ThemeWidgetKind::Tabs,
-        unbound_widgets::WidgetStyleKind::FloatingPanel => {
-            unbound_theme::ThemeWidgetKind::FloatingPanel
-        }
-        unbound_widgets::WidgetStyleKind::CanvasToolbar => {
-            unbound_theme::ThemeWidgetKind::CanvasToolbar
-        }
-    }
-}
-
-const fn resolved_widget_patch_to_style_patch(
-    patch: unbound_theme::ResolvedWidgetStylePatch,
-) -> unbound_widgets::StylePatch {
-    unbound_widgets::StylePatch {
-        bg: patch.bg,
-        bg_hover: patch.bg_hover,
-        bg_pressed: patch.bg_pressed,
-        bg_disabled: patch.bg_disabled,
-        bg_checked: patch.bg_checked,
-        fg: patch.fg,
-        fg_hover: patch.fg_hover,
-        fg_disabled: patch.fg_disabled,
-        border: patch.border,
-        border_hover: patch.border_hover,
-        border_disabled: patch.border_disabled,
-        border_selected: patch.border_selected,
-        accent: patch.accent,
-        track: patch.track,
-        thumb: patch.thumb,
-        thumb_on: patch.thumb_on,
-        thumb_disabled: patch.thumb_disabled,
-        focus_ring: patch.focus_ring,
-        radius: patch.radius,
-        border_width: patch.border_width,
-        padding_x: patch.padding_x,
-        padding_y: patch.padding_y,
-        height: patch.height,
-        size: patch.size,
-    }
-    .sanitized()
 }
 
 impl core::fmt::Debug for AppContext {

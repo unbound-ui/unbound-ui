@@ -3447,6 +3447,7 @@ mod tests {
                     system_transparency_enabled: true,
                     corner: unbound_theme::CornerContext::default(),
                     supports_backdrop: true,
+                    resolved_surfaces: None,
                 },
                 None,
             );
@@ -3486,6 +3487,7 @@ mod tests {
                     system_transparency_enabled: true,
                     corner: unbound_theme::CornerContext::default(),
                     supports_backdrop: true,
+                    resolved_surfaces: None,
                 },
                 None,
             );
@@ -3509,6 +3511,7 @@ mod tests {
                     system_transparency_enabled: true,
                     corner: unbound_theme::CornerContext::default(),
                     supports_backdrop: true,
+                    resolved_surfaces: None,
                 },
                 None,
             );
@@ -3543,6 +3546,7 @@ mod tests {
                     system_transparency_enabled: true,
                     corner: unbound_theme::CornerContext::default(),
                     supports_backdrop: true,
+                    resolved_surfaces: None,
                 },
                 None,
             );
@@ -3578,6 +3582,7 @@ mod tests {
                     system_transparency_enabled: true,
                     corner: unbound_theme::CornerContext::default(),
                     supports_backdrop: true,
+                    resolved_surfaces: None,
                 },
             ),
             (
@@ -3588,6 +3593,7 @@ mod tests {
                     system_transparency_enabled: false,
                     corner: unbound_theme::CornerContext::default(),
                     supports_backdrop: true,
+                    resolved_surfaces: None,
                 },
             ),
         ];
@@ -3620,6 +3626,7 @@ mod tests {
             system_transparency_enabled: true,
             corner: unbound_theme::CornerContext::default(),
             supports_backdrop: true,
+            resolved_surfaces: None,
         };
         let hc_ctx = crate::surface_chrome::SurfaceContext {
             theme: ThemeKind::HighContrast,
@@ -3627,6 +3634,7 @@ mod tests {
             system_transparency_enabled: true,
             corner: unbound_theme::CornerContext::default(),
             supports_backdrop: true,
+            resolved_surfaces: None,
         };
 
         for kind in ALL_OVERLAY_CASES {

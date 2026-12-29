@@ -1,4 +1,7 @@
-use unbound_theme::{TabActiveStyle, Token};
+use unbound_theme::{
+    ResolvedTheme, ResolvedWidgetStylePatch, ResolvedWidgetStyles, TabActiveStyle, ThemeWidgetKind,
+    Token,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StylePatch {
@@ -295,6 +298,43 @@ impl StylePatch {
     pub const fn sanitized(self) -> Self {
         self.merge(Self::EMPTY)
     }
+
+    #[must_use]
+    pub const fn from_resolved(patch: ResolvedWidgetStylePatch) -> Self {
+        Self {
+            bg: patch.bg,
+            bg_hover: patch.bg_hover,
+            bg_pressed: patch.bg_pressed,
+            bg_disabled: patch.bg_disabled,
+            bg_checked: patch.bg_checked,
+            fg: patch.fg,
+            fg_hover: patch.fg_hover,
+            fg_disabled: patch.fg_disabled,
+            border: patch.border,
+            border_hover: patch.border_hover,
+            border_disabled: patch.border_disabled,
+            border_selected: patch.border_selected,
+            accent: patch.accent,
+            track: patch.track,
+            thumb: patch.thumb,
+            thumb_on: patch.thumb_on,
+            thumb_disabled: patch.thumb_disabled,
+            focus_ring: patch.focus_ring,
+            radius: patch.radius,
+            border_width: patch.border_width,
+            padding_x: patch.padding_x,
+            padding_y: patch.padding_y,
+            height: patch.height,
+            size: patch.size,
+        }
+        .sanitized()
+    }
+}
+
+impl From<ResolvedWidgetStylePatch> for StylePatch {
+    fn from(patch: ResolvedWidgetStylePatch) -> Self {
+        Self::from_resolved(patch)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -310,6 +350,94 @@ pub enum WidgetStyleKind {
     Tabs,
     FloatingPanel,
     CanvasToolbar,
+    Dialog,
+    ListBox,
+    Dropdown,
+    Slider,
+    NavigationView,
+    FormField,
+}
+
+impl WidgetStyleKind {
+    pub const COUNT: usize = 17;
+
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::Button,
+        Self::Checkbox,
+        Self::Switch,
+        Self::Radio,
+        Self::Segmented,
+        Self::Progress,
+        Self::Card,
+        Self::TextInput,
+        Self::Tabs,
+        Self::FloatingPanel,
+        Self::CanvasToolbar,
+        Self::Dialog,
+        Self::ListBox,
+        Self::Dropdown,
+        Self::Slider,
+        Self::NavigationView,
+        Self::FormField,
+    ];
+
+    #[must_use]
+    pub const fn to_theme_kind(self) -> ThemeWidgetKind {
+        match self {
+            Self::Button => ThemeWidgetKind::Button,
+            Self::Checkbox => ThemeWidgetKind::Checkbox,
+            Self::Switch => ThemeWidgetKind::Switch,
+            Self::Radio => ThemeWidgetKind::Radio,
+            Self::Segmented => ThemeWidgetKind::Segmented,
+            Self::Progress => ThemeWidgetKind::Progress,
+            Self::Card => ThemeWidgetKind::Card,
+            Self::TextInput => ThemeWidgetKind::TextInput,
+            Self::Tabs => ThemeWidgetKind::Tabs,
+            Self::FloatingPanel => ThemeWidgetKind::FloatingPanel,
+            Self::CanvasToolbar => ThemeWidgetKind::CanvasToolbar,
+            Self::Dialog => ThemeWidgetKind::Dialog,
+            Self::ListBox => ThemeWidgetKind::ListBox,
+            Self::Dropdown => ThemeWidgetKind::Dropdown,
+            Self::Slider => ThemeWidgetKind::Slider,
+            Self::NavigationView => ThemeWidgetKind::NavigationView,
+            Self::FormField => ThemeWidgetKind::FormField,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_theme_kind(kind: ThemeWidgetKind) -> Self {
+        match kind {
+            ThemeWidgetKind::Button => Self::Button,
+            ThemeWidgetKind::Checkbox => Self::Checkbox,
+            ThemeWidgetKind::Switch => Self::Switch,
+            ThemeWidgetKind::Radio => Self::Radio,
+            ThemeWidgetKind::Segmented => Self::Segmented,
+            ThemeWidgetKind::Progress => Self::Progress,
+            ThemeWidgetKind::Card => Self::Card,
+            ThemeWidgetKind::TextInput => Self::TextInput,
+            ThemeWidgetKind::Tabs => Self::Tabs,
+            ThemeWidgetKind::FloatingPanel => Self::FloatingPanel,
+            ThemeWidgetKind::CanvasToolbar => Self::CanvasToolbar,
+            ThemeWidgetKind::Dialog => Self::Dialog,
+            ThemeWidgetKind::ListBox => Self::ListBox,
+            ThemeWidgetKind::Dropdown => Self::Dropdown,
+            ThemeWidgetKind::Slider => Self::Slider,
+            ThemeWidgetKind::NavigationView => Self::NavigationView,
+            ThemeWidgetKind::FormField => Self::FormField,
+        }
+    }
+}
+
+impl From<ThemeWidgetKind> for WidgetStyleKind {
+    fn from(kind: ThemeWidgetKind) -> Self {
+        Self::from_theme_kind(kind)
+    }
+}
+
+impl From<WidgetStyleKind> for ThemeWidgetKind {
+    fn from(kind: WidgetStyleKind) -> Self {
+        kind.to_theme_kind()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -325,6 +453,12 @@ pub struct WidgetStyleDefaults {
     pub tabs: StylePatch,
     pub floating_panel: StylePatch,
     pub canvas_toolbar: StylePatch,
+    pub dialog: StylePatch,
+    pub list_box: StylePatch,
+    pub dropdown: StylePatch,
+    pub slider: StylePatch,
+    pub navigation_view: StylePatch,
+    pub form_field: StylePatch,
     pub tab_active_style: Option<TabActiveStyle>,
 }
 
@@ -343,8 +477,95 @@ impl WidgetStyleDefaults {
             tabs: StylePatch::EMPTY,
             floating_panel: StylePatch::EMPTY,
             canvas_toolbar: StylePatch::EMPTY,
+            dialog: StylePatch::EMPTY,
+            list_box: StylePatch::EMPTY,
+            dropdown: StylePatch::EMPTY,
+            slider: StylePatch::EMPTY,
+            navigation_view: StylePatch::EMPTY,
+            form_field: StylePatch::EMPTY,
             tab_active_style: None,
         }
+    }
+
+    #[must_use]
+    pub const fn from_resolved_widget_styles(
+        styles: &ResolvedWidgetStyles,
+        tab_active_style: Option<TabActiveStyle>,
+    ) -> Self {
+        Self {
+            button: StylePatch::from_resolved(styles.get(ThemeWidgetKind::Button)),
+            checkbox: StylePatch::from_resolved(styles.get(ThemeWidgetKind::Checkbox)),
+            switch: StylePatch::from_resolved(styles.get(ThemeWidgetKind::Switch)),
+            radio: StylePatch::from_resolved(styles.get(ThemeWidgetKind::Radio)),
+            segmented: StylePatch::from_resolved(styles.get(ThemeWidgetKind::Segmented)),
+            progress: StylePatch::from_resolved(styles.get(ThemeWidgetKind::Progress)),
+            card: StylePatch::from_resolved(styles.get(ThemeWidgetKind::Card)),
+            text_input: StylePatch::from_resolved(styles.get(ThemeWidgetKind::TextInput)),
+            tabs: StylePatch::from_resolved(styles.get(ThemeWidgetKind::Tabs)),
+            floating_panel: StylePatch::from_resolved(styles.get(ThemeWidgetKind::FloatingPanel)),
+            canvas_toolbar: StylePatch::from_resolved(styles.get(ThemeWidgetKind::CanvasToolbar)),
+            dialog: StylePatch::from_resolved(styles.get(ThemeWidgetKind::Dialog)),
+            list_box: StylePatch::from_resolved(styles.get(ThemeWidgetKind::ListBox)),
+            dropdown: StylePatch::from_resolved(styles.get(ThemeWidgetKind::Dropdown)),
+            slider: StylePatch::from_resolved(styles.get(ThemeWidgetKind::Slider)),
+            navigation_view: StylePatch::from_resolved(styles.get(ThemeWidgetKind::NavigationView)),
+            form_field: StylePatch::from_resolved(styles.get(ThemeWidgetKind::FormField)),
+            tab_active_style,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_resolved_theme(theme: &ResolvedTheme) -> Self {
+        Self::from_resolved_widget_styles(&theme.widgets, Some(theme.surface.tab_active_style))
+    }
+
+    #[must_use]
+    pub const fn merge(self, fallback: Self) -> Self {
+        Self {
+            button: self.button.merge(fallback.button),
+            checkbox: self.checkbox.merge(fallback.checkbox),
+            switch: self.switch.merge(fallback.switch),
+            radio: self.radio.merge(fallback.radio),
+            segmented: self.segmented.merge(fallback.segmented),
+            progress: self.progress.merge(fallback.progress),
+            card: self.card.merge(fallback.card),
+            text_input: self.text_input.merge(fallback.text_input),
+            tabs: self.tabs.merge(fallback.tabs),
+            floating_panel: self.floating_panel.merge(fallback.floating_panel),
+            canvas_toolbar: self.canvas_toolbar.merge(fallback.canvas_toolbar),
+            dialog: self.dialog.merge(fallback.dialog),
+            list_box: self.list_box.merge(fallback.list_box),
+            dropdown: self.dropdown.merge(fallback.dropdown),
+            slider: self.slider.merge(fallback.slider),
+            navigation_view: self.navigation_view.merge(fallback.navigation_view),
+            form_field: self.form_field.merge(fallback.form_field),
+            tab_active_style: match self.tab_active_style {
+                Some(v) => Some(v),
+                None => fallback.tab_active_style,
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.button.is_empty()
+            && self.checkbox.is_empty()
+            && self.switch.is_empty()
+            && self.radio.is_empty()
+            && self.segmented.is_empty()
+            && self.progress.is_empty()
+            && self.card.is_empty()
+            && self.text_input.is_empty()
+            && self.tabs.is_empty()
+            && self.floating_panel.is_empty()
+            && self.canvas_toolbar.is_empty()
+            && self.dialog.is_empty()
+            && self.list_box.is_empty()
+            && self.dropdown.is_empty()
+            && self.slider.is_empty()
+            && self.navigation_view.is_empty()
+            && self.form_field.is_empty()
+            && self.tab_active_style.is_none()
     }
 
     #[must_use]
@@ -361,6 +582,12 @@ impl WidgetStyleDefaults {
             WidgetStyleKind::Tabs => self.tabs,
             WidgetStyleKind::FloatingPanel => self.floating_panel,
             WidgetStyleKind::CanvasToolbar => self.canvas_toolbar,
+            WidgetStyleKind::Dialog => self.dialog,
+            WidgetStyleKind::ListBox => self.list_box,
+            WidgetStyleKind::Dropdown => self.dropdown,
+            WidgetStyleKind::Slider => self.slider,
+            WidgetStyleKind::NavigationView => self.navigation_view,
+            WidgetStyleKind::FormField => self.form_field,
         }
     }
 
@@ -378,6 +605,12 @@ impl WidgetStyleDefaults {
             WidgetStyleKind::Tabs => self.tabs = patch,
             WidgetStyleKind::FloatingPanel => self.floating_panel = patch,
             WidgetStyleKind::CanvasToolbar => self.canvas_toolbar = patch,
+            WidgetStyleKind::Dialog => self.dialog = patch,
+            WidgetStyleKind::ListBox => self.list_box = patch,
+            WidgetStyleKind::Dropdown => self.dropdown = patch,
+            WidgetStyleKind::Slider => self.slider = patch,
+            WidgetStyleKind::NavigationView => self.navigation_view = patch,
+            WidgetStyleKind::FormField => self.form_field = patch,
         }
         self
     }
@@ -435,6 +668,36 @@ impl WidgetStyleDefaults {
     #[must_use]
     pub const fn canvas_toolbar(&self) -> StylePatch {
         self.canvas_toolbar
+    }
+
+    #[must_use]
+    pub const fn dialog(&self) -> StylePatch {
+        self.dialog
+    }
+
+    #[must_use]
+    pub const fn list_box(&self) -> StylePatch {
+        self.list_box
+    }
+
+    #[must_use]
+    pub const fn dropdown(&self) -> StylePatch {
+        self.dropdown
+    }
+
+    #[must_use]
+    pub const fn slider(&self) -> StylePatch {
+        self.slider
+    }
+
+    #[must_use]
+    pub const fn navigation_view(&self) -> StylePatch {
+        self.navigation_view
+    }
+
+    #[must_use]
+    pub const fn form_field(&self) -> StylePatch {
+        self.form_field
     }
 
     #[must_use]
@@ -505,6 +768,42 @@ impl WidgetStyleDefaults {
     #[must_use]
     pub const fn with_canvas_toolbar(mut self, patch: StylePatch) -> Self {
         self.canvas_toolbar = patch;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_dialog(mut self, patch: StylePatch) -> Self {
+        self.dialog = patch;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_list_box(mut self, patch: StylePatch) -> Self {
+        self.list_box = patch;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_dropdown(mut self, patch: StylePatch) -> Self {
+        self.dropdown = patch;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_slider(mut self, patch: StylePatch) -> Self {
+        self.slider = patch;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_navigation_view(mut self, patch: StylePatch) -> Self {
+        self.navigation_view = patch;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_form_field(mut self, patch: StylePatch) -> Self {
+        self.form_field = patch;
         self
     }
 
@@ -1067,6 +1366,197 @@ mod tests {
         assert_eq!(
             txt_patched.primitives[0].border_token_or_tex,
             Token::custom(101).raw() as u32
+        );
+    }
+
+    #[test]
+    fn all_seventeen_widget_style_kinds_round_trip_and_zero_alloc_from_resolved_theme() {
+        assert_eq!(WidgetStyleKind::COUNT, ThemeWidgetKind::COUNT);
+        assert_eq!(WidgetStyleKind::ALL.len(), 17);
+        for (idx, kind) in WidgetStyleKind::ALL.into_iter().enumerate() {
+            let theme_kind = kind.to_theme_kind();
+            assert_eq!(ThemeWidgetKind::ALL[idx], theme_kind);
+            assert_eq!(WidgetStyleKind::from_theme_kind(theme_kind), kind);
+            assert_eq!(WidgetStyleKind::from(theme_kind), kind);
+            assert_eq!(ThemeWidgetKind::from(kind), theme_kind);
+        }
+
+        let mut file = unbound_theme::ThemeFile::new(unbound_theme::ThemeMeta::new(
+            "m3-t4-all-17",
+            "M3-T4 All 17",
+        ));
+        for (idx, kind) in ThemeWidgetKind::ALL.into_iter().enumerate() {
+            let patch = unbound_theme::ThemeWidgetStylePatch {
+                bg: Some(format!("CUSTOM_{}", idx + 1)),
+                border: Some(format!("CUSTOM_{}", idx + 40)),
+                radius: Some(6.0 + (idx % 5) as f32),
+                ..unbound_theme::ThemeWidgetStylePatch::default()
+            };
+            file.widgets.insert(kind.name().to_owned(), patch);
+        }
+        let resolve_ctx = unbound_theme::ThemeResolveContext::new(
+            unbound_theme::AccessibilityContext::new(unbound_theme::ThemeKind::Dark, true),
+            unbound_theme::CornerContext::default(),
+            1.0,
+        );
+        let (resolved, _) = unbound_theme::resolve_theme_file(
+            &file,
+            &unbound_theme::ThemeSet::default_set(),
+            resolve_ctx,
+        );
+        let defaults = WidgetStyleDefaults::from_resolved_theme(&resolved);
+        assert!(!defaults.is_empty());
+        for (idx, kind) in WidgetStyleKind::ALL.into_iter().enumerate() {
+            let slot = defaults.get(kind);
+            assert_eq!(slot.bg, Some(Token::custom((idx + 1) as u8)));
+            assert_eq!(slot.border, Some(Token::custom((idx + 40) as u8)));
+            assert_eq!(slot.radius, Some(6.0 + (idx % 5) as f32));
+        }
+
+        let rect = Rect::new(0.0, 0.0, 320.0, 180.0);
+        let dialog_out = crate::alert_dialog::emit_alert_dialog_with_defaults(
+            10,
+            Rect::new(0.0, 0.0, 800.0, 600.0),
+            &crate::alert_dialog::AlertDialogDesc::new(rect, "Confirm"),
+            &[],
+            ControlState::default(),
+            Some(&defaults),
+        );
+        let dialog_chrome = dialog_out.output.overlays[0]
+            .surface_chrome
+            .expect("alert dialog chrome");
+        assert_eq!(dialog_chrome.fill_override, defaults.dialog().bg);
+        assert_eq!(dialog_chrome.border_override, defaults.dialog().border);
+
+        let modal_out = crate::modal::emit_modal_with_defaults(
+            11,
+            Rect::new(0.0, 0.0, 800.0, 600.0),
+            &crate::modal::ModalDesc::new(rect),
+            unbound_input::ScopeId::from_raw(11),
+            ControlState::default(),
+            Some(&defaults),
+        );
+        assert_eq!(
+            modal_out.output.surfaces[0].fill_override,
+            defaults.dialog().bg
+        );
+        assert_eq!(
+            modal_out.output.surfaces[0].border_override,
+            defaults.dialog().border
+        );
+
+        let lb_out = crate::list_box::emit_list_box_with_defaults(
+            12,
+            &crate::list_box::ListBoxDesc::new(rect, ["A", "B"]),
+            ControlState::default(),
+            &mut [],
+            Some(&defaults),
+        );
+        assert_eq!(
+            lb_out.primitives[0].fill_token_or_uv,
+            defaults.list_box().bg.unwrap().raw() as u32
+        );
+        assert_eq!(
+            lb_out.primitives[0].border_token_or_tex,
+            defaults.list_box().border.unwrap().raw() as u32
+        );
+
+        let select_out = crate::select::emit_select_with_defaults(
+            13,
+            &crate::select::SelectDesc::new(
+                Rect::new(0.0, 0.0, 180.0, 32.0),
+                vec!["One".to_owned()],
+            ),
+            &crate::select::SelectState::default(),
+            ControlState::default(),
+            &[],
+            Some(&defaults),
+        );
+        assert_eq!(
+            select_out.primitives[0].fill_token_or_uv,
+            defaults.dropdown().bg.unwrap().raw() as u32
+        );
+        assert_eq!(
+            select_out.primitives[0].border_token_or_tex,
+            defaults.dropdown().border.unwrap().raw() as u32
+        );
+
+        let combo_out = crate::combobox::emit_combobox_trigger_with_defaults(
+            14,
+            &crate::combobox::ComboboxDesc::new(
+                Rect::new(0.0, 0.0, 180.0, 32.0),
+                vec![crate::combobox::ComboItem::new("alpha", "Alpha")],
+            ),
+            &crate::combobox::ComboboxState::default(),
+            ControlState::default(),
+            &mut [],
+            Some(&defaults),
+        );
+        assert_eq!(
+            combo_out.primitives[0].fill_token_or_uv,
+            defaults.dropdown().bg.unwrap().raw() as u32
+        );
+        assert_eq!(
+            combo_out.primitives[1].border_token_or_tex,
+            defaults.dropdown().border.unwrap().raw() as u32
+        );
+
+        let slider_defaults = WidgetStyleDefaults::new().with_slider(
+            StylePatch::new()
+                .with_track(Token::custom(71))
+                .with_accent(Token::custom(72))
+                .with_thumb(Token::custom(73)),
+        );
+        let slider_out = crate::slider::emit_slider_with_defaults(
+            15,
+            &crate::slider::SliderDesc::new(Rect::new(0.0, 0.0, 200.0, 32.0), "Vol", 0.5, 0.0, 1.0),
+            ControlState::default(),
+            &[],
+            crate::slider::SliderTokens::standard(),
+            Some(&slider_defaults),
+        );
+        assert_eq!(
+            slider_out.primitives[0].fill_token_or_uv,
+            Token::custom(71).raw() as u32
+        );
+        assert_eq!(
+            slider_out.primitives[1].fill_token_or_uv,
+            Token::custom(72).raw() as u32
+        );
+
+        let card_out = crate::settings_card::emit_settings_card_with_defaults(
+            16,
+            &crate::settings_card::SettingsCardDesc::new(Rect::new(0.0, 0.0, 320.0, 64.0), "Theme"),
+            ControlState::default(),
+            &[],
+            &[],
+            &[],
+            Some(&defaults),
+        );
+        assert_eq!(card_out.surfaces[0].fill_override, defaults.card().bg);
+        assert_eq!(card_out.surfaces[0].border_override, defaults.card().border);
+
+        let field = crate::form::FormField::new(
+            17,
+            crate::form::FormFieldDesc::new("Name").help("Required field"),
+        );
+        let field_layout = crate::form::FormFieldLayout {
+            key: 17,
+            label: Rect::new(0.0, 0.0, 120.0, 20.0),
+            input: Rect::new(0.0, 22.0, 200.0, 32.0),
+            message: Rect::new(0.0, 56.0, 200.0, 20.0),
+        };
+        let msg_out = crate::form::emit_form_message_with_defaults(
+            &field,
+            &field_layout,
+            Some("Invalid"),
+            &mut [],
+            720,
+            Some(&defaults),
+        );
+        assert_eq!(
+            msg_out.primitives[0].fill_token_or_uv,
+            defaults.form_field().bg.unwrap().raw() as u32
         );
     }
 }

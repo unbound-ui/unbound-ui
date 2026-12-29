@@ -441,6 +441,7 @@ pub struct SettingsCardDesc {
     pub disabled: bool,
     pub z: u16,
     pub surface_override: Option<SurfaceOverride>,
+    pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl SettingsCardDesc {
@@ -466,7 +467,14 @@ impl SettingsCardDesc {
             disabled: false,
             z: 700,
             surface_override: None,
+            style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
     }
 
     #[must_use]
@@ -668,18 +676,56 @@ pub fn emit_settings_card(
     description_glyphs: &[GlyphQuad],
     action_glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
+    emit_settings_card_with_defaults(
+        node,
+        desc,
+        control,
+        header_glyphs,
+        description_glyphs,
+        action_glyphs,
+        None,
+    )
+}
+
+#[must_use]
+pub fn emit_settings_card_with_defaults(
+    node: u64,
+    desc: &SettingsCardDesc,
+    control: ControlState,
+    header_glyphs: &[GlyphQuad],
+    description_glyphs: &[GlyphQuad],
+    action_glyphs: &[GlyphQuad],
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> WidgetOutput {
     let disabled = control.disabled || desc.disabled;
     let rect = desc.rect;
     let z = desc.z;
+    let patch = crate::style_patch::resolve_patch_with_defaults(
+        desc.style_patch,
+        style_defaults,
+        crate::style_patch::WidgetStyleKind::Card,
+    );
 
     let (bg_token, border_token) = if desc.is_click_enabled && !disabled {
         match control.phase {
-            PointerPhase::Idle => (Token::CARD_BG, Token::CARD_BORDER),
-            PointerPhase::Hovered => (Token::CARD_BG_HOVER, Token::CARD_BORDER_HOVER),
-            PointerPhase::Pressed => (Token::CARD_BG_PRESSED, Token::CARD_BORDER_HOVER),
+            PointerPhase::Idle => (
+                patch.bg.unwrap_or(Token::CARD_BG),
+                patch.border.unwrap_or(Token::CARD_BORDER),
+            ),
+            PointerPhase::Hovered => (
+                patch.bg_hover.unwrap_or(Token::CARD_BG_HOVER),
+                patch.border_hover.unwrap_or(Token::CARD_BORDER_HOVER),
+            ),
+            PointerPhase::Pressed => (
+                patch.bg_pressed.unwrap_or(Token::CARD_BG_PRESSED),
+                patch.border_hover.unwrap_or(Token::CARD_BORDER_HOVER),
+            ),
         }
     } else {
-        (Token::CARD_BG, Token::CARD_BORDER)
+        (
+            patch.bg.unwrap_or(Token::CARD_BG),
+            patch.border.unwrap_or(Token::CARD_BORDER),
+        )
     };
     let hover_edge_opacity = 0.0;
 
@@ -690,18 +736,21 @@ pub fn emit_settings_card(
         Vec::with_capacity(header_glyphs.len() + description_glyphs.len() + action_glyphs.len() + 8);
     let mut icons = Vec::with_capacity(2);
 
+    let effective_radius = patch.radius.unwrap_or(desc.corner_radius);
     let mut chrome = SurfaceChrome::card(rect, z)
         .with_node(node)
-        .with_radius(desc.corner_radius)
-        .with_border_width(1.0)
+        .with_radius(effective_radius)
         .with_override_opt(desc.surface_override);
+    if let Some(border_width) = patch.border_width {
+        chrome = chrome.with_border_width(border_width);
+    }
     if bg_token != Token::CARD_BG {
         chrome = chrome.with_fill_token(bg_token);
     }
     if border_token != Token::CARD_BORDER {
         chrome = chrome.with_border_token(border_token);
     }
-    let edge_inset = desc.corner_radius.min(rect.width() * 0.5);
+    let edge_inset = effective_radius.min(rect.width() * 0.5);
     let edge_w = (rect.width() - edge_inset * 2.0).max(0.0);
     let mut top_highlight = surface(
         Rect::new(rect.origin.x + edge_inset, rect.origin.y, edge_w, 1.0),
@@ -1009,6 +1058,7 @@ mod tests {
             system_transparency_enabled: true,
             corner: unbound_theme::CornerContext::default(),
             supports_backdrop: true,
+            ..SurfaceContext::default()
         });
         acrylic.push(10, out.clone());
         assert!(acrylic.backdrops.is_empty());
@@ -1027,6 +1077,7 @@ mod tests {
                 system_transparency_enabled: true,
                 corner: unbound_theme::CornerContext::default(),
                 supports_backdrop: true,
+                ..SurfaceContext::default()
             },
             SurfaceContext {
                 theme: ThemeKind::Dark,
@@ -1034,6 +1085,7 @@ mod tests {
                 system_transparency_enabled: true,
                 corner: unbound_theme::CornerContext::default(),
                 supports_backdrop: true,
+                ..SurfaceContext::default()
             },
             SurfaceContext {
                 theme: ThemeKind::HighContrast,
@@ -1041,6 +1093,7 @@ mod tests {
                 system_transparency_enabled: true,
                 corner: unbound_theme::CornerContext::default(),
                 supports_backdrop: true,
+                ..SurfaceContext::default()
             },
         ] {
             let mut collector = SceneCollector::new(0);

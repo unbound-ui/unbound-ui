@@ -554,3 +554,131 @@ fn sixty_palette_updates_run_zero_layouts_and_zero_view_rebuilds_with_instant_dr
     );
     assert!(rt.last_frame_ran_layout());
 }
+
+#[test]
+fn high_frequency_native_widget_color_and_radius_updates_run_zero_taffy_layouts() {
+    struct NativeThemeProbeApp;
+
+    impl Application for NativeThemeProbeApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::default()
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+            let _ = view.button(
+                201,
+                ButtonDesc::new(Rect::new(16.0, 16.0, 140.0, 36.0), "Action"),
+            );
+            let _ = view.slider(
+                202,
+                unbound_widgets::SliderDesc::new(
+                    Rect::new(16.0, 64.0, 200.0, 32.0),
+                    "Level",
+                    0.5,
+                    0.0,
+                    1.0,
+                ),
+            );
+            let _ = view.combobox(
+                203,
+                unbound_widgets::ComboboxDesc::new(
+                    Rect::new(16.0, 108.0, 200.0, 36.0),
+                    vec![
+                        unbound_widgets::ComboItem::new("a", "Alpha"),
+                        unbound_widgets::ComboItem::new("b", "Beta"),
+                    ],
+                ),
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(NativeThemeProbeApp, Vec2::new(640.0, 360.0));
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.last_frame_ran_layout());
+
+    let resolve_ctx = unbound_theme::ThemeResolveContext::new(
+        unbound_theme::AccessibilityContext::new(ThemeKind::Dark, true),
+        unbound_theme::CornerContext::default(),
+        1.0,
+    );
+    let base_theme_set = ThemeSet::default_set();
+    let mut prev_file = unbound_theme::ThemeFile::new(unbound_theme::ThemeMeta::new(
+        "m3-t4-zero-layout",
+        "M3-T4 Zero Layout",
+    ));
+    let (mut prev_resolved, _) =
+        unbound_theme::resolve_theme_file(&prev_file, &base_theme_set, resolve_ctx);
+    rt.context_mut()
+        .set_resolved_theme(Arc::new(prev_resolved.clone()));
+    let _ = rt.frame(1.0 / 60.0);
+
+    let mut layout_recompute_count = 0usize;
+    for step in 1..=60u32 {
+        let mut next_file = prev_file.clone();
+        let token_idx = ((step % 32) + 1) as u8;
+        let radius = 4.0 + (step % 10) as f32;
+        for kind in [
+            unbound_theme::ThemeWidgetKind::Button,
+            unbound_theme::ThemeWidgetKind::Slider,
+            unbound_theme::ThemeWidgetKind::ListBox,
+            unbound_theme::ThemeWidgetKind::Dialog,
+            unbound_theme::ThemeWidgetKind::Dropdown,
+            unbound_theme::ThemeWidgetKind::NavigationView,
+            unbound_theme::ThemeWidgetKind::FormField,
+        ] {
+            let patch = unbound_theme::ThemeWidgetStylePatch {
+                bg: Some(format!("CUSTOM_{token_idx}")),
+                radius: Some(radius),
+                ..unbound_theme::ThemeWidgetStylePatch::default()
+            };
+            next_file.widgets.insert(kind.name().to_owned(), patch);
+        }
+        let (next_resolved, _) =
+            unbound_theme::resolve_theme_file(&next_file, &base_theme_set, resolve_ctx);
+        let theme_dirty = unbound_theme::diff_resolved_theme(
+            &prev_resolved.snapshot(),
+            &next_resolved.snapshot(),
+        );
+        assert!(!theme_dirty.contains(unbound_theme::ThemeDirtyFlags::LAYOUT_METRICS));
+        assert!(theme_dirty.contains(unbound_theme::ThemeDirtyFlags::GEOMETRY_PAINT));
+
+        rt.context_mut()
+            .set_resolved_theme(Arc::new(next_resolved.clone()));
+        let report = rt.frame(1.0 / 60.0);
+        assert!(!report.dirty.contains(DirtyFlags::LAYOUT));
+        if rt.last_frame_ran_layout() {
+            layout_recompute_count += 1;
+        }
+        assert_eq!(
+            rt.context().widget_style(WidgetStyleKind::Dialog).radius,
+            Some(radius)
+        );
+        assert_eq!(
+            rt.context().widget_style(WidgetStyleKind::FormField).bg,
+            Some(Token::custom(token_idx))
+        );
+        assert!(rt.context().surface_context().resolved_surfaces.is_some());
+
+        prev_file = next_file;
+        prev_resolved = next_resolved;
+    }
+
+    assert_eq!(layout_recompute_count, 0);
+
+    let mut density_file = prev_file.clone();
+    density_file.density.preset = Some(unbound_theme::ThemeDensityPreset::Compact);
+    let (density_resolved, _) =
+        unbound_theme::resolve_theme_file(&density_file, &base_theme_set, resolve_ctx);
+    let density_dirty =
+        unbound_theme::diff_resolved_theme(&prev_resolved.snapshot(), &density_resolved.snapshot());
+    assert!(density_dirty.contains(unbound_theme::ThemeDirtyFlags::LAYOUT_METRICS));
+}

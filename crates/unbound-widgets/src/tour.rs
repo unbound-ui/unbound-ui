@@ -507,6 +507,7 @@ mod tests {
             system_transparency_enabled: true,
             corner: unbound_theme::CornerContext::default(),
             supports_backdrop: true,
+            resolved_surfaces: None,
         });
         solid.push(42, out.clone());
         assert!(solid.backdrops.is_empty());

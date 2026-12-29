@@ -2908,6 +2908,7 @@ pub struct NavigationViewDesc {
     pub allow_reorder: bool,
     pub reorder_persistence: NavigationViewReorderPersistence,
     pub reorder_menu_labels: ReorderMenuLabels,
+    pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl NavigationViewDesc {
@@ -3003,7 +3004,14 @@ impl NavigationViewDesc {
             allow_reorder: true,
             reorder_persistence: NavigationViewReorderPersistence::default(),
             reorder_menu_labels: ReorderMenuLabels::default(),
+            style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
     }
 
     #[must_use]
@@ -4191,6 +4199,23 @@ pub fn emit_navigation_view(
     state: &NavigationViewState,
     text_ctx: &mut TextCtx<'_>,
 ) -> NavigationViewOutput {
+    emit_navigation_view_with_defaults(node, desc, control, state, text_ctx, None)
+}
+
+#[must_use]
+pub fn emit_navigation_view_with_defaults(
+    node: u64,
+    desc: &NavigationViewDesc,
+    control: ControlState,
+    state: &NavigationViewState,
+    text_ctx: &mut TextCtx<'_>,
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> NavigationViewOutput {
+    let patch = crate::style_patch::resolve_patch_with_defaults(
+        desc.style_patch,
+        style_defaults,
+        crate::style_patch::WidgetStyleKind::NavigationView,
+    );
     let layout = desc.compute_layout(state);
     let mut out = WidgetOutput::default();
     let effective_selected = state.effective_selected_id(desc);
@@ -4221,14 +4246,17 @@ pub fn emit_navigation_view(
         let content_radius = if layout.is_top {
             0.0
         } else {
-            NAVIGATION_VIEW_CONTENT_CORNER_RADIUS
+            patch.radius.unwrap_or(NAVIGATION_VIEW_CONTENT_CORNER_RADIUS)
         };
+        let content_bg = patch.bg.unwrap_or(Token::NAV_CONTENT_BG);
+        let content_stroke = patch.border.unwrap_or(Token::NAV_CONTENT_STROKE);
+        let content_border_width = patch.border_width.unwrap_or(1.0);
         out.primitives.push(outlined(
             layout.content_rect,
             content_radius,
-            Token::NAV_CONTENT_BG,
-            Token::NAV_CONTENT_STROKE,
-            1.0,
+            content_bg,
+            content_stroke,
+            content_border_width,
             0.0,
             z,
         ));
@@ -7033,6 +7061,7 @@ mod tests {
             system_transparency_enabled: true,
             corner: unbound_theme::CornerContext::default(),
             supports_backdrop: true,
+            ..crate::SurfaceContext::default()
         });
         flat_col.push(91, compact_out.output);
         assert!(flat_col.backdrops.is_empty());

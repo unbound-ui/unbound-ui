@@ -264,6 +264,7 @@ pub const fn resolve_tray_surface_context(
         system_transparency_enabled: app_surface_ctx.system_transparency_enabled,
         corner: app_surface_ctx.corner,
         supports_backdrop: false,
+        resolved_surfaces: app_surface_ctx.resolved_surfaces,
     }
 }
 
