@@ -5,10 +5,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use serde_json::Value;
 use unbound_theme::{
-    DIAG_THEME_HYDRATE_FALLBACK_FUTURE_VERSION, DiagnosticSeverity, ThemeDiagnostic,
-    ThemeDiagnostics, ThemeDirtyFlags, ThemeMigrationError, ThemeRevision, ThemeStore,
-    ThemeStoreError,
+    CURRENT_THEME_SCHEMA_VERSION, DIAG_THEME_HYDRATE_FALLBACK_FUTURE_VERSION, DiagnosticSeverity,
+    ThemeDiagnostic, ThemeDiagnostics, ThemeDirtyFlags, ThemeEditorSession, ThemeMigrationError,
+    ThemeRevision, ThemeSet, ThemeStore, ThemeStoreError, sanitize_theme_file_for_import,
 };
 
 pub const DEFAULT_THEME_SAVE_DEBOUNCE_MS: u64 = 300;
@@ -78,6 +79,7 @@ pub struct ThemeLoadOutcome {
     pub dirty_flags: ThemeDirtyFlags,
     pub diagnostics: ThemeDiagnostics,
     pub write_protected: bool,
+    pub was_clamped: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -207,13 +209,42 @@ impl ThemePersistenceBridge {
             Ok(raw) => match store.hydrate_theme_json(&raw) {
                 Ok(outcome) => {
                     self.future_version_guard = None;
-                    self.last_saved_revision = Some(outcome.revision);
+                    let mut revision = outcome.revision;
+                    let mut dirty_flags = outcome.dirty_flags;
+                    let mut diagnostics = outcome.diagnostics;
+                    let mut was_clamped = false;
+
+                    if let (Ok(loaded_file), Ok(resolve_ctx)) =
+                        (store.current_file(), store.resolve_context())
+                    {
+                        let (sanitized, sanitize_diagnostics, clamped) =
+                            sanitize_theme_file_for_import(
+                                &loaded_file,
+                                &ThemeSet::default_set(),
+                                resolve_ctx,
+                            );
+                        if clamped {
+                            was_clamped = true;
+                            if let Ok(replaced) = store.replace_file(sanitized, None) {
+                                revision = replaced.revision;
+                                dirty_flags |= replaced.dirty_flags;
+                            }
+                            for item in sanitize_diagnostics.items {
+                                if !diagnostics.items.contains(&item) {
+                                    diagnostics.push(item);
+                                }
+                            }
+                        }
+                    }
+
+                    self.last_saved_revision = Some(revision);
                     ThemeLoadOutcome {
                         status: ThemeLoadStatus::Loaded,
-                        revision: outcome.revision,
-                        dirty_flags: outcome.dirty_flags,
-                        diagnostics: outcome.diagnostics,
+                        revision,
+                        dirty_flags,
+                        diagnostics,
                         write_protected: false,
+                        was_clamped,
                     }
                 }
                 Err(ThemeStoreError::Migration(
@@ -245,6 +276,7 @@ impl ThemePersistenceBridge {
                                 dirty_flags: ThemeDirtyFlags::NONE,
                                 diagnostics,
                                 write_protected: true,
+                                was_clamped: false,
                             };
                         }
                     };
@@ -258,6 +290,7 @@ impl ThemePersistenceBridge {
                         dirty_flags: fallback.dirty_flags,
                         diagnostics: fallback.diagnostics,
                         write_protected: true,
+                        was_clamped: false,
                     }
                 }
                 Err(err) => {
@@ -287,6 +320,7 @@ impl ThemePersistenceBridge {
                                 dirty_flags: fallback.dirty_flags,
                                 diagnostics,
                                 write_protected: false,
+                                was_clamped: false,
                             }
                         }
                         Err(store_err) => {
@@ -308,6 +342,7 @@ impl ThemePersistenceBridge {
                                 dirty_flags: ThemeDirtyFlags::NONE,
                                 diagnostics,
                                 write_protected: false,
+                                was_clamped: false,
                             }
                         }
                     }
@@ -336,6 +371,7 @@ impl ThemePersistenceBridge {
                             dirty_flags: reset.dirty_flags,
                             diagnostics,
                             write_protected: false,
+                            was_clamped: false,
                         }
                     }
                     Err(store_err) => {
@@ -352,6 +388,7 @@ impl ThemePersistenceBridge {
                             dirty_flags: ThemeDirtyFlags::NONE,
                             diagnostics,
                             write_protected: false,
+                            was_clamped: false,
                         }
                     }
                 }
@@ -380,6 +417,7 @@ impl ThemePersistenceBridge {
                             dirty_flags: reset.dirty_flags,
                             diagnostics,
                             write_protected: false,
+                            was_clamped: false,
                         }
                     }
                     Err(store_err) => {
@@ -396,6 +434,7 @@ impl ThemePersistenceBridge {
                             dirty_flags: ThemeDirtyFlags::NONE,
                             diagnostics,
                             write_protected: false,
+                            was_clamped: false,
                         }
                     }
                 }
@@ -444,12 +483,15 @@ impl ThemePersistenceBridge {
         &mut self,
         store: &ThemeStore,
     ) -> Result<ThemeSaveReport, ThemePersistenceError> {
-        if let Some((found, max_supported)) = self.future_version_guard {
+        self.check_write_protection()?;
+        let current_file = store.current_file()?;
+        if current_file.schema_version > CURRENT_THEME_SCHEMA_VERSION {
             return Err(ThemePersistenceError::FutureVersionWriteProtected {
-                found,
-                max_supported,
+                found: current_file.schema_version,
+                max_supported: CURRENT_THEME_SCHEMA_VERSION,
             });
         }
+        self.verify_existing_disk_version(CURRENT_THEME_SCHEMA_VERSION)?;
         let revision = store.revision()?;
         let json = store.export_theme_json()?;
         let bytes_written = write_theme_json_atomic(&self.path, &json)?;
@@ -460,6 +502,71 @@ impl ThemePersistenceBridge {
             revision,
             bytes_written,
         })
+    }
+
+    pub fn commit_and_save_session(
+        &mut self,
+        store: &ThemeStore,
+        session: &mut ThemeEditorSession,
+    ) -> Result<ThemeSaveReport, ThemePersistenceError> {
+        self.check_write_protection()?;
+        let draft = session.draft();
+        if draft.schema_version > CURRENT_THEME_SCHEMA_VERSION {
+            return Err(ThemePersistenceError::FutureVersionWriteProtected {
+                found: draft.schema_version,
+                max_supported: CURRENT_THEME_SCHEMA_VERSION,
+            });
+        }
+        self.verify_existing_disk_version(CURRENT_THEME_SCHEMA_VERSION)?;
+
+        let json = draft
+            .to_json_string_pretty()
+            .map_err(ThemeStoreError::from)?;
+        let bytes_written = write_theme_json_atomic(&self.path, &json)?;
+        let outcome = store.replace_file(draft.clone(), None)?;
+        let _ = session.apply();
+        self.pending_revision = None;
+        self.last_change_ms = None;
+        self.last_saved_revision = Some(outcome.revision);
+        Ok(ThemeSaveReport {
+            revision: outcome.revision,
+            bytes_written,
+        })
+    }
+
+    fn check_write_protection(&self) -> Result<(), ThemePersistenceError> {
+        if let Some((found, max_supported)) = self.future_version_guard {
+            return Err(ThemePersistenceError::FutureVersionWriteProtected {
+                found,
+                max_supported,
+            });
+        }
+        Ok(())
+    }
+
+    fn verify_existing_disk_version(
+        &mut self,
+        max_supported: u32,
+    ) -> Result<(), ThemePersistenceError> {
+        let raw = match fs::read_to_string(&self.path) {
+            Ok(content) => content,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Ok(()),
+        };
+        let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+            return Ok(());
+        };
+        if let Some(found_u64) = doc.get("schema_version").and_then(Value::as_u64)
+            && let Ok(found) = u32::try_from(found_u64)
+            && found > max_supported
+        {
+            self.future_version_guard = Some((found, max_supported));
+            return Err(ThemePersistenceError::FutureVersionWriteProtected {
+                found,
+                max_supported,
+            });
+        }
+        Ok(())
     }
 
     fn quarantine_corrupt_file(&self, raw: &str) -> Option<PathBuf> {
@@ -696,6 +803,147 @@ mod tests {
         assert_eq!(
             store.current_file().expect("safe light fallback"),
             safe_theme_file(ThemeKind::Light)
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commit_and_save_session_writes_atomically_and_reloads() {
+        use unbound_theme::{AccessibilityContext, CornerContext, ThemeResolveContext};
+
+        let dir = unique_test_dir("session_commit");
+        let path = dir.join("floating_theme.json");
+        let _ = fs::remove_dir_all(&dir);
+
+        let store = ThemeStore::safe_default(ThemeKind::Dark);
+        let mut bridge = ThemePersistenceBridge::with_default_debounce(&path);
+        let base = ThemeSet::default_set();
+        let ctx = ThemeResolveContext::new(
+            AccessibilityContext::new(ThemeKind::Dark, true),
+            CornerContext::default(),
+            1.0,
+        );
+
+        let initial = bridge.load_into_store(&store);
+        assert_eq!(initial.status, ThemeLoadStatus::MissingFallbackSafe);
+        assert!(!initial.was_clamped);
+
+        let mut session =
+            ThemeEditorSession::new(store.current_file().expect("initial file"), base, ctx);
+        let _ = session.edit_draft(|draft| {
+            draft.overlays.blur_radius = Some(28.0);
+            draft.overlays.surface_opacity = Some(0.76);
+        });
+        assert!(session.has_uncommitted_changes());
+
+        let report = bridge
+            .commit_and_save_session(&store, &mut session)
+            .expect("atomic commit save should succeed");
+        assert_eq!(report.revision, store.revision().expect("store rev"));
+        assert!(report.bytes_written > 0);
+        assert!(!session.has_uncommitted_changes());
+
+        let reloaded_store = ThemeStore::safe_default(ThemeKind::Dark);
+        let mut reload_bridge = ThemePersistenceBridge::with_default_debounce(&path);
+        let reloaded = reload_bridge.load_into_store(&reloaded_store);
+        assert_eq!(reloaded.status, ThemeLoadStatus::Loaded);
+        assert!(!reloaded.was_clamped);
+        let reloaded_file = reloaded_store.current_file().expect("reloaded file");
+        assert_eq!(reloaded_file.overlays.blur_radius, Some(28.0));
+        assert_eq!(reloaded_file.overlays.surface_opacity, Some(0.76));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_clamps_out_of_range_values_and_quarantines_corrupt_json() {
+        use unbound_theme::{FLOATING_BLUR_MAX, FLOATING_SURFACE_OPACITY_MIN};
+
+        let dir = unique_test_dir("clamped_and_corrupt");
+        let path = dir.join("clamped_theme.json");
+        let _ = fs::remove_dir_all(&dir);
+
+        let store = ThemeStore::safe_default(ThemeKind::Dark);
+        let mut bridge = ThemePersistenceBridge::with_default_debounce(&path);
+
+        let out_of_range = r#"{
+            "schema_version": 1,
+            "meta": {"id": "wild", "name": "Wild"},
+            "overlays": {"blur_radius": 999.0, "surface_opacity": 0.01}
+        }"#;
+        write_theme_json_atomic(&path, out_of_range).expect("write fixture");
+
+        let loaded = bridge.load_into_store(&store);
+        assert_eq!(loaded.status, ThemeLoadStatus::Loaded);
+        assert!(loaded.was_clamped);
+        let current = store.current_file().expect("clamped file");
+        assert_eq!(current.overlays.blur_radius, Some(FLOATING_BLUR_MAX));
+        assert_eq!(
+            current.overlays.surface_opacity,
+            Some(FLOATING_SURFACE_OPACITY_MIN)
+        );
+
+        write_theme_json_atomic(&path, "{ broken json").expect("write corrupt fixture");
+        let recovered = bridge.load_into_store(&store);
+        assert!(matches!(
+            recovered.status,
+            ThemeLoadStatus::FallbackCorrupt { .. }
+        ));
+        assert!(bridge.corrupt_backup_path().exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn future_schema_version_latches_write_protection_without_mutating_session() {
+        use unbound_theme::{
+            AccessibilityContext, CornerContext, ThemeFile, ThemeMeta, ThemeResolveContext,
+        };
+
+        let dir = unique_test_dir("future_session_protect");
+        let path = dir.join("future_theme.json");
+        let _ = fs::remove_dir_all(&dir);
+
+        let future = r#"{"schema_version": 99, "meta": {"id": "v99", "name": "Future"}}"#;
+        write_theme_json_atomic(&path, future).expect("write future fixture");
+
+        let store = ThemeStore::safe_default(ThemeKind::Dark);
+        let mut bridge = ThemePersistenceBridge::with_default_debounce(&path);
+        let loaded = bridge.load_into_store(&store);
+        assert!(matches!(
+            loaded.status,
+            ThemeLoadStatus::FallbackFutureVersion { found: 99, .. }
+        ));
+        assert!(loaded.write_protected);
+        assert!(bridge.is_write_protected());
+
+        let ctx = ThemeResolveContext::new(
+            AccessibilityContext::new(ThemeKind::Dark, true),
+            CornerContext::default(),
+            1.0,
+        );
+        let mut session = ThemeEditorSession::new(
+            ThemeFile::new(ThemeMeta::new("local", "Local")),
+            ThemeSet::default_set(),
+            ctx,
+        );
+        let _ = session.edit_draft(|draft| {
+            draft.overlays.blur_radius = Some(30.0);
+        });
+        let rev_before = store.revision().expect("rev before");
+        let save_err = bridge
+            .commit_and_save_session(&store, &mut session)
+            .expect_err("write protection must block commit");
+        assert!(matches!(
+            save_err,
+            ThemePersistenceError::FutureVersionWriteProtected { found: 99, .. }
+        ));
+        assert!(session.has_uncommitted_changes());
+        assert_eq!(store.revision().expect("rev after"), rev_before);
+        assert_eq!(
+            fs::read_to_string(&path).expect("future file preserved"),
+            future
         );
 
         let _ = fs::remove_dir_all(&dir);
