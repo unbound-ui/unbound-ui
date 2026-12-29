@@ -34,6 +34,197 @@ pub const ERR_CODE_EVENT_NOT_FOUND: &str = "EVENT_NOT_FOUND";
 
 pub const ERR_CODE_CAPTURE_TIMEOUT: &str = "CAPTURE_TIMEOUT";
 
+pub const CAPABILITY_THEME_VERIFY_VISUAL: &str = "theme.verify_visual";
+
+pub const ERR_CODE_THEME_VERIFY_L1_BLOCKED: &str = "THEME_VERIFY_L1_BLOCKED";
+
+pub const ERR_CODE_THEME_VERIFY_HEADLESS_UNAVAILABLE: &str = "THEME_VERIFY_HEADLESS_UNAVAILABLE";
+
+pub const THEME_VERIFY_DEFAULT_MAX_DIM: u32 = 1024;
+
+pub const THEME_VERIFY_MAX_DIM_LIMIT: u32 = 2048;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoldenBackdrop {
+    DarkSolid,
+    LightSolid,
+    HighNoise,
+}
+
+impl GoldenBackdrop {
+    pub const ALL: [Self; 3] = [Self::DarkSolid, Self::LightSolid, Self::HighNoise];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DarkSolid => "dark_solid",
+            Self::LightSolid => "light_solid",
+            Self::HighNoise => "high_noise",
+        }
+    }
+
+    #[must_use]
+    pub const fn solid_rgba8(self) -> Option<[u8; 4]> {
+        match self {
+            Self::DarkSolid => Some([0x12, 0x12, 0x16, 0xFF]),
+            Self::LightSolid => Some([0xF4, 0xF5, 0xF7, 0xFF]),
+            Self::HighNoise => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeVerifyBackdropMode {
+    GoldenMatrix,
+    LiveDesktop,
+}
+
+impl ThemeVerifyBackdropMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GoldenMatrix => "golden_matrix",
+            Self::LiveDesktop => "live_desktop",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeVerifyScope {
+    #[default]
+    Window,
+    Desktop,
+}
+
+impl ThemeVerifyScope {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Window => "window",
+            Self::Desktop => "desktop",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeVerifyOutputFormat {
+    #[default]
+    InlinePng,
+    PngPath,
+    StatsOnly,
+}
+
+fn default_theme_verify_backdrops() -> Vec<GoldenBackdrop> {
+    GoldenBackdrop::ALL.to_vec()
+}
+
+const fn default_theme_verify_max_dim() -> u32 {
+    THEME_VERIFY_DEFAULT_MAX_DIM
+}
+
+const fn default_require_l1_pass() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemeVerifyVisualRequest {
+    #[serde(default = "default_theme_verify_backdrops")]
+    pub backdrops: Vec<GoldenBackdrop>,
+    #[serde(default)]
+    pub scope: ThemeVerifyScope,
+    #[serde(default = "default_theme_verify_max_dim")]
+    pub max_dim: u32,
+    #[serde(default = "default_require_l1_pass")]
+    pub require_l1_pass: bool,
+    #[serde(default)]
+    pub output_format: ThemeVerifyOutputFormat,
+    #[serde(default)]
+    pub output_dir: Option<String>,
+}
+
+impl Default for ThemeVerifyVisualRequest {
+    fn default() -> Self {
+        Self {
+            backdrops: default_theme_verify_backdrops(),
+            scope: ThemeVerifyScope::Window,
+            max_dim: default_theme_verify_max_dim(),
+            require_l1_pass: default_require_l1_pass(),
+            output_format: ThemeVerifyOutputFormat::InlinePng,
+            output_dir: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ThemeVerifyFrameStatsDto {
+    pub mean: [f32; 4],
+    pub non_zero_ratio: f64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ThemeVerifyFrameDto {
+    pub backdrop: String,
+    pub width: u32,
+    pub height: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub png_base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub stats: ThemeVerifyFrameStatsDto,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ThemeVerifyVisualResponse {
+    pub revision: u64,
+    pub l1_passed: bool,
+    pub backdrop_mode: ThemeVerifyBackdropMode,
+    pub scope: ThemeVerifyScope,
+    pub force_instant_applied: bool,
+    pub force_active_appearance_applied: bool,
+    pub effective_max_dim: u32,
+    pub frames: Vec<ThemeVerifyFrameDto>,
+}
+
+#[must_use]
+pub fn downsample_rgba8_to_limit(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    max_dim: u32,
+) -> (u32, u32, Vec<u8>) {
+    let clamped_max = max_dim.clamp(1, THEME_VERIFY_MAX_DIM_LIMIT);
+    if width == 0 || height == 0 {
+        return (0, 0, Vec::new());
+    }
+    if width <= clamped_max && height <= clamped_max {
+        return (width, height, rgba.to_vec());
+    }
+    let scale = (f64::from(clamped_max) / f64::from(width.max(height))).min(1.0);
+    let out_w = ((f64::from(width) * scale).round() as u32).clamp(1, clamped_max);
+    let out_h = ((f64::from(height) * scale).round() as u32).clamp(1, clamped_max);
+    let mut out = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
+    for y in 0..out_h {
+        let src_y = ((u64::from(y) * u64::from(height)) / u64::from(out_h))
+            .min(u64::from(height.saturating_sub(1))) as usize;
+        for x in 0..out_w {
+            let src_x = ((u64::from(x) * u64::from(width)) / u64::from(out_w))
+                .min(u64::from(width.saturating_sub(1))) as usize;
+            let src_i = (src_y * (width as usize) + src_x) * 4;
+            let dst_i = ((y as usize) * (out_w as usize) + (x as usize)) * 4;
+            if let Some(px) = rgba.get(src_i..src_i + 4) {
+                out[dst_i..dst_i + 4].copy_from_slice(px);
+            }
+        }
+    }
+    (out_w, out_h, out)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderErrorPayload {
@@ -1077,5 +1268,33 @@ mod tests {
         summary.enforce_size_budget();
         let bytes = serde_json::to_vec(&summary).expect("serialize summary");
         assert!(bytes.len() <= RENDER_CAPTURE_SUMMARY_MAX_BYTES);
+    }
+
+    #[test]
+    fn theme_verify_visual_request_defaults_and_golden_backdrops() {
+        let parsed: super::ThemeVerifyVisualRequest =
+            serde_json::from_str("{}").expect("default theme verify request");
+        assert_eq!(parsed.backdrops, super::GoldenBackdrop::ALL.to_vec());
+        assert_eq!(parsed.scope, super::ThemeVerifyScope::Window);
+        assert_eq!(parsed.max_dim, super::THEME_VERIFY_DEFAULT_MAX_DIM);
+        assert!(parsed.require_l1_pass);
+        assert_eq!(
+            parsed.output_format,
+            super::ThemeVerifyOutputFormat::InlinePng
+        );
+        assert_eq!(
+            super::GoldenBackdrop::DarkSolid.solid_rgba8(),
+            Some([0x12, 0x12, 0x16, 0xFF])
+        );
+        assert_eq!(
+            super::GoldenBackdrop::LightSolid.solid_rgba8(),
+            Some([0xF4, 0xF5, 0xF7, 0xFF])
+        );
+        assert_eq!(super::GoldenBackdrop::HighNoise.solid_rgba8(), None);
+
+        let rgba = vec![200u8; 1600 * 800 * 4];
+        let (w, h, out) = super::downsample_rgba8_to_limit(1600, 800, &rgba, 1024);
+        assert_eq!((w, h), (1024, 512));
+        assert_eq!(out.len(), (w * h * 4) as usize);
     }
 }

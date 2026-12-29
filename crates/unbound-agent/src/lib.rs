@@ -8,6 +8,7 @@ pub mod query;
 pub mod replay;
 pub mod session;
 pub mod snapshot;
+pub mod theme_verify;
 pub mod view;
 pub mod wait;
 
@@ -22,7 +23,9 @@ pub use gesture::{
     resolve_target_in_view,
 };
 pub use log::{ActionLog, RecordedEvent, RecordedStep};
-pub use pixel::{CapturedFrame, OffscreenPixelSource, PixelSource};
+pub use pixel::{
+    CapturedFrame, OffscreenPixelSource, PixelSource, build_golden_backdrop_primitives,
+};
 pub use query::{
     AgentCommandBinding, NodePredicate, NodeQuery, SpatialRelation, discover_command_shortcuts,
 };
@@ -32,6 +35,7 @@ pub use replay::{
 };
 pub use session::{ActionError, AgentSession};
 pub use snapshot::{SemanticsEntry, SessionSnapshot, SnapshotError};
+pub use theme_verify::{OffscreenThemeVerifyBackend, register_offscreen_theme_verify_visual};
 pub use view::{AgentView, NodeSnapshot, TreeSnapshot};
 pub use wait::{WaitCondition, WaitTimeout};
 
