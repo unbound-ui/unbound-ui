@@ -804,6 +804,12 @@ pub struct WindowedRunner<A: Application> {
     devtools_window: Option<crate::devtools_window::DevToolsWindowSurface>,
     devtools_window_pending: bool,
     pending_devtools_close: Option<WindowId>,
+    theme_editor_window: Option<Box<crate::theme_editor_window::ThemeEditorWindowSurface>>,
+    theme_editor_window_pending: bool,
+    pending_theme_editor_close: Option<WindowId>,
+    theme_editor_bridge: Option<crate::theme_editor_window::ThemeEditorBridge>,
+    theme_editor_factory: Option<crate::theme_editor_window::ThemeEditorAppFactory>,
+    theme_editor_force_active_held: bool,
     gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker,
     startup_trace: crate::startup_trace::StartupTrace,
     first_frame_presented: bool,
@@ -991,6 +997,12 @@ impl<A: Application> WindowedRunner<A> {
             devtools_window: None,
             devtools_window_pending: false,
             pending_devtools_close: None,
+            theme_editor_window: None,
+            theme_editor_window_pending: false,
+            pending_theme_editor_close: None,
+            theme_editor_bridge: None,
+            theme_editor_factory: None,
+            theme_editor_force_active_held: false,
             gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker::default(),
             startup_trace: crate::startup_trace::StartupTrace::disabled(),
             first_frame_presented: false,
@@ -1615,6 +1627,91 @@ impl<A: Application> WindowedRunner<A> {
 
     pub fn set_force_active_appearance(&mut self, force: bool) -> DirtyFlags {
         self.runtime.set_force_active_appearance(force)
+    }
+
+    #[must_use]
+    pub fn with_theme_editor(
+        mut self,
+        bridge: crate::theme_editor_window::ThemeEditorBridge,
+        factory: crate::theme_editor_window::ThemeEditorAppFactory,
+    ) -> Self {
+        self.theme_editor_bridge = Some(bridge);
+        self.theme_editor_factory = Some(factory);
+        self
+    }
+
+    pub fn set_theme_editor(
+        &mut self,
+        bridge: crate::theme_editor_window::ThemeEditorBridge,
+        factory: crate::theme_editor_window::ThemeEditorAppFactory,
+    ) {
+        self.theme_editor_bridge = Some(bridge);
+        self.theme_editor_factory = Some(factory);
+    }
+
+    pub fn open_theme_editor(&mut self) {
+        if let Some(bridge) = self.theme_editor_bridge.as_ref() {
+            bridge.request_open();
+        }
+    }
+
+    pub fn close_theme_editor(&mut self) {
+        if let Some(bridge) = self.theme_editor_bridge.as_ref() {
+            bridge.request_close();
+        }
+        self.sync_theme_editor_lifecycle();
+    }
+
+    #[must_use]
+    pub fn is_theme_editor_open(&self) -> bool {
+        self.theme_editor_window.is_some()
+    }
+
+    fn release_theme_editor_force_active(&mut self) {
+        if self.theme_editor_force_active_held {
+            self.theme_editor_force_active_held = false;
+            let _ = self.runtime.set_force_active_appearance(false);
+        }
+    }
+
+    fn sync_theme_editor_lifecycle(&mut self) {
+        if let Some(bridge) = self.theme_editor_bridge.clone() {
+            if bridge.take_close_request() {
+                self.theme_editor_window_pending = false;
+                if let Some(surf) = self.theme_editor_window.take() {
+                    let wid = surf.window_id();
+                    surf.destroy();
+                    self.pending_theme_editor_close = Some(wid);
+                }
+            }
+            if let Some(update) = bridge.take_host_update() {
+                let dirty = crate::theme_editor_window::apply_resolved_theme_to_context(
+                    self.runtime.context_mut(),
+                    &update.resolved,
+                    update.dirty_flags,
+                );
+                self.runtime.mark(dirty);
+            }
+            let env = crate::theme_editor_window::ThemeEditorHostEnv {
+                host_theme: self.runtime.context().theme,
+                a11y: unbound_theme::AccessibilityContext::new(self.runtime.context().theme, true),
+                corner_ctx: self.runtime.context().corner_context(),
+                dpi_scale: self.os_scale,
+                host_title: self.control_title.clone(),
+            };
+            let _ = bridge.sync_host_environment(env);
+        }
+
+        if let Some(surf) = self.theme_editor_window.as_mut() {
+            surf.sync_safe_theme_from_host(self.runtime.context().theme);
+            let want_force = surf.should_force_host_active_appearance();
+            if want_force != self.theme_editor_force_active_held {
+                self.theme_editor_force_active_held = want_force;
+                let _ = self.runtime.set_force_active_appearance(want_force);
+            }
+        } else {
+            self.release_theme_editor_force_active();
+        }
     }
 
     fn sync_appearance(&mut self, window: &NativeWindow) {
@@ -2954,6 +3051,13 @@ impl<A: Application> WindowedRunner<A> {
 
     fn destroy_vulkan(&mut self) {
         self.runtime.invoke_on_app_exit();
+        self.theme_editor_window_pending = false;
+        if let Some(editor_surface) = self.theme_editor_window.take() {
+            let wid = editor_surface.window_id();
+            editor_surface.destroy();
+            self.pending_theme_editor_close = Some(wid);
+        }
+        self.release_theme_editor_force_active();
         self.devtools_window_pending = false;
         if let Some(mut devtools_surface) = self.devtools_window.take() {
             devtools_surface.wait_all_in_flight_and_unbind_preview();
@@ -3073,6 +3177,13 @@ impl<A: Application> WindowedRunner<A> {
         let _heartbeat_guard =
             unbound_platform::MainLoopHeartbeat::global().enter_gpu_recovery_guard();
         if detect_rtss_vulkan_layer_loaded() {
+            self.theme_editor_window_pending = false;
+            if let Some(editor_surface) = self.theme_editor_window.take() {
+                let wid = editor_surface.window_id();
+                std::mem::forget(editor_surface);
+                self.pending_theme_editor_close = Some(wid);
+            }
+            self.release_theme_editor_force_active();
             self.devtools_window_pending = false;
             if let Some(devtools_surface) = self.devtools_window.take() {
                 let wid = devtools_surface.window_id();
@@ -3119,6 +3230,13 @@ impl<A: Application> WindowedRunner<A> {
         if let Some(renderer) = self.renderer.as_ref() {
             renderer.gpu.mark_device_lost();
         }
+        self.theme_editor_window_pending = false;
+        if let Some(editor_surface) = self.theme_editor_window.take() {
+            let wid = editor_surface.window_id();
+            editor_surface.destroy();
+            self.pending_theme_editor_close = Some(wid);
+        }
+        self.release_theme_editor_force_active();
         self.devtools_window_pending = false;
         if let Some(mut devtools_surface) = self.devtools_window.take() {
             devtools_surface.wait_all_in_flight_and_unbind_preview();
@@ -3410,6 +3528,29 @@ impl<A: Application> WindowHostDriver for WindowedRunner<A> {
         None
     }
 
+    fn take_pending_theme_editor_window_request(&mut self) -> Option<WindowConfig> {
+        let wants_open = self
+            .theme_editor_bridge
+            .as_ref()
+            .is_some_and(|bridge| bridge.take_open_request());
+        if !wants_open {
+            return None;
+        }
+        if self.theme_editor_window.is_some() || self.theme_editor_window_pending {
+            return None;
+        }
+        self.theme_editor_factory.as_ref()?;
+        let token = WindowLaunchToken::next();
+        self.theme_editor_window_pending = true;
+        Some(
+            crate::theme_editor_window::theme_editor_window_config(
+                &self.control_title,
+                self.primary_window_id,
+            )
+            .with_launch_token(token),
+        )
+    }
+
     fn take_pending_tray_prewarm_request(&mut self) -> Option<WindowConfig> {
         if self.tray_menu_host.should_prewarm(
             self.runtime.has_live_tray(),
@@ -3428,6 +3569,9 @@ impl<A: Application> WindowHostDriver for WindowedRunner<A> {
             closes.push(wid);
         }
         if let Some(wid) = self.pending_devtools_close.take() {
+            closes.push(wid);
+        }
+        if let Some(wid) = self.pending_theme_editor_close.take() {
             closes.push(wid);
         }
         closes
@@ -3540,6 +3684,48 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             let win_id = WindowId(window.id().0 as u64);
             self.native_popup_windows.insert(win_id, popup_id);
             let _ = self.popup_host.bind_native_window(popup_id, win_id);
+            return;
+        }
+        if self.surface.is_some() && self.theme_editor_window_pending {
+            self.theme_editor_window_pending = false;
+            if let (Some(renderer), Some(bridge), Some(factory)) = (
+                self.renderer.as_ref(),
+                self.theme_editor_bridge.clone(),
+                self.theme_editor_factory.as_mut(),
+            ) {
+                let shared_gpu = renderer.shared_gpu();
+                let env = crate::theme_editor_window::ThemeEditorHostEnv {
+                    host_theme: self.runtime.context().theme,
+                    a11y: unbound_theme::AccessibilityContext::new(
+                        self.runtime.context().theme,
+                        true,
+                    ),
+                    corner_ctx: self.runtime.context().corner_context(),
+                    dpi_scale: self.os_scale,
+                    host_title: self.control_title.clone(),
+                };
+                let _ = bridge.sync_host_environment(env);
+                let app = factory(bridge.clone());
+                match crate::theme_editor_window::ThemeEditorWindowSurface::create(
+                    shared_gpu,
+                    window,
+                    &self.control_title,
+                    self.primary_window_id,
+                    self.runtime.context().theme,
+                    bridge,
+                    app,
+                ) {
+                    Ok(editor_surface) => {
+                        self.theme_editor_window = Some(Box::new(editor_surface));
+                        self.sync_theme_editor_lifecycle();
+                        window.request_redraw();
+                    }
+                    Err(err) => {
+                        eprintln!("[unbound-app] {err}");
+                        self.release_theme_editor_force_active();
+                    }
+                }
+            }
             return;
         }
         if self.surface.is_some() && self.devtools_window_pending {
@@ -3833,6 +4019,18 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
     fn window_closing(&mut self, window: &NativeWindow) {
         let win_id = WindowId(window.id().0 as u64);
         if self
+            .theme_editor_window
+            .as_ref()
+            .is_some_and(|surf| surf.window_id() == win_id)
+        {
+            if let Some(surf) = self.theme_editor_window.take() {
+                surf.destroy();
+            }
+            self.theme_editor_window_pending = false;
+            self.release_theme_editor_force_active();
+            return;
+        }
+        if self
             .devtools_window
             .as_ref()
             .is_some_and(|surf| surf.window_id() == win_id)
@@ -3959,6 +4157,32 @@ impl<A: Application> WindowedRunner<A> {
             return Flow::Continue;
         }
         let win_id = WindowId(window.id().0 as u64);
+        if self
+            .theme_editor_window
+            .as_ref()
+            .is_some_and(|surf| surf.window_id() == win_id)
+        {
+            let outcome = if let Some(surf) = self.theme_editor_window.as_mut() {
+                surf.handle_platform_event(window, &event)
+            } else {
+                crate::theme_editor_window::ThemeEditorEventOutcome::default()
+            };
+            if outcome.close_requested {
+                if let Some(surf) = self.theme_editor_window.take() {
+                    let wid = surf.window_id();
+                    surf.destroy();
+                    self.pending_theme_editor_close = Some(wid);
+                }
+                self.theme_editor_window_pending = false;
+                self.release_theme_editor_force_active();
+                return Flow::Continue;
+            }
+            self.sync_theme_editor_lifecycle();
+            if outcome.needs_redraw {
+                window.request_redraw();
+            }
+            return Flow::Continue;
+        }
         if self
             .devtools_window
             .as_ref()
@@ -4594,6 +4818,23 @@ impl<A: Application> WindowedRunner<A> {
 
     fn handle_window_frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
         let win_id = WindowId(window.id().0 as u64);
+        if self
+            .theme_editor_window
+            .as_ref()
+            .is_some_and(|surf| surf.window_id() == win_id)
+        {
+            state.pacer.set_animating(false);
+            self.sync_theme_editor_lifecycle();
+            if let Some(surf) = self.theme_editor_window.as_mut() {
+                surf.set_title(window, &self.control_title);
+                if surf.dirty {
+                    if let Err(err) = surf.render() {
+                        eprintln!("[unbound-app] {err}");
+                    }
+                }
+            }
+            return Flow::Continue;
+        }
         if self
             .devtools_window
             .as_ref()

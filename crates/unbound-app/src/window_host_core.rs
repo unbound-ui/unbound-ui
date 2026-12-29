@@ -2741,6 +2741,10 @@ pub(crate) trait WindowHostDriver {
 
     fn take_pending_devtools_window_request(&mut self) -> Option<WindowConfig>;
 
+    fn take_pending_theme_editor_window_request(&mut self) -> Option<WindowConfig> {
+        None
+    }
+
     fn take_pending_tray_prewarm_request(&mut self) -> Option<WindowConfig>;
 
     fn take_pending_window_closes_slot(&mut self) -> Vec<WindowId>;
@@ -2867,6 +2871,9 @@ pub(crate) fn drive_take_window_request<D: WindowHostDriver>(
     }
     if let Some(devtools_window) = driver.take_pending_devtools_window_request() {
         return Some(devtools_window);
+    }
+    if let Some(theme_editor_window) = driver.take_pending_theme_editor_window_request() {
+        return Some(theme_editor_window);
     }
     driver.take_pending_tray_prewarm_request()
 }
