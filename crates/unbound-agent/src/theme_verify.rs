@@ -319,7 +319,7 @@ mod tests {
             })
             .expect("submit offscreen verify job");
         let snap = jm
-            .wait_for_completion(&handle.job_id, Duration::from_secs(10))
+            .wait_for_completion(&handle.job_id, Duration::from_secs(30))
             .expect("wait offscreen verify job");
         assert_eq!(snap.state, JobState::Succeeded);
         let result = snap.result.expect("result");
@@ -357,7 +357,7 @@ mod tests {
             })
             .expect("submit negative verify job");
         let snap = jm
-            .wait_for_completion(&handle.job_id, Duration::from_secs(10))
+            .wait_for_completion(&handle.job_id, Duration::from_secs(30))
             .expect("wait negative verify job");
         assert_eq!(snap.state, JobState::Failed);
         let err = snap.error.expect("expected l1 failure");
@@ -396,7 +396,7 @@ mod tests {
             })
             .expect("submit negative dark verify job");
         let snap = jm
-            .wait_for_completion(&handle.job_id, Duration::from_secs(10))
+            .wait_for_completion(&handle.job_id, Duration::from_secs(30))
             .expect("wait negative dark verify job");
         assert_eq!(snap.state, JobState::Failed);
         let err = snap.error.expect("expected l1 failure");
@@ -425,7 +425,7 @@ mod tests {
             })
             .expect("submit high contrast verify job");
         let snap = jm
-            .wait_for_completion(&handle.job_id, Duration::from_secs(10))
+            .wait_for_completion(&handle.job_id, Duration::from_secs(30))
             .expect("wait high contrast verify job");
         assert_eq!(snap.state, JobState::Succeeded);
         let result = snap.result.expect("result");

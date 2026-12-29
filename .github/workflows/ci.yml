@@ -86,7 +86,7 @@ jobs:
           cache-on-failure: true
 
       - name: 执行 OffscreenThemeVerifyBackend 与 theme.verify_visual 硬门禁
-        run: cargo test -p unbound-agent --lib theme_verify -- --nocapture
+        run: cargo test -p unbound-agent --lib theme_verify -- --nocapture --test-threads=1
 
       - name: 执行 showcase 全场景主题矩阵集成回归
         run: cargo test -p showcase --test integration theme -- --nocapture
