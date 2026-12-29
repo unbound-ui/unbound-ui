@@ -153,6 +153,7 @@ pub struct WindowContext<A: Application> {
     pointer: Vec2,
     modifiers: Modifiers,
     last_frame: Instant,
+    last_clock_sync: Instant,
     swapchain_dirty: bool,
     committed_request: (u32, u32),
     surface_alpha: SurfaceAlpha,
@@ -279,6 +280,7 @@ impl<A: Application> WindowContext<A> {
             pointer: Vec2::ZERO,
             modifiers: Modifiers::default(),
             last_frame: Instant::now(),
+            last_clock_sync: Instant::now(),
             swapchain_dirty: false,
             committed_request: (w, h),
             surface_alpha,
@@ -1142,6 +1144,14 @@ impl<A: Application> WindowContext<A> {
 
     fn sync_os_scale(&mut self, window: &NativeWindow) -> f32 {
         sync_os_scale(&mut self.os_scale, window)
+    }
+
+    pub(crate) fn sync_wall_clock_at(&mut self, now: Instant) {
+        let dt = now
+            .saturating_duration_since(self.last_clock_sync)
+            .as_secs_f64();
+        self.last_clock_sync = now;
+        self.runtime.sync_wall_clock(dt);
     }
 
     pub(crate) fn snap_theme_to_current_context(&mut self) {
@@ -6739,7 +6749,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
         );
         let _ = ctx.sync_theme_at(window, now_secs, trigger_secs);
         ctx.sync_appearance(window);
-        ctx.last_frame = Instant::now();
+        let now = Instant::now();
+        ctx.last_frame = now;
+        ctx.last_clock_sync = now;
         let (native_hwnd, monitor_id) = crate::extract_platform_window_handles(window);
         ctx.native_hwnd = native_hwnd;
         ctx.runtime.set_native_hwnd(native_hwnd);
@@ -9030,17 +9042,21 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         button,
                     } => {
                         if let Some(btn) = translate_pointer_button(button) {
+                            let now = Instant::now();
+                            owner_ctx.sync_wall_clock_at(now);
                             if btn_state == ButtonState::Pressed {
                                 owner_ctx.runtime.pointer_down(owner_ctx.pointer, btn);
                             } else {
                                 owner_ctx.runtime.pointer_up(owner_ctx.pointer, btn);
                             }
-                            state.pacer.note_activity(Instant::now());
+                            state.pacer.note_activity(now);
                             owner_ctx.note_pending_pacer_activity();
                         }
                     }
                     PlatformEvent::MouseWheel { delta_x, delta_y } => {
-                        state.pacer.note_activity(Instant::now());
+                        let now = Instant::now();
+                        owner_ctx.sync_wall_clock_at(now);
+                        state.pacer.note_activity(now);
                         owner_ctx.note_pending_pacer_activity();
                         owner_ctx
                             .runtime
@@ -9126,11 +9142,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 ctx.swapchain_dirty = true;
             }
             PlatformEvent::CursorMoved { x, y } => {
+                let now = Instant::now();
+                ctx.sync_wall_clock_at(now);
                 let effective_scale = ctx.runtime.context().effective_scale();
                 ctx.pointer = Vec2::new(x as f32 / effective_scale, y as f32 / effective_scale);
                 let dirty = ctx.runtime.pointer_move(ctx.pointer);
-                let _ =
-                    crate::apply_pointer_move_frame_pacing(&mut state.pacer, dirty, Instant::now());
+                let _ = crate::apply_pointer_move_frame_pacing(&mut state.pacer, dirty, now);
                 drag_move_local = Some(ctx.pointer);
             }
             PlatformEvent::MouseInput {
@@ -9138,6 +9155,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 button,
             } => {
                 if let Some(btn) = translate_pointer_button(button) {
+                    let now = Instant::now();
+                    ctx.sync_wall_clock_at(now);
                     if btn_state == ButtonState::Pressed {
                         ctx.runtime.pointer_down(ctx.pointer, btn);
                     } else {
@@ -9146,11 +9165,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
                             drag_finish_cancelled = Some(false);
                         }
                     }
-                    state.pacer.note_activity(Instant::now());
+                    state.pacer.note_activity(now);
                 }
             }
             PlatformEvent::MouseWheel { delta_x, delta_y } => {
-                state.pacer.note_activity(Instant::now());
+                let now = Instant::now();
+                ctx.sync_wall_clock_at(now);
+                state.pacer.note_activity(now);
                 let prev_scale = ctx.runtime.context().ui_scale;
                 let was_osd_visible = ctx.runtime.context().is_scale_osd_visible();
                 let _ = ctx
@@ -9870,6 +9891,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let raw_dt = now.saturating_duration_since(ctx.last_frame).as_secs_f32();
         let dt = resolve_frame_anim_dt(raw_dt, state.pacer.animating());
         ctx.last_frame = now;
+        ctx.last_clock_sync = now;
 
         sync_window_context_frame_pacing(ctx, state, now);
         let settled = state.poll_resize(now);

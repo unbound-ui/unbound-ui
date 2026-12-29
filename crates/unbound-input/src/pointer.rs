@@ -333,11 +333,19 @@ impl PointerState {
         self.position = position;
         if let Some(target) = self.pressed {
             if !self.dragging {
-                let drag_slop = if self.config.drag_slop.is_finite() {
+                let mut drag_slop = if self.config.drag_slop.is_finite() {
                     self.config.drag_slop.max(0.0)
                 } else {
                     0.0
                 };
+                if self.press_button == Some(PointerButton::Left) && self.click_count >= 2 {
+                    let double_click_slop = if self.config.double_click_slop.is_finite() {
+                        self.config.double_click_slop.max(0.0)
+                    } else {
+                        0.0
+                    };
+                    drag_slop = drag_slop.max(double_click_slop);
+                }
                 if let Some(button) = self.press_button
                     && matches!(
                         button,
@@ -1268,5 +1276,37 @@ mod tests {
             second,
             Some(PointerEvent::Down { click_count: 1, .. })
         ));
+    }
+
+    #[test]
+    fn double_click_second_press_tolerates_jitter_within_double_click_slop() {
+        let mut p = state();
+        let origin = Vec2::new(100.0, 100.0);
+        assert!(
+            p.on_down(Some(42), origin, PointerButton::Left, 1.0)
+                .is_some()
+        );
+        let _ = p.on_up(origin, PointerButton::Left, 1.05);
+
+        let down2 = p
+            .on_down(Some(42), Vec2::new(101.0, 100.0), PointerButton::Left, 1.15)
+            .expect("second down");
+        assert!(matches!(down2, PointerEvent::Down { click_count: 2, .. }));
+
+        let jitter = p
+            .on_move(Vec2::new(104.5, 100.0))
+            .expect("sub-double-click-slop move");
+        assert!(
+            matches!(jitter, PointerEvent::Move { .. }),
+            "3.5px jitter during second press of a double-click must not prematurely start drag: {jitter:?}"
+        );
+        assert!(!p.is_dragging());
+
+        let up2 = p.on_up(Vec2::new(104.5, 100.0), PointerButton::Left, 1.20);
+        assert!(
+            up2.iter()
+                .any(|e| matches!(e, PointerEvent::DoubleClick { target: 42, .. })),
+            "second release after sub-double-click-slop jitter must still emit DoubleClick: {up2:?}"
+        );
     }
 }

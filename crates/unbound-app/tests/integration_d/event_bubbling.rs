@@ -1257,3 +1257,97 @@ fn pointer_event_click_after_pointer_down_rebuild_does_not_suppress_double_click
     rt.pointer_up(pos, PointerButton::Left);
     assert_eq!(rt.state().double_clicks, 1);
 }
+
+#[test]
+fn idle_wake_sync_wall_clock_preserves_first_double_click_without_double_advancing_time() {
+    const ITEM_KEY: u64 = 0x5101;
+
+    struct FolderDoubleClickApp;
+
+    #[derive(Default)]
+    struct FolderDoubleClickState {
+        clicks: usize,
+        double_clicks: usize,
+        drags: usize,
+    }
+
+    impl Application for FolderDoubleClickApp {
+        type State = FolderDoubleClickState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            Self::State::default()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Click { node: ITEM_KEY, .. } => {
+                    state.clicks += 1;
+                    EventOutcome::stopping(DirtyFlags::PAINT)
+                }
+                AppEvent::DoubleClick { node: ITEM_KEY, .. } => {
+                    state.double_clicks += 1;
+                    EventOutcome::stopping(DirtyFlags::PAINT)
+                }
+                AppEvent::DragStart { node: ITEM_KEY, .. } => {
+                    state.drags += 1;
+                    EventOutcome::stopping(DirtyFlags::PAINT)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+            view.container(
+                ITEM_KEY,
+                RawNodeDesc::container()
+                    .width(Dim::px(240.0))
+                    .height(Dim::px(48.0))
+                    .flags(unbound_abi::NodeFlags::INTERACTIVE),
+                |_| {},
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(FolderDoubleClickApp, Vec2::new(320.0, 120.0));
+    rt.frame(0.0);
+    let pos = rt
+        .widget_rect(ITEM_KEY)
+        .expect("item must be mounted")
+        .center();
+
+    rt.sync_wall_clock(2.5);
+    rt.pointer_down(pos, PointerButton::Left);
+    let _ = rt.tick_with_clock(1.0 / 60.0, 2.51);
+    rt.frame(0.0);
+    assert!(
+        (rt.context().time - 2.51).abs() < 1e-4,
+        "tick_with_clock must not double-count wall clock already synced on input: {}",
+        rt.context().time
+    );
+
+    rt.sync_wall_clock(0.04);
+    rt.pointer_up(pos, PointerButton::Left);
+    assert_eq!(rt.state().clicks, 1);
+
+    rt.sync_wall_clock(0.12);
+    rt.pointer_down(pos, PointerButton::Left);
+    rt.pointer_move(pos + Vec2::new(3.4, 0.0));
+    rt.sync_wall_clock(0.03);
+    rt.pointer_up(pos + Vec2::new(3.4, 0.0), PointerButton::Left);
+
+    assert_eq!(
+        rt.state().drags,
+        0,
+        "sub-double-click-slop jitter on second click must not turn into drag"
+    );
+    assert_eq!(
+        rt.state().double_clicks,
+        1,
+        "first double-click after >0.5s idle must fire reliably"
+    );
+}

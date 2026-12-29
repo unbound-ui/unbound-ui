@@ -1831,6 +1831,7 @@ pub struct AppRuntime<A: Application> {
     pub(crate) dirty: DirtyFlags,
     pub(crate) backdrops: Vec<BackdropRequest>,
     pub(crate) time: f64,
+    pub(crate) pending_wall_clock_advance: f64,
     pub(crate) frame_count: u64,
     pub(crate) scene_revision: u64,
     pub(crate) deferred_atlas_uploads: Vec<AtlasUpload>,
@@ -6349,6 +6350,14 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
+    pub fn sync_wall_clock(&mut self, dt_secs: f64) {
+        if dt_secs.is_finite() && dt_secs > 0.0 {
+            self.time += dt_secs;
+            self.ctx.time = self.time;
+            self.pending_wall_clock_advance += dt_secs;
+        }
+    }
+
     pub fn advance(&mut self, dt: f32) {
         let _ = self.advance_with_clock(dt, dt);
     }
@@ -6356,8 +6365,10 @@ impl<A: Application> AppRuntime<A> {
     fn advance_with_clock(&mut self, anim_dt: f32, clock_dt: f32) -> DirtyFlags {
         let mut content_anim_dirty = DirtyFlags::NONE;
         let step = anim_dt.max(0.0);
-        let clock_step = clock_dt.max(step);
-        self.time += f64::from(clock_step);
+        let pre_advanced = core::mem::take(&mut self.pending_wall_clock_advance);
+        let target_clock_step = f64::from(clock_dt.max(step));
+        let remaining_clock_step = (target_clock_step - pre_advanced).max(0.0);
+        self.time += remaining_clock_step;
         self.ctx.time = self.time;
         if step > 0.0 {
             self.last_tick_keep_animating = false;

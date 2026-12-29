@@ -161,6 +161,7 @@ impl<A: Application> AppRuntime<A> {
             dirty: DirtyFlags::ALL,
             backdrops: Vec::new(),
             time: 0.0,
+            pending_wall_clock_advance: 0.0,
             frame_count: 0,
             scene_revision: 0,
             deferred_atlas_uploads: Vec::new(),
