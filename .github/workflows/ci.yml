@@ -39,3 +39,58 @@ jobs:
       jobs: ${{ inputs.jobs || '' }}
       test_filter: ${{ inputs.test_filter || '' }}
       partition_timeouts: ${{ inputs.partition_timeouts || '' }}
+
+  visual-theme-gate:
+    name: Mesa Lavapipe 视觉硬门禁
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+      UNBOUND_TEST_GPU: cpu
+      UNBOUND_L3_REQUIRED: "1"
+      UNBOUND_REQUIRE_VULKAN_VISUAL: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: 安装 Mesa Lavapipe 软光栅驱动并锁定 Vulkan ICD
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers vulkan-tools
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json" >> "$GITHUB_ENV"
+          elif [ -f /usr/share/vulkan/icd.d/lvp_icd.json ]; then
+            echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
+          else
+            echo "未找到 Mesa Lavapipe ICD 清单文件" >&2
+            exit 1
+          fi
+
+      - name: 校验 Lavapipe Vulkan 软光栅可用性
+        run: vulkaninfo --summary | head -n 40
+
+      - name: 配置 sccache 编译缓存
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: 准备 Rust 工具链
+        run: rustc -vV
+
+      - name: 复用 Cargo 与 target 缓存
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: unbound-ui-lavapipe-visual-gate
+          cache-on-failure: true
+
+      - name: 执行 OffscreenThemeVerifyBackend 与 theme.verify_visual 硬门禁
+        run: cargo test -p unbound-agent --lib theme_verify -- --nocapture
+
+      - name: 执行 showcase 全场景主题矩阵集成回归
+        run: cargo test -p showcase --test integration theme -- --nocapture
+
+      - name: 输出 sccache 命中统计
+        if: always()
+        run: sccache --show-stats || true
