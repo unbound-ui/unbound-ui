@@ -100,14 +100,17 @@ pub use store::{
     ThemeStoreError, ThemeStoreSnapshot, ThemeUpdateOutcome, safe_theme_file,
 };
 pub use surface::{
-    OverlayElevationTier, SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle,
+    OverlayElevationTier, ResolvedSurface, SurfaceOverride, SurfaceRecipe, SurfaceRole,
+    SurfaceStyle,
 };
 pub use theme_file::{
     CURRENT_THEME_SCHEMA_VERSION, DIAG_THEME_FILE_INVALID_OVERRIDE,
-    DIAG_THEME_FILE_SCHEMA_MISMATCH, DIAG_THEME_FILE_UNKNOWN_TOKEN, FloatingMetricsPatch,
-    ResolvedTheme, ThemeFile, ThemeFileError, ThemeIntents, ThemeMeta, ThemeOverlayPatch,
-    ThemeResolveContext, from_json_str, parse_token_name, resolve_theme_file,
-    to_json_string_pretty, validate_theme_file,
+    DIAG_THEME_FILE_SCHEMA_MISMATCH, DIAG_THEME_FILE_UNKNOWN_TOKEN, DIAG_THEME_FILE_UNKNOWN_WIDGET,
+    FloatingMetricsPatch, ResolvedDensity, ResolvedSurfaces, ResolvedTheme,
+    ResolvedWidgetStylePatch, ResolvedWidgetStyles, ThemeDensityPatch, ThemeDensityPreset,
+    ThemeFile, ThemeFileError, ThemeIntents, ThemeMeta, ThemeOverlayPatch, ThemeResolveContext,
+    ThemeSurfacePatch, ThemeSurfacesPatch, ThemeWidgetKind, ThemeWidgetStylePatch, from_json_str,
+    parse_token_name, resolve_theme_file, to_json_string_pretty, validate_theme_file,
 };
 pub use transition::{
     DEFAULT_THEME_TRANSITION_DURATION_SECS, ThemeTransition, ThemeTransitionConfig,
