@@ -3,21 +3,25 @@ pub mod model;
 pub mod view;
 
 pub use i18n::{
-    ThemeEditorStrings, host_theme_label_for_locale, preset_label_for_locale,
-    section_title_for_locale, spacing_preset_label_for_locale, surface_style_label_for_locale,
+    ThemeEditorStrings, accent_preset_label_for_locale, host_theme_label_for_locale,
+    palette_slot_label_for_locale, preset_label_for_locale, section_title_for_locale,
+    spacing_preset_label_for_locale, surface_style_label_for_locale,
     tab_active_style_label_for_locale,
 };
 pub use model::{
-    SLIDER_BLUR_RADIUS_MAX, SLIDER_BLUR_RADIUS_MIN, SLIDER_BORDER_OPACITY_MAX,
-    SLIDER_BORDER_OPACITY_MIN, SLIDER_BORDER_WIDTH_MAX, SLIDER_BORDER_WIDTH_MIN,
-    SLIDER_CTRL_HEIGHT_MAX, SLIDER_CTRL_HEIGHT_MIN, SLIDER_LUMINOSITY_OPACITY_MAX,
-    SLIDER_LUMINOSITY_OPACITY_MIN, SLIDER_NOISE_OPACITY_MAX, SLIDER_NOISE_OPACITY_MIN,
-    SLIDER_PANEL_ALPHA_DELTA_MIN, SLIDER_SATURATION_MAX, SLIDER_SATURATION_MIN,
-    SLIDER_SHADOW_SCALE_MAX, SLIDER_SHADOW_SCALE_MIN, SLIDER_SPACING_MAX, SLIDER_SPACING_MIN,
-    SLIDER_SURFACE_OPACITY_MAX, SLIDER_SURFACE_OPACITY_MIN, ThemeEditorAction,
+    AccentColorPreset, ColorParseError, PaletteOverrideSlot, SLIDER_BLUR_RADIUS_MAX,
+    SLIDER_BLUR_RADIUS_MIN, SLIDER_BORDER_OPACITY_MAX, SLIDER_BORDER_OPACITY_MIN,
+    SLIDER_BORDER_WIDTH_MAX, SLIDER_BORDER_WIDTH_MIN, SLIDER_CTRL_HEIGHT_MAX,
+    SLIDER_CTRL_HEIGHT_MIN, SLIDER_DOCK_WIDTH_MAX, SLIDER_DOCK_WIDTH_MIN,
+    SLIDER_LUMINOSITY_OPACITY_MAX, SLIDER_LUMINOSITY_OPACITY_MIN, SLIDER_NOISE_OPACITY_MAX,
+    SLIDER_NOISE_OPACITY_MIN, SLIDER_PANEL_ALPHA_DELTA_MIN, SLIDER_PANEL_WIDTH_MAX,
+    SLIDER_PANEL_WIDTH_MIN, SLIDER_SATURATION_MAX, SLIDER_SATURATION_MIN, SLIDER_SEG_HEIGHT_MAX,
+    SLIDER_SEG_HEIGHT_MIN, SLIDER_SHADOW_SCALE_MAX, SLIDER_SHADOW_SCALE_MIN, SLIDER_SPACING_MAX,
+    SLIDER_SPACING_MIN, SLIDER_SURFACE_OPACITY_MAX, SLIDER_SURFACE_OPACITY_MIN, ThemeEditorAction,
     ThemeEditorController, ThemeEditorNotice, ThemeEditorNoticeTone, ThemeEditorSection,
-    host_theme_label, panel_alpha_delta_max_for_opacity, preset_label, spacing_preset_label,
-    surface_style_label, tab_active_style_label,
+    format_srgb_hex, host_theme_label, linear_color_to_srgb, panel_alpha_delta_max_for_opacity,
+    parse_hex_srgb, preset_label, spacing_preset_label, surface_style_label,
+    tab_active_style_label, validate_srgb_rgba,
 };
 pub use view::{ThemeEditorApp, ThemeEditorHeaderBarWidget, create_theme_editor_app_factory};
 
@@ -27,9 +31,9 @@ mod tests {
     use unbound_app::{AppEvent, AppRuntime, PointerButton};
     use unbound_math::Vec2;
     use unbound_theme::{
-        DEFAULT_SLIDER_COALESCE_WINDOW_MS, DIAG_L0_CLAMPED, FLOATING_MAX_SPACING,
-        FloatingSpacingPreset, FloatingTintPreset, SurfaceStyle, TabActiveStyle, ThemeFile,
-        ThemeKind, ThemeMeta,
+        DEFAULT_SLIDER_COALESCE_WINDOW_MS, DIAG_L0_CLAMPED, DIAG_L1_TEXT_CONTRAST,
+        FLOATING_MAX_SPACING, FloatingSpacingPreset, FloatingTintPreset, SurfaceStyle,
+        TabActiveStyle, ThemeFile, ThemeKind, ThemeMeta, ThemeSafeFixAction,
     };
 
     use super::*;
@@ -46,8 +50,8 @@ mod tests {
     }
 
     #[test]
-    fn five_sections_cover_all_required_categories() {
-        assert_eq!(ThemeEditorSection::ALL.len(), 5);
+    fn six_sections_cover_all_required_categories() {
+        assert_eq!(ThemeEditorSection::ALL.len(), 6);
         assert_eq!(
             ThemeEditorSection::ALL,
             [
@@ -55,6 +59,7 @@ mod tests {
                 ThemeEditorSection::BorderAndShadow,
                 ThemeEditorSection::CornerAndMetrics,
                 ThemeEditorSection::TabActiveStyle,
+                ThemeEditorSection::AccentAndPalette,
                 ThemeEditorSection::ImportExportShare,
             ]
         );
@@ -368,6 +373,61 @@ mod tests {
             ThemeEditorAction::SetSectionGap(SLIDER_SPACING_MAX),
         );
         assert!((c.resolved_metrics().section_gap - SLIDER_SPACING_MAX).abs() < eps);
+
+        let c = check_case(
+            "panel_w.min",
+            ThemeEditorAction::SetPanelWidth(SLIDER_PANEL_WIDTH_MIN),
+        );
+        assert!((c.resolved_metrics().panel_w - SLIDER_PANEL_WIDTH_MIN).abs() < eps);
+        let c = check_case(
+            "panel_w.max",
+            ThemeEditorAction::SetPanelWidth(SLIDER_PANEL_WIDTH_MAX),
+        );
+        assert!((c.resolved_metrics().panel_w - SLIDER_PANEL_WIDTH_MAX).abs() < eps);
+
+        let c = check_case(
+            "dock_w.min",
+            ThemeEditorAction::SetDockWidth(SLIDER_DOCK_WIDTH_MIN),
+        );
+        assert!((c.resolved_metrics().dock_w - SLIDER_DOCK_WIDTH_MIN).abs() < eps);
+        let c = check_case(
+            "dock_w.max",
+            ThemeEditorAction::SetDockWidth(SLIDER_DOCK_WIDTH_MAX),
+        );
+        assert!((c.resolved_metrics().dock_w - SLIDER_DOCK_WIDTH_MAX).abs() < eps);
+
+        let c = check_case(
+            "seg_h.min",
+            ThemeEditorAction::SetSegHeight(SLIDER_SEG_HEIGHT_MIN),
+        );
+        assert!((c.resolved_metrics().seg_h - SLIDER_SEG_HEIGHT_MIN).abs() < eps);
+        let c = check_case(
+            "seg_h.max",
+            ThemeEditorAction::SetSegHeight(SLIDER_SEG_HEIGHT_MAX),
+        );
+        assert!((c.resolved_metrics().seg_h - SLIDER_SEG_HEIGHT_MAX).abs() < eps);
+
+        let c = check_case(
+            "btn_gap.min",
+            ThemeEditorAction::SetBtnGap(SLIDER_SPACING_MIN),
+        );
+        assert!((c.resolved_metrics().btn_gap - SLIDER_SPACING_MIN).abs() < eps);
+        let c = check_case(
+            "btn_gap.max",
+            ThemeEditorAction::SetBtnGap(SLIDER_SPACING_MAX),
+        );
+        assert!((c.resolved_metrics().btn_gap - SLIDER_SPACING_MAX).abs() < eps);
+
+        let c = check_case(
+            "cluster_gap.min",
+            ThemeEditorAction::SetClusterGap(SLIDER_SPACING_MIN),
+        );
+        assert!((c.resolved_metrics().cluster_gap - SLIDER_SPACING_MIN).abs() < eps);
+        let c = check_case(
+            "cluster_gap.max",
+            ThemeEditorAction::SetClusterGap(SLIDER_SPACING_MAX),
+        );
+        assert!((c.resolved_metrics().cluster_gap - SLIDER_SPACING_MAX).abs() < eps);
     }
 
     #[test]
@@ -512,9 +572,34 @@ mod tests {
                 ThemeEditorAction::SetSectionGap(12.0),
                 ThemeEditorAction::SetSectionGap(20.0),
             ),
+            (
+                "panel_w",
+                ThemeEditorAction::SetPanelWidth(280.0),
+                ThemeEditorAction::SetPanelWidth(360.0),
+            ),
+            (
+                "dock_w",
+                ThemeEditorAction::SetDockWidth(260.0),
+                ThemeEditorAction::SetDockWidth(340.0),
+            ),
+            (
+                "seg_h",
+                ThemeEditorAction::SetSegHeight(26.0),
+                ThemeEditorAction::SetSegHeight(36.0),
+            ),
+            (
+                "btn_gap",
+                ThemeEditorAction::SetBtnGap(4.0),
+                ThemeEditorAction::SetBtnGap(10.0),
+            ),
+            (
+                "cluster_gap",
+                ThemeEditorAction::SetClusterGap(6.0),
+                ThemeEditorAction::SetClusterGap(14.0),
+            ),
         ];
 
-        assert_eq!(cases.len(), 14);
+        assert_eq!(cases.len(), 19);
         let mut expected_undo = 0;
         let mut now_ms = 100_u64;
         for (name, first, second) in cases {
@@ -615,6 +700,19 @@ mod tests {
             (zh.slider_ctrl_height, en.slider_ctrl_height),
             (zh.slider_panel_pad, en.slider_panel_pad),
             (zh.slider_section_gap, en.slider_section_gap),
+            (zh.slider_panel_width, en.slider_panel_width),
+            (zh.slider_dock_width, en.slider_dock_width),
+            (zh.slider_seg_height, en.slider_seg_height),
+            (zh.slider_btn_gap, en.slider_btn_gap),
+            (zh.slider_cluster_gap, en.slider_cluster_gap),
+            (zh.accent_color_label, en.accent_color_label),
+            (zh.palette_overrides_heading, en.palette_overrides_heading),
+            (zh.hex_color_placeholder, en.hex_color_placeholder),
+            (zh.btn_apply_color, en.btn_apply_color),
+            (zh.btn_reset_item, en.btn_reset_item),
+            (zh.btn_reset_all_palette, en.btn_reset_all_palette),
+            (zh.color_status_custom, en.color_status_custom),
+            (zh.color_status_default, en.color_status_default),
             (zh.btn_export, en.btn_export),
             (zh.btn_copy_share, en.btn_copy_share),
             (zh.btn_import, en.btn_import),
@@ -635,6 +733,16 @@ mod tests {
             (zh.notice_discarded, en.notice_discarded),
             (zh.notice_applied, en.notice_applied),
             (zh.notice_imported, en.notice_imported),
+            (zh.notice_accent_reset, en.notice_accent_reset),
+            (
+                zh.notice_palette_overrides_cleared,
+                en.notice_palette_overrides_cleared,
+            ),
+            (zh.notice_color_out_of_range, en.notice_color_out_of_range),
+            (
+                zh.notice_palette_reserved_none,
+                en.notice_palette_reserved_none,
+            ),
         ];
 
         for (zh_text, en_text) in pairs {
@@ -689,6 +797,14 @@ mod tests {
             assert!(contains_cjk(zh.tab_active_style_label(tab)));
             assert!(!contains_cjk(en.tab_active_style_label(tab)));
         }
+        for slot in PaletteOverrideSlot::ALL {
+            assert!(contains_cjk(zh.palette_slot_label(slot)));
+            assert!(!contains_cjk(en.palette_slot_label(slot)));
+        }
+        for preset in AccentColorPreset::ALL {
+            assert!(contains_cjk(zh.accent_preset_label(preset)));
+            assert!(!contains_cjk(en.accent_preset_label(preset)));
+        }
         for kind in [ThemeKind::Light, ThemeKind::Dark, ThemeKind::HighContrast] {
             assert!(contains_cjk(zh.host_theme_label(kind)));
             assert!(!contains_cjk(en.host_theme_label(kind)));
@@ -715,6 +831,34 @@ mod tests {
         assert!(!contains_cjk(&en.notice_imported_with_warnings(2)));
         assert!(!contains_cjk(&en.notice_import_invalid_json("bad")));
         assert!(!contains_cjk(&en.notice_import_unsupported_version(9, 1)));
+        assert!(contains_cjk(&zh.notice_accent_updated("#0078D4")));
+        assert!(!contains_cjk(&en.notice_accent_updated("#0078D4")));
+        assert!(contains_cjk(&zh.notice_palette_override_updated(
+            PaletteOverrideSlot::TextPrimary,
+            "#FFFFFF"
+        )));
+        assert!(!contains_cjk(&en.notice_palette_override_updated(
+            PaletteOverrideSlot::TextPrimary,
+            "#FFFFFF"
+        )));
+        assert!(contains_cjk(&zh.notice_palette_override_updated_token(
+            "TEXT_PRIMARY",
+            "#FFFFFF"
+        )));
+        assert!(!contains_cjk(&en.notice_palette_override_updated_token(
+            "TEXT_PRIMARY",
+            "#FFFFFF"
+        )));
+        assert!(contains_cjk(
+            &zh.notice_palette_override_reset("TEXT_PRIMARY")
+        ));
+        assert!(!contains_cjk(
+            &en.notice_palette_override_reset("TEXT_PRIMARY")
+        ));
+        assert!(contains_cjk(&zh.notice_invalid_hex_color("xyz")));
+        assert!(!contains_cjk(&en.notice_invalid_hex_color("xyz")));
+        assert!(contains_cjk(&zh.notice_unknown_palette_token("NOPE")));
+        assert!(!contains_cjk(&en.notice_unknown_palette_token("NOPE")));
     }
 
     #[test]
@@ -829,5 +973,271 @@ mod tests {
         assert_eq!(fallback_notice.tone, ThemeEditorNoticeTone::Warning);
         assert!(fallback_notice.message.contains("剪贴板写入失败"));
         assert!(!rt.app().controller().json_buffer().trim().is_empty());
+    }
+
+    #[test]
+    fn all_six_spacing_presets_roundtrip_and_sync_in_headless_view() {
+        assert_eq!(FloatingSpacingPreset::ALL.len(), 6);
+        let bridge = test_bridge();
+        let mut rt = AppRuntime::new(ThemeEditorApp::new(bridge.clone()), Vec2::new(460.0, 900.0));
+        rt.context_mut().set_theme(ThemeKind::Dark);
+        let _ = rt.frame(1.0 / 60.0);
+
+        let mut observed_insets = Vec::new();
+        for (idx, preset) in FloatingSpacingPreset::ALL.iter().copied().enumerate() {
+            let _ = rt.dispatch(AppEvent::Click {
+                node: view::KEY_SPACING_PRESET_BASE + idx as u64,
+                pos: Vec2::ZERO,
+                count: 1,
+            });
+            let _ = rt.frame(1.0 / 60.0);
+            assert_eq!(rt.app().controller().current_spacing_preset(), preset);
+            assert_eq!(rt.app().controller().draft().metrics.preset, Some(preset));
+            assert_eq!(
+                rt.app().controller().draft().intents.spacing_preset,
+                Some(preset)
+            );
+            observed_insets.push(rt.app().controller().resolved_metrics().edge_inset);
+
+            assert!(
+                rt.application_mut()
+                    .controller_mut()
+                    .handle_action(ThemeEditorAction::ExportJson)
+            );
+            let exported = rt.app().controller().json_buffer().to_owned();
+            let mut roundtrip = ThemeEditorController::new(test_bridge());
+            assert!(roundtrip.import_json(&exported));
+            assert_eq!(roundtrip.current_spacing_preset(), preset);
+            assert!(
+                (roundtrip.resolved_metrics().edge_inset
+                    - rt.app().controller().resolved_metrics().edge_inset)
+                    .abs()
+                    < 1e-4
+            );
+            assert!(rt.context().custom_palettes().is_none());
+        }
+
+        for pair in observed_insets.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "spacing presets should monotonically increase edge_inset: {observed_insets:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn accent_and_palette_overrides_validate_edit_reset_and_trigger_l1_safe_fix() {
+        assert_eq!(
+            parse_hex_srgb("#0078D4"),
+            Ok([0.0, 120.0 / 255.0, 212.0 / 255.0, 1.0])
+        );
+        assert_eq!(
+            parse_hex_srgb("  #0f8  "),
+            Ok([0.0, 1.0, 136.0 / 255.0, 1.0])
+        );
+        assert_eq!(
+            parse_hex_srgb("#11223380"),
+            Ok([17.0 / 255.0, 34.0 / 255.0, 51.0 / 255.0, 128.0 / 255.0])
+        );
+        assert_eq!(parse_hex_srgb(""), Err(ColorParseError::Empty));
+        assert_eq!(parse_hex_srgb("#GGGGGG"), Err(ColorParseError::InvalidHex));
+        assert_eq!(parse_hex_srgb("#12345"), Err(ColorParseError::InvalidHex));
+        assert_eq!(
+            validate_srgb_rgba([1.2, 0.0, 0.0, 1.0]),
+            Err(ColorParseError::OutOfRange)
+        );
+        assert_eq!(
+            validate_srgb_rgba([f32::NAN, 0.0, 0.0, 1.0]),
+            Err(ColorParseError::OutOfRange)
+        );
+        assert_eq!(
+            format_srgb_hex([0.0, 120.0 / 255.0, 212.0 / 255.0, 1.0]),
+            "#0078D4"
+        );
+        assert_eq!(
+            format_srgb_hex([0.0, 120.0 / 255.0, 212.0 / 255.0, 128.0 / 255.0]),
+            "#0078D480"
+        );
+
+        let bridge = test_bridge();
+        let mut controller = ThemeEditorController::new(bridge.clone());
+
+        assert!(!controller.has_accent_override());
+        assert!(
+            !controller.handle_action(ThemeEditorAction::ApplyAccentHex("not-a-hex".to_owned()))
+        );
+        assert_eq!(
+            controller.notice().map(|n| n.tone),
+            Some(ThemeEditorNoticeTone::Error)
+        );
+        assert!(!controller.has_accent_override());
+
+        assert!(!controller.handle_action(ThemeEditorAction::SetAccentSrgb([1.5, 0.0, 0.0, 1.0])));
+        assert_eq!(
+            controller.notice().map(|n| n.tone),
+            Some(ThemeEditorNoticeTone::Error)
+        );
+
+        assert!(controller.handle_action(ThemeEditorAction::ApplyAccentHex("#D97706".to_owned())));
+        assert!(controller.has_accent_override());
+        assert_eq!(controller.accent_hex_buffer(), "#D97706");
+        assert!(controller.handle_action(ThemeEditorAction::ResetAccent));
+        assert!(!controller.has_accent_override());
+
+        assert!(
+            !controller.handle_action(ThemeEditorAction::SetPaletteOverride {
+                token: "NONE".to_owned(),
+                rgba: [1.0, 1.0, 1.0, 1.0],
+            })
+        );
+        assert_eq!(
+            controller.notice().map(|n| n.tone),
+            Some(ThemeEditorNoticeTone::Error)
+        );
+        assert!(
+            !controller.handle_action(ThemeEditorAction::SetPaletteOverride {
+                token: "UNKNOWN_TOKEN_XYZ".to_owned(),
+                rgba: [1.0, 1.0, 1.0, 1.0],
+            })
+        );
+        assert_eq!(
+            controller.notice().map(|n| n.tone),
+            Some(ThemeEditorNoticeTone::Error)
+        );
+        assert!(
+            !controller.handle_action(ThemeEditorAction::SetPaletteOverride {
+                token: "TEXT_PRIMARY".to_owned(),
+                rgba: [-0.1, 0.2, 0.3, 1.0],
+            })
+        );
+        assert_eq!(
+            controller.notice().map(|n| n.tone),
+            Some(ThemeEditorNoticeTone::Error)
+        );
+
+        assert!(
+            controller.handle_action(ThemeEditorAction::ApplyPaletteOverrideHex {
+                slot: PaletteOverrideSlot::TextPrimary,
+                hex: "#1A1C20".to_owned(),
+            })
+        );
+        assert!(controller.has_palette_override("TEXT_PRIMARY"));
+        assert!(
+            controller
+                .diagnostics()
+                .items
+                .iter()
+                .any(|d| d.code == DIAG_L1_TEXT_CONTRAST),
+            "expected L1 text contrast diagnostic after setting dark TEXT_PRIMARY on dark theme"
+        );
+        let safe_fix = controller
+            .safe_fixes()
+            .into_iter()
+            .find(|fix| {
+                matches!(
+                    fix.action,
+                    ThemeSafeFixAction::RestoreTextPrimaryContrast {
+                        clear_overrides: true,
+                        ..
+                    }
+                )
+            })
+            .expect("expected RestoreTextPrimaryContrast safe fix");
+
+        assert!(controller.handle_action(ThemeEditorAction::ApplySafeFix {
+            code: safe_fix.diagnostic_code,
+            path: safe_fix.path,
+        }));
+        assert!(!controller.has_palette_override("TEXT_PRIMARY"));
+        assert!(
+            !controller
+                .diagnostics()
+                .items
+                .iter()
+                .any(|d| d.code == DIAG_L1_TEXT_CONTRAST),
+            "ApplySafeFix should resolve L1 text contrast diagnostic"
+        );
+
+        assert!(
+            controller.handle_action(ThemeEditorAction::ApplyPaletteOverrideHex {
+                slot: PaletteOverrideSlot::Surface,
+                hex: "#20242B".to_owned(),
+            })
+        );
+        assert!(
+            controller.handle_action(ThemeEditorAction::ApplyPaletteOverrideHex {
+                slot: PaletteOverrideSlot::Outline,
+                hex: "#445566".to_owned(),
+            })
+        );
+        assert!(controller.has_palette_override("SURFACE"));
+        assert!(controller.has_palette_override("OUTLINE"));
+        assert!(
+            controller.handle_action(ThemeEditorAction::ResetPaletteOverride(
+                "SURFACE".to_owned()
+            ))
+        );
+        assert!(!controller.has_palette_override("SURFACE"));
+        assert!(controller.has_palette_override("OUTLINE"));
+        assert!(controller.handle_action(ThemeEditorAction::ResetAllPaletteOverrides));
+        assert!(!controller.has_any_palette_overrides());
+    }
+
+    #[test]
+    fn headless_view_accent_and_palette_inputs_apply_reset_and_keep_safe_theme_isolation() {
+        let bridge = test_bridge();
+        let mut rt = AppRuntime::new(ThemeEditorApp::new(bridge), Vec2::new(460.0, 960.0));
+        rt.context_mut().set_theme(ThemeKind::Dark);
+        let _ = rt.frame(1.0 / 60.0);
+
+        rt.context_mut()
+            .set_text_input_value(view::KEY_ACCENT_HEX_INPUT, "#7C3AED".to_owned());
+        let _ = rt.dispatch(AppEvent::Click {
+            node: view::KEY_ACCENT_APPLY_BTN,
+            pos: Vec2::ZERO,
+            count: 1,
+        });
+        assert!(rt.app().controller().has_accent_override());
+        assert_eq!(rt.app().controller().accent_hex_buffer(), "#7C3AED");
+        assert!(rt.context().custom_palettes().is_none());
+
+        let text_slot = PaletteOverrideSlot::TextPrimary;
+        let input_key = view::KEY_PALETTE_HEX_INPUT_BASE + text_slot.index() as u64;
+        let apply_key = view::KEY_PALETTE_APPLY_BASE + text_slot.index() as u64;
+        let reset_key = view::KEY_PALETTE_RESET_BASE + text_slot.index() as u64;
+
+        rt.context_mut()
+            .set_text_input_value(input_key, "#1A1C20".to_owned());
+        let _ = rt.dispatch(AppEvent::Click {
+            node: apply_key,
+            pos: Vec2::ZERO,
+            count: 1,
+        });
+        assert!(rt.app().controller().has_palette_override("TEXT_PRIMARY"));
+        assert!(
+            rt.app()
+                .controller()
+                .diagnostics()
+                .items
+                .iter()
+                .any(|d| d.code == DIAG_L1_TEXT_CONTRAST)
+        );
+        assert!(rt.context().custom_palettes().is_none());
+
+        let _ = rt.dispatch(AppEvent::Click {
+            node: reset_key,
+            pos: Vec2::ZERO,
+            count: 1,
+        });
+        assert!(!rt.app().controller().has_palette_override("TEXT_PRIMARY"));
+        assert!(rt.context().custom_palettes().is_none());
+
+        let _ = rt.dispatch(AppEvent::Click {
+            node: view::KEY_ACCENT_RESET_BTN,
+            pos: Vec2::ZERO,
+            count: 1,
+        });
+        assert!(!rt.app().controller().has_accent_override());
+        assert!(rt.context().custom_palettes().is_none());
     }
 }

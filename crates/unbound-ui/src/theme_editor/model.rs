@@ -4,21 +4,25 @@ use unbound_app::theme_editor_window::{
     ThemeEditorBridge, ThemeEditorHostEnv, ThemeEditorHostUpdate,
 };
 use unbound_i18n::Locale;
+use unbound_math::Color;
 use unbound_theme::{
     DiagnosticSeverity, FLOATING_BLUR_MAX, FLOATING_BLUR_MIN, FLOATING_BORDER_OPACITY_MAX,
     FLOATING_BORDER_OPACITY_MIN, FLOATING_BORDER_WIDTH_MAX, FLOATING_BORDER_WIDTH_MIN,
     FLOATING_LUMINOSITY_OPACITY_MAX, FLOATING_LUMINOSITY_OPACITY_MIN, FLOATING_MAX_CTRL_HEIGHT,
-    FLOATING_MAX_SPACING, FLOATING_MIN_CTRL_HEIGHT, FLOATING_NOISE_OPACITY_MAX,
+    FLOATING_MAX_DOCK_WIDTH, FLOATING_MAX_PANEL_WIDTH, FLOATING_MAX_SEG_HEIGHT,
+    FLOATING_MAX_SPACING, FLOATING_MIN_CTRL_HEIGHT, FLOATING_MIN_DOCK_WIDTH,
+    FLOATING_MIN_PANEL_WIDTH, FLOATING_MIN_SEG_HEIGHT, FLOATING_NOISE_OPACITY_MAX,
     FLOATING_NOISE_OPACITY_MIN, FLOATING_PANEL_ALPHA_MAX, FLOATING_SATURATION_MAX,
     FLOATING_SATURATION_MIN, FLOATING_SURFACE_OPACITY_MAX, FLOATING_SURFACE_OPACITY_MIN,
     FloatingMetrics, FloatingSpacingPreset, FloatingSurfaceRecipe, FloatingTintPreset,
     SurfaceStyle, TabActiveStyle, ThemeDiagnostics, ThemeDirtyFlags, ThemeEditorSession, ThemeFile,
-    ThemeImportError, ThemeKind, ThemeSafeFix, ThemeSet,
+    ThemeImportError, ThemeKind, ThemeSafeFix, ThemeSet, Token, parse_token_name,
 };
 
 use crate::theme_editor::i18n::{
-    ThemeEditorStrings, host_theme_label_for_locale, preset_label_for_locale,
-    section_title_for_locale, spacing_preset_label_for_locale, surface_style_label_for_locale,
+    ThemeEditorStrings, accent_preset_label_for_locale, host_theme_label_for_locale,
+    palette_slot_label_for_locale, preset_label_for_locale, section_title_for_locale,
+    spacing_preset_label_for_locale, surface_style_label_for_locale,
     tab_active_style_label_for_locale,
 };
 
@@ -43,6 +47,243 @@ pub const SLIDER_SPACING_MIN: f32 = 0.0;
 pub const SLIDER_SPACING_MAX: f32 = FLOATING_MAX_SPACING;
 pub const SLIDER_CTRL_HEIGHT_MIN: f32 = FLOATING_MIN_CTRL_HEIGHT;
 pub const SLIDER_CTRL_HEIGHT_MAX: f32 = FLOATING_MAX_CTRL_HEIGHT;
+pub const SLIDER_PANEL_WIDTH_MIN: f32 = FLOATING_MIN_PANEL_WIDTH;
+pub const SLIDER_PANEL_WIDTH_MAX: f32 = FLOATING_MAX_PANEL_WIDTH;
+pub const SLIDER_DOCK_WIDTH_MIN: f32 = FLOATING_MIN_DOCK_WIDTH;
+pub const SLIDER_DOCK_WIDTH_MAX: f32 = FLOATING_MAX_DOCK_WIDTH;
+pub const SLIDER_SEG_HEIGHT_MIN: f32 = FLOATING_MIN_SEG_HEIGHT;
+pub const SLIDER_SEG_HEIGHT_MAX: f32 = FLOATING_MAX_SEG_HEIGHT;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorParseError {
+    Empty,
+    InvalidHex,
+    OutOfRange,
+}
+
+fn linear_channel_to_srgb(c: f32) -> f32 {
+    let clamped = if c.is_finite() {
+        c.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if clamped <= 0.003_130_8 {
+        clamped * 12.92
+    } else {
+        1.055 * clamped.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+#[must_use]
+pub fn linear_color_to_srgb(color: Color) -> [f32; 4] {
+    [
+        linear_channel_to_srgb(color.r),
+        linear_channel_to_srgb(color.g),
+        linear_channel_to_srgb(color.b),
+        if color.a.is_finite() {
+            color.a.clamp(0.0, 1.0)
+        } else {
+            1.0
+        },
+    ]
+}
+
+pub fn validate_srgb_rgba(rgba: [f32; 4]) -> Result<[f32; 4], ColorParseError> {
+    for channel in rgba {
+        if !channel.is_finite() || !(0.0..=1.0).contains(&channel) {
+            return Err(ColorParseError::OutOfRange);
+        }
+    }
+    Ok(rgba)
+}
+
+pub fn parse_hex_srgb(input: &str) -> Result<[f32; 4], ColorParseError> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(ColorParseError::Empty);
+    }
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if !hex.is_ascii() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ColorParseError::InvalidHex);
+    }
+    let hex_nibble = |ch: u8| -> Result<u8, ColorParseError> {
+        match ch {
+            b'0'..=b'9' => Ok(ch - b'0'),
+            b'a'..=b'f' => Ok(ch - b'a' + 10),
+            b'A'..=b'F' => Ok(ch - b'A' + 10),
+            _ => Err(ColorParseError::InvalidHex),
+        }
+    };
+    let parse_nibble = |ch: u8| -> Result<u8, ColorParseError> { Ok(hex_nibble(ch)? * 17) };
+    let parse_byte = |hi: u8, lo: u8| -> Result<u8, ColorParseError> {
+        Ok((hex_nibble(hi)? << 4) | hex_nibble(lo)?)
+    };
+
+    let bytes = hex.as_bytes();
+    let (r, g, b, a) = match bytes.len() {
+        3 => (
+            parse_nibble(bytes[0])?,
+            parse_nibble(bytes[1])?,
+            parse_nibble(bytes[2])?,
+            255_u8,
+        ),
+        4 => (
+            parse_nibble(bytes[0])?,
+            parse_nibble(bytes[1])?,
+            parse_nibble(bytes[2])?,
+            parse_nibble(bytes[3])?,
+        ),
+        6 => (
+            parse_byte(bytes[0], bytes[1])?,
+            parse_byte(bytes[2], bytes[3])?,
+            parse_byte(bytes[4], bytes[5])?,
+            255_u8,
+        ),
+        8 => (
+            parse_byte(bytes[0], bytes[1])?,
+            parse_byte(bytes[2], bytes[3])?,
+            parse_byte(bytes[4], bytes[5])?,
+            parse_byte(bytes[6], bytes[7])?,
+        ),
+        _ => return Err(ColorParseError::InvalidHex),
+    };
+
+    Ok([
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+        f32::from(a) / 255.0,
+    ])
+}
+
+#[must_use]
+pub fn format_srgb_hex(rgba: [f32; 4]) -> String {
+    let to_u8 = |v: f32| -> u8 {
+        if v.is_finite() {
+            (v.clamp(0.0, 1.0) * 255.0).round() as u8
+        } else {
+            0
+        }
+    };
+    let [r, g, b, a] = [
+        to_u8(rgba[0]),
+        to_u8(rgba[1]),
+        to_u8(rgba[2]),
+        to_u8(rgba[3]),
+    ];
+    if a == 255 {
+        format!("#{r:02X}{g:02X}{b:02X}")
+    } else {
+        format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AccentColorPreset {
+    FluentBlue,
+    Emerald,
+    Amber,
+    Crimson,
+    Violet,
+}
+
+impl AccentColorPreset {
+    pub const ALL: [Self; 5] = [
+        Self::FluentBlue,
+        Self::Emerald,
+        Self::Amber,
+        Self::Crimson,
+        Self::Violet,
+    ];
+
+    #[must_use]
+    pub const fn srgb(self) -> [f32; 4] {
+        match self {
+            Self::FluentBlue => [0.0 / 255.0, 120.0 / 255.0, 212.0 / 255.0, 1.0],
+            Self::Emerald => [16.0 / 255.0, 124.0 / 255.0, 16.0 / 255.0, 1.0],
+            Self::Amber => [217.0 / 255.0, 119.0 / 255.0, 6.0 / 255.0, 1.0],
+            Self::Crimson => [209.0 / 255.0, 52.0 / 255.0, 56.0 / 255.0, 1.0],
+            Self::Violet => [124.0 / 255.0, 58.0 / 255.0, 237.0 / 255.0, 1.0],
+        }
+    }
+
+    #[must_use]
+    pub const fn label_for_locale(self, locale: Locale) -> &'static str {
+        accent_preset_label_for_locale(locale, self)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PaletteOverrideSlot {
+    TextPrimary,
+    TextSecondary,
+    Surface,
+    SurfaceRaised,
+    CanvasBackdrop,
+    FloatingGlassTint,
+    Outline,
+}
+
+impl PaletteOverrideSlot {
+    pub const ALL: [Self; 7] = [
+        Self::TextPrimary,
+        Self::TextSecondary,
+        Self::Surface,
+        Self::SurfaceRaised,
+        Self::CanvasBackdrop,
+        Self::FloatingGlassTint,
+        Self::Outline,
+    ];
+
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::TextPrimary => 0,
+            Self::TextSecondary => 1,
+            Self::Surface => 2,
+            Self::SurfaceRaised => 3,
+            Self::CanvasBackdrop => 4,
+            Self::FloatingGlassTint => 5,
+            Self::Outline => 6,
+        }
+    }
+
+    #[must_use]
+    pub const fn token(self) -> Token {
+        match self {
+            Self::TextPrimary => Token::TEXT_PRIMARY,
+            Self::TextSecondary => Token::TEXT_SECONDARY,
+            Self::Surface => Token::SURFACE,
+            Self::SurfaceRaised => Token::SURFACE_RAISED,
+            Self::CanvasBackdrop => Token::CANVAS_BACKDROP,
+            Self::FloatingGlassTint => Token::FLOATING_GLASS_TINT,
+            Self::Outline => Token::OUTLINE,
+        }
+    }
+
+    #[must_use]
+    pub const fn token_name(self) -> &'static str {
+        match self {
+            Self::TextPrimary => "TEXT_PRIMARY",
+            Self::TextSecondary => "TEXT_SECONDARY",
+            Self::Surface => "SURFACE",
+            Self::SurfaceRaised => "SURFACE_RAISED",
+            Self::CanvasBackdrop => "CANVAS_BACKDROP",
+            Self::FloatingGlassTint => "FLOATING_GLASS_TINT",
+            Self::Outline => "OUTLINE",
+        }
+    }
+
+    #[must_use]
+    pub fn from_token_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|slot| slot.token_name() == name)
+    }
+
+    #[must_use]
+    pub const fn label_for_locale(self, locale: Locale) -> &'static str {
+        palette_slot_label_for_locale(locale, self)
+    }
+}
 
 #[must_use]
 pub fn panel_alpha_delta_max_for_opacity(surface_opacity: f32) -> f32 {
@@ -69,15 +310,17 @@ pub enum ThemeEditorSection {
     BorderAndShadow,
     CornerAndMetrics,
     TabActiveStyle,
+    AccentAndPalette,
     ImportExportShare,
 }
 
 impl ThemeEditorSection {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::SurfaceAndOpacity,
         Self::BorderAndShadow,
         Self::CornerAndMetrics,
         Self::TabActiveStyle,
+        Self::AccentAndPalette,
         Self::ImportExportShare,
     ];
 
@@ -113,7 +356,10 @@ pub enum ThemeEditorAction {
     Redo,
     ToggleKeepHostActivePreview,
     ToggleDiagnosticsDrawer,
-    ApplySafeFix { code: String, path: String },
+    ApplySafeFix {
+        code: String,
+        path: String,
+    },
     ApplyAllSafeFixes,
     SetSurfaceStyle(SurfaceStyle),
     SetSurfaceOpacity(f32),
@@ -131,7 +377,27 @@ pub enum ThemeEditorAction {
     SetCtrlHeight(f32),
     SetPanelPad(f32),
     SetSectionGap(f32),
+    SetPanelWidth(f32),
+    SetDockWidth(f32),
+    SetSegHeight(f32),
+    SetBtnGap(f32),
+    SetClusterGap(f32),
     SetTabActiveStyle(TabActiveStyle),
+    SetAccentSrgb([f32; 4]),
+    ApplyAccentHex(String),
+    ApplyAccentHexFromInput,
+    ResetAccent,
+    SetPaletteOverride {
+        token: String,
+        rgba: [f32; 4],
+    },
+    ApplyPaletteOverrideHex {
+        slot: PaletteOverrideSlot,
+        hex: String,
+    },
+    ApplyPaletteOverrideHexFromInput(PaletteOverrideSlot),
+    ResetPaletteOverride(String),
+    ResetAllPaletteOverrides,
     ExportJson,
     CopyShareJson,
     ImportJsonFromBuffer,
@@ -166,6 +432,11 @@ impl ThemeEditorAction {
                 | Self::SetCtrlHeight(_)
                 | Self::SetPanelPad(_)
                 | Self::SetSectionGap(_)
+                | Self::SetPanelWidth(_)
+                | Self::SetDockWidth(_)
+                | Self::SetSegHeight(_)
+                | Self::SetBtnGap(_)
+                | Self::SetClusterGap(_)
         )
     }
 }
@@ -203,6 +474,8 @@ pub struct ThemeEditorController {
     diagnostics_drawer_open: bool,
     close_confirm_open: bool,
     json_buffer: String,
+    accent_hex_buffer: String,
+    palette_hex_buffers: [String; PaletteOverrideSlot::ALL.len()],
     notice: Option<ThemeEditorNotice>,
     clock_origin: Instant,
 }
@@ -219,7 +492,7 @@ impl ThemeEditorController {
             host_env.resolve_context(),
         );
         let json_buffer = session.export_draft_json().unwrap_or_default();
-        Self {
+        let mut controller = Self {
             bridge,
             session,
             host_env,
@@ -227,9 +500,13 @@ impl ThemeEditorController {
             diagnostics_drawer_open: false,
             close_confirm_open: false,
             json_buffer,
+            accent_hex_buffer: String::new(),
+            palette_hex_buffers: std::array::from_fn(|_| String::new()),
             notice: None,
             clock_origin: Instant::now(),
-        }
+        };
+        controller.sync_color_hex_buffers();
+        controller
     }
 
     pub fn sync_from_bridge(&mut self) -> bool {
@@ -246,6 +523,7 @@ impl ThemeEditorController {
         let _ = self
             .session
             .update_resolve_context(self.host_env.resolve_context());
+        self.sync_color_hex_buffers();
         true
     }
 
@@ -393,6 +671,60 @@ impl ThemeEditorController {
     }
 
     #[must_use]
+    pub fn accent_hex_buffer(&self) -> &str {
+        &self.accent_hex_buffer
+    }
+
+    #[must_use]
+    pub fn palette_hex_buffer(&self, slot: PaletteOverrideSlot) -> &str {
+        &self.palette_hex_buffers[slot.index()]
+    }
+
+    #[must_use]
+    pub fn has_accent_override(&self) -> bool {
+        self.session.draft().intents.accent_srgb.is_some()
+    }
+
+    #[must_use]
+    pub fn resolved_accent_srgb(&self) -> [f32; 4] {
+        self.session.draft().intents.accent_srgb.unwrap_or_else(|| {
+            linear_color_to_srgb(self.session.resolved_draft().palette.color(Token::ACCENT))
+        })
+    }
+
+    #[must_use]
+    pub fn has_palette_override(&self, token_name: &str) -> bool {
+        self.session
+            .draft()
+            .palette_overrides
+            .contains_key(token_name)
+    }
+
+    #[must_use]
+    pub fn has_any_palette_overrides(&self) -> bool {
+        !self.session.draft().palette_overrides.is_empty()
+    }
+
+    #[must_use]
+    pub fn resolved_slot_srgb(&self, slot: PaletteOverrideSlot) -> [f32; 4] {
+        self.session
+            .draft()
+            .palette_overrides
+            .get(slot.token_name())
+            .copied()
+            .unwrap_or_else(|| {
+                linear_color_to_srgb(self.session.resolved_draft().palette.color(slot.token()))
+            })
+    }
+
+    fn sync_color_hex_buffers(&mut self) {
+        self.accent_hex_buffer = format_srgb_hex(self.resolved_accent_srgb());
+        for slot in PaletteOverrideSlot::ALL {
+            self.palette_hex_buffers[slot.index()] = format_srgb_hex(self.resolved_slot_srgb(slot));
+        }
+    }
+
+    #[must_use]
     pub fn notice(&self) -> Option<&ThemeEditorNotice> {
         self.notice.as_ref()
     }
@@ -466,6 +798,7 @@ impl ThemeEditorController {
         match action {
             ThemeEditorAction::SelectPreset(preset) => {
                 let outcome = self.session.reset_to_preset(preset);
+                self.sync_color_hex_buffers();
                 self.publish_draft(outcome.dirty_flags, None);
                 let strings = self.strings();
                 self.set_notice(
@@ -479,6 +812,7 @@ impl ThemeEditorController {
                     return false;
                 }
                 let outcome = self.session.undo();
+                self.sync_color_hex_buffers();
                 self.publish_draft(outcome.dirty_flags, None);
                 true
             }
@@ -487,6 +821,7 @@ impl ThemeEditorController {
                     return false;
                 }
                 let outcome = self.session.redo();
+                self.sync_color_hex_buffers();
                 self.publish_draft(outcome.dirty_flags, None);
                 true
             }
@@ -502,6 +837,7 @@ impl ThemeEditorController {
             ThemeEditorAction::ApplySafeFix { code, path } => {
                 let outcome = self.session.apply_safe_fix(&code, &path);
                 if outcome.changed {
+                    self.sync_color_hex_buffers();
                     self.publish_draft(outcome.dirty_flags, None);
                     let strings = self.strings();
                     self.set_notice(
@@ -514,6 +850,7 @@ impl ThemeEditorController {
             ThemeEditorAction::ApplyAllSafeFixes => {
                 let outcome = self.session.apply_all_safe_fixes();
                 if outcome.changed {
+                    self.sync_color_hex_buffers();
                     self.publish_draft(outcome.dirty_flags, None);
                     let strings = self.strings();
                     self.set_notice(
@@ -644,12 +981,238 @@ impl ThemeEditorController {
                     f.metrics.section_gap = Some(clamped);
                 })
             }
+            ThemeEditorAction::SetPanelWidth(value) => {
+                let clamped =
+                    clamp_slider_value(value, SLIDER_PANEL_WIDTH_MIN, SLIDER_PANEL_WIDTH_MAX);
+                self.edit_slider_coalesced("metrics.panel_w", now_ms, |f| {
+                    f.metrics.panel_w = Some(clamped);
+                })
+            }
+            ThemeEditorAction::SetDockWidth(value) => {
+                let clamped =
+                    clamp_slider_value(value, SLIDER_DOCK_WIDTH_MIN, SLIDER_DOCK_WIDTH_MAX);
+                self.edit_slider_coalesced("metrics.dock_w", now_ms, |f| {
+                    f.metrics.dock_w = Some(clamped);
+                })
+            }
+            ThemeEditorAction::SetSegHeight(value) => {
+                let clamped =
+                    clamp_slider_value(value, SLIDER_SEG_HEIGHT_MIN, SLIDER_SEG_HEIGHT_MAX);
+                self.edit_slider_coalesced("metrics.seg_h", now_ms, |f| {
+                    f.metrics.seg_h = Some(clamped);
+                })
+            }
+            ThemeEditorAction::SetBtnGap(value) => {
+                let clamped = clamp_slider_value(value, SLIDER_SPACING_MIN, SLIDER_SPACING_MAX);
+                self.edit_slider_coalesced("metrics.btn_gap", now_ms, |f| {
+                    f.metrics.btn_gap = Some(clamped);
+                })
+            }
+            ThemeEditorAction::SetClusterGap(value) => {
+                let clamped = clamp_slider_value(value, SLIDER_SPACING_MIN, SLIDER_SPACING_MAX);
+                self.edit_slider_coalesced("metrics.cluster_gap", now_ms, |f| {
+                    f.metrics.cluster_gap = Some(clamped);
+                })
+            }
             ThemeEditorAction::SetTabActiveStyle(style) => {
                 let outcome = self.session.edit_draft(|f| {
                     f.intents.tab_active_style = Some(style);
                     f.overlays.tab_active_style = Some(style);
                 });
                 self.publish_draft(outcome.dirty_flags, None);
+                outcome.changed
+            }
+            ThemeEditorAction::SetAccentSrgb(rgba) => {
+                let strings = self.strings();
+                let valid = match validate_srgb_rgba(rgba) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        self.set_notice(
+                            ThemeEditorNoticeTone::Error,
+                            strings.notice_color_out_of_range.to_owned(),
+                        );
+                        return false;
+                    }
+                };
+                let outcome = self.session.edit_draft(|f| {
+                    f.intents.accent_srgb = Some(valid);
+                });
+                self.sync_color_hex_buffers();
+                if outcome.changed {
+                    self.publish_draft(outcome.dirty_flags, None);
+                    self.set_notice(
+                        ThemeEditorNoticeTone::Success,
+                        strings.notice_accent_updated(&format_srgb_hex(valid)),
+                    );
+                }
+                outcome.changed
+            }
+            ThemeEditorAction::ApplyAccentHex(hex) => {
+                let strings = self.strings();
+                let rgba = match parse_hex_srgb(&hex) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        self.set_notice(
+                            ThemeEditorNoticeTone::Error,
+                            strings.notice_invalid_hex_color(hex.trim()),
+                        );
+                        return false;
+                    }
+                };
+                let outcome = self.session.edit_draft(|f| {
+                    f.intents.accent_srgb = Some(rgba);
+                });
+                self.sync_color_hex_buffers();
+                if outcome.changed {
+                    self.publish_draft(outcome.dirty_flags, None);
+                }
+                self.set_notice(
+                    ThemeEditorNoticeTone::Success,
+                    strings.notice_accent_updated(&format_srgb_hex(rgba)),
+                );
+                outcome.changed
+            }
+            ThemeEditorAction::ApplyAccentHexFromInput => {
+                let hex = self.accent_hex_buffer.clone();
+                self.handle_action_at(ThemeEditorAction::ApplyAccentHex(hex), now_ms)
+            }
+            ThemeEditorAction::ResetAccent => {
+                if self.session.draft().intents.accent_srgb.is_none() {
+                    return false;
+                }
+                let outcome = self.session.edit_draft(|f| {
+                    f.intents.accent_srgb = None;
+                });
+                self.sync_color_hex_buffers();
+                if outcome.changed {
+                    self.publish_draft(outcome.dirty_flags, None);
+                    let strings = self.strings();
+                    self.set_notice(
+                        ThemeEditorNoticeTone::Info,
+                        strings.notice_accent_reset.to_owned(),
+                    );
+                }
+                outcome.changed
+            }
+            ThemeEditorAction::SetPaletteOverride { token, rgba } => {
+                let strings = self.strings();
+                let token_trimmed = token.trim();
+                match parse_token_name(token_trimmed) {
+                    Some(Token::NONE) => {
+                        self.set_notice(
+                            ThemeEditorNoticeTone::Error,
+                            strings.notice_palette_reserved_none.to_owned(),
+                        );
+                        return false;
+                    }
+                    None => {
+                        self.set_notice(
+                            ThemeEditorNoticeTone::Error,
+                            strings.notice_unknown_palette_token(token_trimmed),
+                        );
+                        return false;
+                    }
+                    Some(_) => {}
+                }
+                let valid = match validate_srgb_rgba(rgba) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        self.set_notice(
+                            ThemeEditorNoticeTone::Error,
+                            strings.notice_color_out_of_range.to_owned(),
+                        );
+                        return false;
+                    }
+                };
+                let token_key = token_trimmed.to_owned();
+                let outcome = self.session.edit_draft(|f| {
+                    f.palette_overrides.insert(token_key.clone(), valid);
+                });
+                self.sync_color_hex_buffers();
+                if outcome.changed {
+                    self.publish_draft(outcome.dirty_flags, None);
+                    let hex = format_srgb_hex(valid);
+                    let msg = match PaletteOverrideSlot::from_token_name(&token_key) {
+                        Some(slot) => strings.notice_palette_override_updated(slot, &hex),
+                        None => strings.notice_palette_override_updated_token(&token_key, &hex),
+                    };
+                    self.set_notice(ThemeEditorNoticeTone::Success, msg);
+                }
+                outcome.changed
+            }
+            ThemeEditorAction::ApplyPaletteOverrideHex { slot, hex } => {
+                let strings = self.strings();
+                let rgba = match parse_hex_srgb(&hex) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        self.set_notice(
+                            ThemeEditorNoticeTone::Error,
+                            strings.notice_invalid_hex_color(hex.trim()),
+                        );
+                        return false;
+                    }
+                };
+                let outcome = self.session.edit_draft(|f| {
+                    f.palette_overrides
+                        .insert(slot.token_name().to_owned(), rgba);
+                });
+                self.sync_color_hex_buffers();
+                if outcome.changed {
+                    self.publish_draft(outcome.dirty_flags, None);
+                }
+                self.set_notice(
+                    ThemeEditorNoticeTone::Success,
+                    strings.notice_palette_override_updated(slot, &format_srgb_hex(rgba)),
+                );
+                outcome.changed
+            }
+            ThemeEditorAction::ApplyPaletteOverrideHexFromInput(slot) => {
+                let hex = self.palette_hex_buffers[slot.index()].clone();
+                self.handle_action_at(
+                    ThemeEditorAction::ApplyPaletteOverrideHex { slot, hex },
+                    now_ms,
+                )
+            }
+            ThemeEditorAction::ResetPaletteOverride(token) => {
+                let token_trimmed = token.trim();
+                if !self
+                    .session
+                    .draft()
+                    .palette_overrides
+                    .contains_key(token_trimmed)
+                {
+                    return false;
+                }
+                let outcome = self.session.edit_draft(|f| {
+                    f.palette_overrides.remove(token_trimmed);
+                });
+                self.sync_color_hex_buffers();
+                if outcome.changed {
+                    self.publish_draft(outcome.dirty_flags, None);
+                    let strings = self.strings();
+                    self.set_notice(
+                        ThemeEditorNoticeTone::Info,
+                        strings.notice_palette_override_reset(token_trimmed),
+                    );
+                }
+                outcome.changed
+            }
+            ThemeEditorAction::ResetAllPaletteOverrides => {
+                if self.session.draft().palette_overrides.is_empty() {
+                    return false;
+                }
+                let outcome = self.session.edit_draft(|f| {
+                    f.palette_overrides.clear();
+                });
+                self.sync_color_hex_buffers();
+                if outcome.changed {
+                    self.publish_draft(outcome.dirty_flags, None);
+                    let strings = self.strings();
+                    self.set_notice(
+                        ThemeEditorNoticeTone::Info,
+                        strings.notice_palette_overrides_cleared.to_owned(),
+                    );
+                }
                 outcome.changed
             }
             ThemeEditorAction::ExportJson => {
@@ -705,6 +1268,7 @@ impl ThemeEditorController {
             }
             ThemeEditorAction::ResetToSafeDefault => {
                 let outcome = self.session.reset_to_safe_default();
+                self.sync_color_hex_buffers();
                 self.publish_draft(outcome.dirty_flags, None);
                 let strings = self.strings();
                 self.set_notice(
@@ -715,6 +1279,7 @@ impl ThemeEditorController {
             }
             ThemeEditorAction::Discard => {
                 let outcome = self.session.discard();
+                self.sync_color_hex_buffers();
                 self.publish_draft(outcome.dirty_flags, None);
                 self.close_confirm_open = false;
                 let strings = self.strings();
@@ -807,6 +1372,7 @@ impl ThemeEditorController {
         let strings = self.strings();
         match self.session.import_json_str(json) {
             Ok(imported) => {
+                self.sync_color_hex_buffers();
                 self.publish_draft(imported.edit.dirty_flags, None);
                 if let Ok(pretty) = self.session.export_draft_json() {
                     self.json_buffer = pretty;

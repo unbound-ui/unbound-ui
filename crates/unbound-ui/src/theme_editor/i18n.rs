@@ -4,7 +4,7 @@ use unbound_theme::{
     ThemeSafeFix, ThemeSafeFixAction,
 };
 
-use crate::theme_editor::model::ThemeEditorSection;
+use crate::theme_editor::model::{AccentColorPreset, PaletteOverrideSlot, ThemeEditorSection};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThemeEditorStrings {
@@ -38,6 +38,19 @@ pub struct ThemeEditorStrings {
     pub slider_ctrl_height: &'static str,
     pub slider_panel_pad: &'static str,
     pub slider_section_gap: &'static str,
+    pub slider_panel_width: &'static str,
+    pub slider_dock_width: &'static str,
+    pub slider_seg_height: &'static str,
+    pub slider_btn_gap: &'static str,
+    pub slider_cluster_gap: &'static str,
+    pub accent_color_label: &'static str,
+    pub palette_overrides_heading: &'static str,
+    pub hex_color_placeholder: &'static str,
+    pub btn_apply_color: &'static str,
+    pub btn_reset_item: &'static str,
+    pub btn_reset_all_palette: &'static str,
+    pub color_status_custom: &'static str,
+    pub color_status_default: &'static str,
     pub preview_tabs: [&'static str; 3],
     pub btn_export: &'static str,
     pub btn_copy_share: &'static str,
@@ -56,6 +69,10 @@ pub struct ThemeEditorStrings {
     pub notice_discarded: &'static str,
     pub notice_applied: &'static str,
     pub notice_imported: &'static str,
+    pub notice_accent_reset: &'static str,
+    pub notice_palette_overrides_cleared: &'static str,
+    pub notice_color_out_of_range: &'static str,
+    pub notice_palette_reserved_none: &'static str,
 }
 
 impl ThemeEditorStrings {
@@ -90,6 +107,19 @@ impl ThemeEditorStrings {
         slider_ctrl_height: "控件高度",
         slider_panel_pad: "面板内边距",
         slider_section_gap: "分区间距",
+        slider_panel_width: "面板宽度",
+        slider_dock_width: "停靠栏宽度",
+        slider_seg_height: "分段控件高度",
+        slider_btn_gap: "按钮间距",
+        slider_cluster_gap: "控件组间距",
+        accent_color_label: "强调色 (Accent)",
+        palette_overrides_heading: "核心语义色板覆盖",
+        hex_color_placeholder: "例如 #0078D4 或 #0078D4FF",
+        btn_apply_color: "应用",
+        btn_reset_item: "复位",
+        btn_reset_all_palette: "重置全部色板覆盖",
+        color_status_custom: "已自定义",
+        color_status_default: "默认",
         preview_tabs: ["概览", "属性", "样式"],
         btn_export: "导出配置",
         btn_copy_share: "复制分享",
@@ -108,6 +138,10 @@ impl ThemeEditorStrings {
         notice_discarded: "已放弃未保存更改",
         notice_applied: "主题更改已保存并应用",
         notice_imported: "已导入主题配置",
+        notice_accent_reset: "已复位强调色为默认值",
+        notice_palette_overrides_cleared: "已重置全部语义色板覆盖",
+        notice_color_out_of_range: "颜色通道数值无效（需在 0.0..=1.0 有限范围内）",
+        notice_palette_reserved_none: "NONE 为保留透明令牌，不可覆盖",
     };
 
     pub const EN_US: Self = Self {
@@ -141,6 +175,19 @@ impl ThemeEditorStrings {
         slider_ctrl_height: "Control Height",
         slider_panel_pad: "Panel Padding",
         slider_section_gap: "Section Gap",
+        slider_panel_width: "Panel Width",
+        slider_dock_width: "Dock Width",
+        slider_seg_height: "Segmented Height",
+        slider_btn_gap: "Button Gap",
+        slider_cluster_gap: "Cluster Gap",
+        accent_color_label: "Accent Color",
+        palette_overrides_heading: "Core Semantic Palette Overrides",
+        hex_color_placeholder: "e.g. #0078D4 or #0078D4FF",
+        btn_apply_color: "Apply",
+        btn_reset_item: "Reset",
+        btn_reset_all_palette: "Reset All Palette Overrides",
+        color_status_custom: "Custom",
+        color_status_default: "Default",
         preview_tabs: ["Overview", "Properties", "Style"],
         btn_export: "Export Config",
         btn_copy_share: "Copy Share",
@@ -159,6 +206,10 @@ impl ThemeEditorStrings {
         notice_discarded: "Discarded unsaved changes",
         notice_applied: "Theme changes saved and applied",
         notice_imported: "Theme configuration imported",
+        notice_accent_reset: "Accent color reset to default",
+        notice_palette_overrides_cleared: "Cleared all palette overrides",
+        notice_color_out_of_range: "Invalid color channels (expected finite values in 0.0..=1.0)",
+        notice_palette_reserved_none: "NONE is a reserved transparent token and cannot be overridden",
     };
 
     #[must_use]
@@ -198,6 +249,71 @@ impl ThemeEditorStrings {
     #[must_use]
     pub const fn tab_active_style_label(&self, style: TabActiveStyle) -> &'static str {
         tab_active_style_label_for_locale(self.locale, style)
+    }
+
+    #[must_use]
+    pub const fn palette_slot_label(&self, slot: PaletteOverrideSlot) -> &'static str {
+        palette_slot_label_for_locale(self.locale, slot)
+    }
+
+    #[must_use]
+    pub const fn accent_preset_label(&self, preset: AccentColorPreset) -> &'static str {
+        accent_preset_label_for_locale(self.locale, preset)
+    }
+
+    #[must_use]
+    pub fn notice_accent_updated(&self, hex: &str) -> String {
+        if self.locale.is_zh() {
+            format!("已更新强调色：{hex}")
+        } else {
+            format!("Updated accent color: {hex}")
+        }
+    }
+
+    #[must_use]
+    pub fn notice_palette_override_updated(&self, slot: PaletteOverrideSlot, hex: &str) -> String {
+        let label = self.palette_slot_label(slot);
+        if self.locale.is_zh() {
+            format!("已更新{label}颜色：{hex}")
+        } else {
+            format!("Updated {label} color: {hex}")
+        }
+    }
+
+    #[must_use]
+    pub fn notice_palette_override_updated_token(&self, token: &str, hex: &str) -> String {
+        if self.locale.is_zh() {
+            format!("已更新色板令牌 {token}：{hex}")
+        } else {
+            format!("Updated palette token {token}: {hex}")
+        }
+    }
+
+    #[must_use]
+    pub fn notice_palette_override_reset(&self, token: &str) -> String {
+        if self.locale.is_zh() {
+            format!("已复位色板覆盖：{token}")
+        } else {
+            format!("Reset palette override: {token}")
+        }
+    }
+
+    #[must_use]
+    pub fn notice_invalid_hex_color(&self, input: &str) -> String {
+        if self.locale.is_zh() {
+            format!("颜色格式无效（需为 #RGB/#RGBA/#RRGGBB/#RRGGBBAA）：{input}")
+        } else {
+            format!("Invalid hex color (expected #RGB/#RGBA/#RRGGBB/#RRGGBBAA): {input}")
+        }
+    }
+
+    #[must_use]
+    pub fn notice_unknown_palette_token(&self, token: &str) -> String {
+        if self.locale.is_zh() {
+            format!("未知的语义色板令牌：{token}")
+        } else {
+            format!("Unknown semantic palette token: {token}")
+        }
     }
 
     #[must_use]
@@ -377,6 +493,7 @@ pub const fn section_title_for_locale(locale: Locale, section: ThemeEditorSectio
             ThemeEditorSection::BorderAndShadow => "描边与阴影",
             ThemeEditorSection::CornerAndMetrics => "圆角与语义尺寸",
             ThemeEditorSection::TabActiveStyle => "标签页选中样式",
+            ThemeEditorSection::AccentAndPalette => "强调色与语义调色板",
             ThemeEditorSection::ImportExportShare => "导入、导出与分享",
         }
     } else {
@@ -385,6 +502,7 @@ pub const fn section_title_for_locale(locale: Locale, section: ThemeEditorSectio
             ThemeEditorSection::BorderAndShadow => "Border & Shadow",
             ThemeEditorSection::CornerAndMetrics => "Corners & Semantic Metrics",
             ThemeEditorSection::TabActiveStyle => "Active Tab Style",
+            ThemeEditorSection::AccentAndPalette => "Accent & Semantic Palette",
             ThemeEditorSection::ImportExportShare => "Import, Export & Share",
         }
     }
@@ -491,6 +609,58 @@ pub const fn tab_active_style_label_for_locale(
             TabActiveStyle::AdaptiveMonochrome => "Adaptive Monochrome",
             TabActiveStyle::TranslucentAccentBorder => "Translucent Accent Border",
             TabActiveStyle::SolidAccent => "Solid Accent",
+        }
+    }
+}
+
+#[must_use]
+pub const fn palette_slot_label_for_locale(
+    locale: Locale,
+    slot: PaletteOverrideSlot,
+) -> &'static str {
+    if locale.is_zh() {
+        match slot {
+            PaletteOverrideSlot::TextPrimary => "主文本",
+            PaletteOverrideSlot::TextSecondary => "辅助文本",
+            PaletteOverrideSlot::Surface => "主表面",
+            PaletteOverrideSlot::SurfaceRaised => "抬升表面",
+            PaletteOverrideSlot::CanvasBackdrop => "画布背景",
+            PaletteOverrideSlot::FloatingGlassTint => "浮层玻璃底色",
+            PaletteOverrideSlot::Outline => "轮廓描边",
+        }
+    } else {
+        match slot {
+            PaletteOverrideSlot::TextPrimary => "Primary Text",
+            PaletteOverrideSlot::TextSecondary => "Secondary Text",
+            PaletteOverrideSlot::Surface => "Surface",
+            PaletteOverrideSlot::SurfaceRaised => "Raised Surface",
+            PaletteOverrideSlot::CanvasBackdrop => "Canvas Backdrop",
+            PaletteOverrideSlot::FloatingGlassTint => "Floating Glass Tint",
+            PaletteOverrideSlot::Outline => "Outline Border",
+        }
+    }
+}
+
+#[must_use]
+pub const fn accent_preset_label_for_locale(
+    locale: Locale,
+    preset: AccentColorPreset,
+) -> &'static str {
+    if locale.is_zh() {
+        match preset {
+            AccentColorPreset::FluentBlue => "流光蓝",
+            AccentColorPreset::Emerald => "翠绿",
+            AccentColorPreset::Amber => "琥珀",
+            AccentColorPreset::Crimson => "绯红",
+            AccentColorPreset::Violet => "紫罗兰",
+        }
+    } else {
+        match preset {
+            AccentColorPreset::FluentBlue => "Fluent Blue",
+            AccentColorPreset::Emerald => "Emerald",
+            AccentColorPreset::Amber => "Amber",
+            AccentColorPreset::Crimson => "Crimson",
+            AccentColorPreset::Violet => "Violet",
         }
     }
 }
