@@ -326,19 +326,88 @@ impl AppContext {
     }
 
     #[must_use]
-    pub fn widget_style(
+    pub fn resolved_surface(
         &self,
-        kind: unbound_widgets::WidgetStyleKind,
-    ) -> unbound_widgets::StylePatch {
-        self.widget_style_defaults
+        role: unbound_theme::SurfaceRole,
+    ) -> unbound_theme::ResolvedSurface {
+        let base = if let Some(resolved) = &self.resolved_theme {
+            resolved.surface_for(role)
+        } else {
+            unbound_theme::ResolvedSurface::resolve(
+                self.theme,
+                self.surface_style,
+                role,
+                self.transparency_enabled,
+            )
+        };
+        let a11y = unbound_theme::AccessibilityContext::new(self.theme, self.transparency_enabled);
+        if a11y.forces_solid() {
+            base.apply_a11y_degradation(self.theme, self.transparency_enabled)
+        } else {
+            base
+        }
+    }
+
+    #[must_use]
+    pub fn resolved_surfaces(&self) -> unbound_theme::ResolvedSurfaces {
+        unbound_theme::ResolvedSurfaces {
+            card: self.resolved_surface(unbound_theme::SurfaceRole::Card),
+            panel: self.resolved_surface(unbound_theme::SurfaceRole::Panel),
+            overlay: self.resolved_surface(unbound_theme::SurfaceRole::Overlay),
+            dialog: self.resolved_surface(unbound_theme::SurfaceRole::Dialog),
+        }
+    }
+
+    #[must_use]
+    pub fn resolved_density(&self) -> unbound_theme::ResolvedDensity {
+        if let Some(resolved) = &self.resolved_theme {
+            return resolved.density;
+        }
+        unbound_theme::ResolvedDensity::default()
+    }
+
+    #[must_use]
+    pub fn theme_widget_style(
+        &self,
+        kind: unbound_theme::ThemeWidgetKind,
+    ) -> unbound_theme::ResolvedWidgetStylePatch {
+        self.resolved_theme
             .as_ref()
-            .map_or(unbound_widgets::StylePatch::EMPTY, |defaults| {
-                defaults.get(kind)
+            .map_or(unbound_theme::ResolvedWidgetStylePatch::EMPTY, |resolved| {
+                resolved.widget_style(kind)
             })
     }
 
     #[must_use]
+    pub fn widget_style(
+        &self,
+        kind: unbound_widgets::WidgetStyleKind,
+    ) -> unbound_widgets::StylePatch {
+        let defaults_patch = self
+            .widget_style_defaults
+            .as_ref()
+            .map_or(unbound_widgets::StylePatch::EMPTY, |defaults| {
+                defaults.get(kind)
+            });
+        let Some(resolved) = &self.resolved_theme else {
+            return defaults_patch;
+        };
+        let theme_patch =
+            resolved_widget_patch_to_style_patch(resolved.widget_style(widget_kind_to_theme(kind)));
+        if theme_patch.is_empty() {
+            defaults_patch
+        } else {
+            theme_patch.merge(defaults_patch)
+        }
+    }
+
+    #[must_use]
     pub fn density_metrics(&self) -> unbound_theme::SectionDensity {
+        if let Some(resolved) = &self.resolved_theme
+            && resolved.density != unbound_theme::ResolvedDensity::default()
+        {
+            return resolved.density.section_density;
+        }
         match self.floating_metrics().preset {
             unbound_theme::FloatingSpacingPreset::UltraCompact
             | unbound_theme::FloatingSpacingPreset::Compact => {
@@ -354,6 +423,60 @@ impl AppContext {
             }
         }
     }
+}
+
+const fn widget_kind_to_theme(
+    kind: unbound_widgets::WidgetStyleKind,
+) -> unbound_theme::ThemeWidgetKind {
+    match kind {
+        unbound_widgets::WidgetStyleKind::Button => unbound_theme::ThemeWidgetKind::Button,
+        unbound_widgets::WidgetStyleKind::Checkbox => unbound_theme::ThemeWidgetKind::Checkbox,
+        unbound_widgets::WidgetStyleKind::Switch => unbound_theme::ThemeWidgetKind::Switch,
+        unbound_widgets::WidgetStyleKind::Radio => unbound_theme::ThemeWidgetKind::Radio,
+        unbound_widgets::WidgetStyleKind::Segmented => unbound_theme::ThemeWidgetKind::Segmented,
+        unbound_widgets::WidgetStyleKind::Progress => unbound_theme::ThemeWidgetKind::Progress,
+        unbound_widgets::WidgetStyleKind::Card => unbound_theme::ThemeWidgetKind::Card,
+        unbound_widgets::WidgetStyleKind::TextInput => unbound_theme::ThemeWidgetKind::TextInput,
+        unbound_widgets::WidgetStyleKind::Tabs => unbound_theme::ThemeWidgetKind::Tabs,
+        unbound_widgets::WidgetStyleKind::FloatingPanel => {
+            unbound_theme::ThemeWidgetKind::FloatingPanel
+        }
+        unbound_widgets::WidgetStyleKind::CanvasToolbar => {
+            unbound_theme::ThemeWidgetKind::CanvasToolbar
+        }
+    }
+}
+
+const fn resolved_widget_patch_to_style_patch(
+    patch: unbound_theme::ResolvedWidgetStylePatch,
+) -> unbound_widgets::StylePatch {
+    unbound_widgets::StylePatch {
+        bg: patch.bg,
+        bg_hover: patch.bg_hover,
+        bg_pressed: patch.bg_pressed,
+        bg_disabled: patch.bg_disabled,
+        bg_checked: patch.bg_checked,
+        fg: patch.fg,
+        fg_hover: patch.fg_hover,
+        fg_disabled: patch.fg_disabled,
+        border: patch.border,
+        border_hover: patch.border_hover,
+        border_disabled: patch.border_disabled,
+        border_selected: patch.border_selected,
+        accent: patch.accent,
+        track: patch.track,
+        thumb: patch.thumb,
+        thumb_on: patch.thumb_on,
+        thumb_disabled: patch.thumb_disabled,
+        focus_ring: patch.focus_ring,
+        radius: patch.radius,
+        border_width: patch.border_width,
+        padding_x: patch.padding_x,
+        padding_y: patch.padding_y,
+        height: patch.height,
+        size: patch.size,
+    }
+    .sanitized()
 }
 
 impl core::fmt::Debug for AppContext {
@@ -375,5 +498,170 @@ impl core::fmt::Debug for AppContext {
             .field("time", &self.time)
             .field("widget_state", &self.widget_state)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unbound_theme::{
+        AccessibilityContext, CornerContext, ResolvedDensity, SurfaceRole, SurfaceStyle,
+        ThemeDensityPatch, ThemeDensityPreset, ThemeFile, ThemeMeta, ThemeResolveContext, ThemeSet,
+        ThemeSurfacePatch, ThemeWidgetKind, ThemeWidgetStylePatch, Token, resolve_theme_file,
+    };
+
+    fn dark_resolve_ctx() -> ThemeResolveContext {
+        ThemeResolveContext::new(
+            AccessibilityContext::new(ThemeKind::Dark, true),
+            CornerContext::default(),
+            1.0,
+        )
+    }
+
+    #[test]
+    fn app_context_consumes_generalized_surfaces_widgets_and_density_ssot() {
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        assert_eq!(ctx.resolved_density(), ResolvedDensity::default());
+        assert_eq!(
+            ctx.theme_widget_style(ThemeWidgetKind::Dialog),
+            unbound_theme::ResolvedWidgetStylePatch::EMPTY
+        );
+
+        ctx.set_widget_style_defaults(Arc::new(
+            unbound_widgets::WidgetStyleDefaults::new().with_button(
+                unbound_widgets::StylePatch::new()
+                    .with_bg(Token::custom(2))
+                    .with_padding_x(14.0),
+            ),
+        ));
+
+        let mut file = ThemeFile::new(ThemeMeta::new("m3-t3-ssot", "M3-T3 SSOT"));
+        file.surfaces.card = Some(ThemeSurfacePatch {
+            surface_style: Some(SurfaceStyle::Solid),
+            border_width: Some(1.5),
+            ..ThemeSurfacePatch::default()
+        });
+        file.surfaces.dialog = Some(ThemeSurfacePatch {
+            surface_style: Some(SurfaceStyle::Flat),
+            border_width: Some(2.0),
+            ..ThemeSurfacePatch::default()
+        });
+        file.surfaces.panel = Some(ThemeSurfacePatch {
+            surface_style: Some(SurfaceStyle::Translucent),
+            surface_opacity: Some(0.82),
+            ..ThemeSurfacePatch::default()
+        });
+        file.widgets.insert(
+            "button".to_owned(),
+            ThemeWidgetStylePatch {
+                bg: Some("ACCENT".to_owned()),
+                radius: Some(10.0),
+                ..ThemeWidgetStylePatch::default()
+            },
+        );
+        file.widgets.insert(
+            "dialog".to_owned(),
+            ThemeWidgetStylePatch {
+                bg: Some("SURFACE_RAISED".to_owned()),
+                radius: Some(14.0),
+                ..ThemeWidgetStylePatch::default()
+            },
+        );
+        file.widgets.insert(
+            "slider".to_owned(),
+            ThemeWidgetStylePatch {
+                track: Some("OUTLINE".to_owned()),
+                thumb: Some("ACCENT".to_owned()),
+                height: Some(24.0),
+                ..ThemeWidgetStylePatch::default()
+            },
+        );
+        file.density = ThemeDensityPatch {
+            preset: Some(ThemeDensityPreset::Comfortable),
+            control_height: Some(38.0),
+            card_padding: Some(22.0),
+            ..ThemeDensityPatch::default()
+        };
+
+        let (resolved, _) = resolve_theme_file(&file, &ThemeSet::default_set(), dark_resolve_ctx());
+        let _ = ctx.take_pending_dirty_flags();
+        ctx.set_resolved_theme(Arc::new(resolved.clone()));
+
+        let dirty = ctx.take_pending_dirty_flags();
+        assert!(dirty.contains(crate::DirtyFlags::THEME_LUT));
+        assert!(dirty.contains(crate::DirtyFlags::CHROME_PAINT));
+        assert!(!dirty.contains(crate::DirtyFlags::LAYOUT));
+
+        let surfaces = ctx.resolved_surfaces();
+        assert_eq!(surfaces.card, resolved.surfaces.card);
+        assert_eq!(surfaces.panel, resolved.surfaces.panel);
+        assert_eq!(surfaces.overlay, resolved.surfaces.overlay);
+        assert_eq!(surfaces.dialog, resolved.surfaces.dialog);
+        assert_eq!(ctx.resolved_surface(SurfaceRole::Card).border_width, 1.5);
+        assert_eq!(
+            ctx.resolved_surface(SurfaceRole::Dialog).effective_style,
+            SurfaceStyle::Flat
+        );
+
+        let button_patch = ctx.widget_style(unbound_widgets::WidgetStyleKind::Button);
+        assert_eq!(button_patch.bg, Some(Token::ACCENT));
+        assert_eq!(button_patch.radius, Some(10.0));
+        assert_eq!(button_patch.padding_x, Some(14.0));
+
+        let dialog_patch = ctx.theme_widget_style(ThemeWidgetKind::Dialog);
+        assert_eq!(dialog_patch.bg, Some(Token::SURFACE_RAISED));
+        assert_eq!(dialog_patch.radius, Some(14.0));
+        let slider_patch = ctx.theme_widget_style(ThemeWidgetKind::Slider);
+        assert_eq!(slider_patch.track, Some(Token::OUTLINE));
+        assert_eq!(slider_patch.thumb, Some(Token::ACCENT));
+        assert_eq!(slider_patch.height, Some(24.0));
+
+        let density = ctx.resolved_density();
+        assert_eq!(density.preset, ThemeDensityPreset::Comfortable);
+        assert_eq!(density.control_height, 38.0);
+        assert_eq!(density.card_padding, 22.0);
+        assert_eq!(
+            ctx.density_metrics(),
+            unbound_theme::SectionDensity::Spacious
+        );
+    }
+
+    #[test]
+    fn resolved_surfaces_enforce_l2_a11y_degradation_across_all_roles() {
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        let mut file = ThemeFile::new(ThemeMeta::new("m3-t3-a11y", "M3-T3 A11y"));
+        file.surfaces.overlay = Some(ThemeSurfacePatch {
+            surface_style: Some(SurfaceStyle::Acrylic),
+            blur_radius: Some(32.0),
+            surface_opacity: Some(0.65),
+            ..ThemeSurfacePatch::default()
+        });
+        file.surfaces.panel = Some(ThemeSurfacePatch {
+            surface_style: Some(SurfaceStyle::Acrylic),
+            blur_radius: Some(24.0),
+            surface_opacity: Some(0.70),
+            ..ThemeSurfacePatch::default()
+        });
+        let (resolved, _) = resolve_theme_file(&file, &ThemeSet::default_set(), dark_resolve_ctx());
+        ctx.set_resolved_theme(Arc::new(resolved));
+
+        ctx.set_theme(ThemeKind::HighContrast);
+        let hc_surfaces = ctx.resolved_surfaces();
+        for role in SurfaceRole::ALL {
+            let s = hc_surfaces.get(role);
+            assert_eq!(s.effective_style, SurfaceStyle::Solid);
+            assert_eq!(s.blur_radius, 0.0);
+            assert_eq!(s.fill_opacity, 1.0);
+        }
+
+        ctx.set_theme(ThemeKind::Dark);
+        ctx.set_transparency_enabled(false);
+        let opaque_surfaces = ctx.resolved_surfaces();
+        for role in SurfaceRole::ALL {
+            let s = opaque_surfaces.get(role);
+            assert_eq!(s.effective_style, SurfaceStyle::Solid);
+            assert_eq!(s.blur_radius, 0.0);
+            assert_eq!(s.fill_opacity, 1.0);
+        }
     }
 }

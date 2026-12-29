@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use unbound_theme::ThemeKind;
 use unbound_theme::dirty_flags::ThemeDirtyFlags;
 use unbound_theme::floating_metrics::{FloatingMetrics, FloatingSpacingPreset};
 use unbound_theme::floating_surface::{
@@ -13,14 +12,19 @@ use unbound_theme::store::{
     ThemeDryRunOutcome, ThemeRevision, ThemeStore, ThemeStoreError, ThemeStoreSnapshot,
     ThemeUpdateOutcome,
 };
-use unbound_theme::surface::SurfaceStyle;
+use unbound_theme::surface::{ResolvedSurface, SurfaceRole, SurfaceStyle};
 use unbound_theme::theme_file::{
-    FloatingMetricsPatch, ResolvedTheme, ThemeFile, ThemeIntents, ThemeMeta, ThemeOverlayPatch,
+    FloatingMetricsPatch, ResolvedDensity, ResolvedSurfaces, ResolvedTheme,
+    ResolvedWidgetStylePatch, ResolvedWidgetStyles, ThemeDensityPatch, ThemeDensityPreset,
+    ThemeFile, ThemeIntents, ThemeMeta, ThemeOverlayPatch, ThemeSurfacePatch, ThemeSurfacesPatch,
+    ThemeWidgetStylePatch,
 };
+use unbound_theme::typography::SectionDensity;
 use unbound_theme::validation::{
     ADR_0127_DARK_MIN_TRANSLUCENT_ALPHA, ADR_0127_LIGHT_MIN_TRANSLUCENT_ALPHA,
     AccessibilityContext, ThemeDiagnostics,
 };
+use unbound_theme::{AcrylicPreset, ThemeKind, Token};
 
 use crate::capability::registry::CapabilityRegistry;
 use crate::capability::types::{
@@ -269,6 +273,219 @@ impl From<&FloatingMetrics> for FloatingMetricsView {
     }
 }
 
+fn format_token_name(token: Token) -> String {
+    if let Some(name) = token.name() {
+        name.to_owned()
+    } else if let Some(offset) = token.custom_offset() {
+        format!("CUSTOM_{offset}")
+    } else {
+        format!("TOKEN_{}", token.raw())
+    }
+}
+
+const fn acrylic_preset_name(preset: AcrylicPreset) -> &'static str {
+    match preset {
+        AcrylicPreset::Transient => "transient",
+        AcrylicPreset::Pane => "pane",
+        AcrylicPreset::Solid => "solid",
+    }
+}
+
+const fn section_density_name(density: SectionDensity) -> &'static str {
+    match density {
+        SectionDensity::Compact => "compact",
+        SectionDensity::Balanced => "balanced",
+        SectionDensity::Spacious => "spacious",
+        SectionDensity::Settings => "settings",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct ResolvedRoleSurfaceView {
+    role: SurfaceRole,
+    effective_style: SurfaceStyle,
+    fill_token: String,
+    fill_opacity: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tint_srgb: Option<[f32; 4]>,
+    border_token: String,
+    border_opacity: f32,
+    border_width: f32,
+    top_highlight_token: String,
+    shadow_scale: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    acrylic_preset: Option<&'static str>,
+    blur_radius: f32,
+    saturation: f32,
+    luminosity_opacity: f32,
+    noise_opacity: f32,
+    tab_active_style: TabActiveStyle,
+}
+
+impl From<&ResolvedSurface> for ResolvedRoleSurfaceView {
+    fn from(surface: &ResolvedSurface) -> Self {
+        Self {
+            role: surface.role,
+            effective_style: surface.effective_style,
+            fill_token: format_token_name(surface.fill_token),
+            fill_opacity: surface.fill_opacity,
+            tint_srgb: surface.tint_srgb,
+            border_token: format_token_name(surface.border_token),
+            border_opacity: surface.border_opacity,
+            border_width: surface.border_width,
+            top_highlight_token: format_token_name(surface.top_highlight_token),
+            shadow_scale: surface.shadow_scale,
+            acrylic_preset: surface.acrylic_preset.map(acrylic_preset_name),
+            blur_radius: surface.blur_radius,
+            saturation: surface.saturation,
+            luminosity_opacity: surface.luminosity_opacity,
+            noise_opacity: surface.noise_opacity,
+            tab_active_style: surface.tab_active_style,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct ResolvedSurfacesView {
+    card: ResolvedRoleSurfaceView,
+    panel: ResolvedRoleSurfaceView,
+    overlay: ResolvedRoleSurfaceView,
+    dialog: ResolvedRoleSurfaceView,
+}
+
+impl From<&ResolvedSurfaces> for ResolvedSurfacesView {
+    fn from(surfaces: &ResolvedSurfaces) -> Self {
+        Self {
+            card: ResolvedRoleSurfaceView::from(&surfaces.card),
+            panel: ResolvedRoleSurfaceView::from(&surfaces.panel),
+            overlay: ResolvedRoleSurfaceView::from(&surfaces.overlay),
+            dialog: ResolvedRoleSurfaceView::from(&surfaces.dialog),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+struct ResolvedWidgetStyleView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bg_hover: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bg_pressed: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bg_disabled: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bg_checked: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fg_hover: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fg_disabled: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    border: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    border_hover: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    border_disabled: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    border_selected: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    track: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thumb: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thumb_on: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thumb_disabled: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    focus_ring: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    radius: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    border_width: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    padding_x: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    padding_y: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    height: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    size: Option<f32>,
+}
+
+impl From<ResolvedWidgetStylePatch> for ResolvedWidgetStyleView {
+    fn from(patch: ResolvedWidgetStylePatch) -> Self {
+        Self {
+            bg: patch.bg.map(format_token_name),
+            bg_hover: patch.bg_hover.map(format_token_name),
+            bg_pressed: patch.bg_pressed.map(format_token_name),
+            bg_disabled: patch.bg_disabled.map(format_token_name),
+            bg_checked: patch.bg_checked.map(format_token_name),
+            fg: patch.fg.map(format_token_name),
+            fg_hover: patch.fg_hover.map(format_token_name),
+            fg_disabled: patch.fg_disabled.map(format_token_name),
+            border: patch.border.map(format_token_name),
+            border_hover: patch.border_hover.map(format_token_name),
+            border_disabled: patch.border_disabled.map(format_token_name),
+            border_selected: patch.border_selected.map(format_token_name),
+            accent: patch.accent.map(format_token_name),
+            track: patch.track.map(format_token_name),
+            thumb: patch.thumb.map(format_token_name),
+            thumb_on: patch.thumb_on.map(format_token_name),
+            thumb_disabled: patch.thumb_disabled.map(format_token_name),
+            focus_ring: patch.focus_ring.map(format_token_name),
+            radius: patch.radius,
+            border_width: patch.border_width,
+            padding_x: patch.padding_x,
+            padding_y: patch.padding_y,
+            height: patch.height,
+            size: patch.size,
+        }
+    }
+}
+
+fn build_resolved_widgets_view(
+    widgets: &ResolvedWidgetStyles,
+) -> BTreeMap<String, ResolvedWidgetStyleView> {
+    let mut out = BTreeMap::new();
+    for (kind, patch) in widgets.iter() {
+        if !patch.is_empty() {
+            out.insert(kind.name().to_owned(), ResolvedWidgetStyleView::from(patch));
+        }
+    }
+    out
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct ResolvedDensityView {
+    preset: ThemeDensityPreset,
+    spacing_preset: FloatingSpacingPreset,
+    section_density: &'static str,
+    control_height: f32,
+    control_padding_x: f32,
+    item_gap: f32,
+    section_gap: f32,
+    card_padding: f32,
+}
+
+impl From<&ResolvedDensity> for ResolvedDensityView {
+    fn from(density: &ResolvedDensity) -> Self {
+        Self {
+            preset: density.preset,
+            spacing_preset: density.spacing_preset,
+            section_density: section_density_name(density.section_density),
+            control_height: density.control_height,
+            control_padding_x: density.control_padding_x,
+            item_gap: density.item_gap,
+            section_gap: density.section_gap,
+            card_padding: density.card_padding,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 struct ResolvedThemeSummary {
     schema_version: u32,
@@ -277,6 +494,9 @@ struct ResolvedThemeSummary {
     requested_style: SurfaceStyle,
     clamped_recipe: ClampedRecipeView,
     surface: ResolvedSurfaceView,
+    surfaces: ResolvedSurfacesView,
+    widgets: BTreeMap<String, ResolvedWidgetStyleView>,
+    density: ResolvedDensityView,
     metrics: FloatingMetricsView,
 }
 
@@ -289,6 +509,9 @@ impl From<&ResolvedTheme> for ResolvedThemeSummary {
             requested_style: resolved.requested_style,
             clamped_recipe: ClampedRecipeView::from(&resolved.clamped_recipe),
             surface: ResolvedSurfaceView::from(&resolved.surface),
+            surfaces: ResolvedSurfacesView::from(&resolved.surfaces),
+            widgets: build_resolved_widgets_view(&resolved.widgets),
+            density: ResolvedDensityView::from(&resolved.density),
             metrics: FloatingMetricsView::from(&resolved.metrics),
         }
     }
@@ -337,33 +560,130 @@ struct ThemeIntentsPatchInput {
     accent_srgb: Option<Option<[f32; 4]>>,
 }
 
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThemeOverlayPatchInput {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     tint_preset: Option<Option<FloatingTintPreset>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     surface_style: Option<Option<SurfaceStyle>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    fill_token: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    border_token: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     blur_radius: Option<Option<f32>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     saturation: Option<Option<f32>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     surface_opacity: Option<Option<f32>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     panel_alpha_delta: Option<Option<f32>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     luminosity_opacity: Option<Option<f32>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     noise_opacity: Option<Option<f32>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     border_opacity: Option<Option<f32>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     border_width: Option<Option<f32>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     shadow_scale: Option<Option<f32>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     tab_active_style: Option<Option<TabActiveStyle>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeSurfacesPatchInput {
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    card: Option<Option<ThemeOverlayPatchInput>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    panel: Option<Option<ThemeOverlayPatchInput>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    overlay: Option<Option<ThemeOverlayPatchInput>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    dialog: Option<Option<ThemeOverlayPatchInput>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeWidgetStylePatchInput {
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    bg: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    bg_hover: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    bg_pressed: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    bg_disabled: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    bg_checked: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    fg: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    fg_hover: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    fg_disabled: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    border: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    border_hover: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    border_disabled: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    border_selected: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    accent: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    track: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    thumb: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    thumb_on: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    thumb_disabled: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    focus_ring: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    radius: Option<Option<f32>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    border_width: Option<Option<f32>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    padding_x: Option<Option<f32>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    padding_y: Option<Option<f32>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    height: Option<Option<f32>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    size: Option<Option<f32>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeDensityPatchInput {
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    preset: Option<Option<ThemeDensityPreset>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    spacing_preset: Option<Option<FloatingSpacingPreset>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    control_height: Option<Option<f32>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    control_padding_x: Option<Option<f32>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    item_gap: Option<Option<f32>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    section_gap: Option<Option<f32>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    card_padding: Option<Option<f32>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -422,6 +742,18 @@ struct ThemePatchParams {
     meta: Option<ThemeMetaPatchInput>,
     #[serde(default)]
     intents: Option<ThemeIntentsPatchInput>,
+    #[serde(default)]
+    surfaces: Option<ThemeSurfacesPatchInput>,
+    #[serde(default)]
+    clear_surfaces: bool,
+    #[serde(default)]
+    widgets: Option<BTreeMap<String, Option<ThemeWidgetStylePatchInput>>>,
+    #[serde(default)]
+    clear_widgets: bool,
+    #[serde(default)]
+    density: Option<ThemeDensityPatchInput>,
+    #[serde(default)]
+    clear_density: bool,
     #[serde(default)]
     overlays: Option<ThemeOverlayPatchInput>,
     #[serde(default)]
@@ -900,6 +1232,105 @@ fn nullable_number_schema() -> Value {
     })
 }
 
+fn nullable_string_schema() -> Value {
+    json!({
+        "type": ["string", "null"]
+    })
+}
+
+fn nullable_density_preset_schema() -> Value {
+    json!({
+        "type": ["string", "null"],
+        "enum": ["compact", "standard", "comfortable", null]
+    })
+}
+
+fn surface_patch_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "tint_preset": nullable_tint_preset_schema(),
+            "surface_style": nullable_surface_style_schema(),
+            "fill_token": nullable_string_schema(),
+            "border_token": nullable_string_schema(),
+            "blur_radius": nullable_number_schema(),
+            "saturation": nullable_number_schema(),
+            "surface_opacity": nullable_number_schema(),
+            "panel_alpha_delta": nullable_number_schema(),
+            "luminosity_opacity": nullable_number_schema(),
+            "noise_opacity": nullable_number_schema(),
+            "border_opacity": nullable_number_schema(),
+            "border_width": nullable_number_schema(),
+            "shadow_scale": nullable_number_schema(),
+            "tab_active_style": nullable_tab_active_style_schema()
+        }
+    })
+}
+
+fn nullable_surface_patch_input_schema() -> Value {
+    json!({
+        "oneOf": [
+            { "type": "null" },
+            surface_patch_input_schema()
+        ]
+    })
+}
+
+fn widget_style_patch_input_schema() -> Value {
+    json!({
+        "oneOf": [
+            { "type": "null" },
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "bg": nullable_string_schema(),
+                    "bg_hover": nullable_string_schema(),
+                    "bg_pressed": nullable_string_schema(),
+                    "bg_disabled": nullable_string_schema(),
+                    "bg_checked": nullable_string_schema(),
+                    "fg": nullable_string_schema(),
+                    "fg_hover": nullable_string_schema(),
+                    "fg_disabled": nullable_string_schema(),
+                    "border": nullable_string_schema(),
+                    "border_hover": nullable_string_schema(),
+                    "border_disabled": nullable_string_schema(),
+                    "border_selected": nullable_string_schema(),
+                    "accent": nullable_string_schema(),
+                    "track": nullable_string_schema(),
+                    "thumb": nullable_string_schema(),
+                    "thumb_on": nullable_string_schema(),
+                    "thumb_disabled": nullable_string_schema(),
+                    "focus_ring": nullable_string_schema(),
+                    "radius": nullable_number_schema(),
+                    "border_width": nullable_number_schema(),
+                    "padding_x": nullable_number_schema(),
+                    "padding_y": nullable_number_schema(),
+                    "height": nullable_number_schema(),
+                    "size": nullable_number_schema()
+                }
+            }
+        ]
+    })
+}
+
+fn density_patch_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "preset": nullable_density_preset_schema(),
+            "spacing_preset": nullable_spacing_preset_schema(),
+            "control_height": nullable_number_schema(),
+            "control_padding_x": nullable_number_schema(),
+            "item_gap": nullable_number_schema(),
+            "section_gap": nullable_number_schema(),
+            "card_padding": nullable_number_schema()
+        }
+    })
+}
+
 fn theme_get_input_schema() -> Value {
     json!({
         "type": "object",
@@ -961,24 +1392,34 @@ fn theme_patch_input_schema() -> Value {
                     "accent_srgb": nullable_rgba_schema()
                 }
             },
-            "overlays": {
+            "surfaces": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                    "tint_preset": nullable_tint_preset_schema(),
-                    "surface_style": nullable_surface_style_schema(),
-                    "blur_radius": nullable_number_schema(),
-                    "saturation": nullable_number_schema(),
-                    "surface_opacity": nullable_number_schema(),
-                    "panel_alpha_delta": nullable_number_schema(),
-                    "luminosity_opacity": nullable_number_schema(),
-                    "noise_opacity": nullable_number_schema(),
-                    "border_opacity": nullable_number_schema(),
-                    "border_width": nullable_number_schema(),
-                    "shadow_scale": nullable_number_schema(),
-                    "tab_active_style": nullable_tab_active_style_schema()
+                    "card": nullable_surface_patch_input_schema(),
+                    "panel": nullable_surface_patch_input_schema(),
+                    "overlay": nullable_surface_patch_input_schema(),
+                    "dialog": nullable_surface_patch_input_schema()
                 }
             },
+            "clear_surfaces": {
+                "type": "boolean",
+                "default": false
+            },
+            "widgets": {
+                "type": "object",
+                "additionalProperties": widget_style_patch_input_schema()
+            },
+            "clear_widgets": {
+                "type": "boolean",
+                "default": false
+            },
+            "density": density_patch_input_schema(),
+            "clear_density": {
+                "type": "boolean",
+                "default": false
+            },
+            "overlays": surface_patch_input_schema(),
             "metrics": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1266,22 +1707,85 @@ fn check_finite_rgba(name: &str, rgba: [f32; 4]) -> Result<(), CapabilityError> 
     Ok(())
 }
 
+fn validate_surface_patch_floats(
+    prefix: &str,
+    patch: &ThemeOverlayPatchInput,
+) -> Result<(), CapabilityError> {
+    check_finite_opt(&format!("{prefix}.blur_radius"), patch.blur_radius)?;
+    check_finite_opt(&format!("{prefix}.saturation"), patch.saturation)?;
+    check_finite_opt(&format!("{prefix}.surface_opacity"), patch.surface_opacity)?;
+    check_finite_opt(
+        &format!("{prefix}.panel_alpha_delta"),
+        patch.panel_alpha_delta,
+    )?;
+    check_finite_opt(
+        &format!("{prefix}.luminosity_opacity"),
+        patch.luminosity_opacity,
+    )?;
+    check_finite_opt(&format!("{prefix}.noise_opacity"), patch.noise_opacity)?;
+    check_finite_opt(&format!("{prefix}.border_opacity"), patch.border_opacity)?;
+    check_finite_opt(&format!("{prefix}.border_width"), patch.border_width)?;
+    check_finite_opt(&format!("{prefix}.shadow_scale"), patch.shadow_scale)?;
+    Ok(())
+}
+
+fn validate_widget_patch_floats(
+    widget_name: &str,
+    patch: &ThemeWidgetStylePatchInput,
+) -> Result<(), CapabilityError> {
+    check_finite_opt(&format!("widgets.{widget_name}.radius"), patch.radius)?;
+    check_finite_opt(
+        &format!("widgets.{widget_name}.border_width"),
+        patch.border_width,
+    )?;
+    check_finite_opt(&format!("widgets.{widget_name}.padding_x"), patch.padding_x)?;
+    check_finite_opt(&format!("widgets.{widget_name}.padding_y"), patch.padding_y)?;
+    check_finite_opt(&format!("widgets.{widget_name}.height"), patch.height)?;
+    check_finite_opt(&format!("widgets.{widget_name}.size"), patch.size)?;
+    Ok(())
+}
+
+fn validate_density_patch_floats(patch: &ThemeDensityPatchInput) -> Result<(), CapabilityError> {
+    check_finite_opt("density.control_height", patch.control_height)?;
+    check_finite_opt("density.control_padding_x", patch.control_padding_x)?;
+    check_finite_opt("density.item_gap", patch.item_gap)?;
+    check_finite_opt("density.section_gap", patch.section_gap)?;
+    check_finite_opt("density.card_padding", patch.card_padding)?;
+    Ok(())
+}
+
 fn validate_patch_floats(patch: &ThemePatchParams) -> Result<(), CapabilityError> {
     if let Some(intents) = &patch.intents
         && let Some(Some(accent)) = intents.accent_srgb
     {
         check_finite_rgba("intents.accent_srgb", accent)?;
     }
+    if let Some(surfaces) = &patch.surfaces {
+        if let Some(Some(card)) = &surfaces.card {
+            validate_surface_patch_floats("surfaces.card", card)?;
+        }
+        if let Some(Some(panel)) = &surfaces.panel {
+            validate_surface_patch_floats("surfaces.panel", panel)?;
+        }
+        if let Some(Some(overlay)) = &surfaces.overlay {
+            validate_surface_patch_floats("surfaces.overlay", overlay)?;
+        }
+        if let Some(Some(dialog)) = &surfaces.dialog {
+            validate_surface_patch_floats("surfaces.dialog", dialog)?;
+        }
+    }
+    if let Some(widgets) = &patch.widgets {
+        for (widget_name, maybe_widget) in widgets {
+            if let Some(widget_patch) = maybe_widget {
+                validate_widget_patch_floats(widget_name, widget_patch)?;
+            }
+        }
+    }
+    if let Some(density) = &patch.density {
+        validate_density_patch_floats(density)?;
+    }
     if let Some(overlays) = &patch.overlays {
-        check_finite_opt("overlays.blur_radius", overlays.blur_radius)?;
-        check_finite_opt("overlays.saturation", overlays.saturation)?;
-        check_finite_opt("overlays.surface_opacity", overlays.surface_opacity)?;
-        check_finite_opt("overlays.panel_alpha_delta", overlays.panel_alpha_delta)?;
-        check_finite_opt("overlays.luminosity_opacity", overlays.luminosity_opacity)?;
-        check_finite_opt("overlays.noise_opacity", overlays.noise_opacity)?;
-        check_finite_opt("overlays.border_opacity", overlays.border_opacity)?;
-        check_finite_opt("overlays.border_width", overlays.border_width)?;
-        check_finite_opt("overlays.shadow_scale", overlays.shadow_scale)?;
+        validate_surface_patch_floats("overlays", overlays)?;
     }
     if let Some(metrics) = &patch.metrics {
         check_finite_opt("metrics.edge_inset", metrics.edge_inset)?;
@@ -1359,6 +1863,12 @@ fn apply_overlays_patch(overlays: &mut ThemeOverlayPatch, patch: &ThemeOverlayPa
     if let Some(v) = patch.surface_style {
         overlays.surface_style = v;
     }
+    if let Some(v) = &patch.fill_token {
+        overlays.fill_token = v.clone();
+    }
+    if let Some(v) = &patch.border_token {
+        overlays.border_token = v.clone();
+    }
     if let Some(v) = patch.blur_radius {
         overlays.blur_radius = v;
     }
@@ -1388,6 +1898,141 @@ fn apply_overlays_patch(overlays: &mut ThemeOverlayPatch, patch: &ThemeOverlayPa
     }
     if let Some(v) = patch.tab_active_style {
         overlays.tab_active_style = v;
+    }
+}
+
+fn apply_surface_role_patch(
+    slot: &mut Option<ThemeSurfacePatch>,
+    patch: Option<&ThemeOverlayPatchInput>,
+) {
+    match patch {
+        None => {
+            *slot = None;
+        }
+        Some(role_patch) => {
+            let target = slot.get_or_insert_with(ThemeSurfacePatch::default);
+            apply_overlays_patch(target, role_patch);
+            if target.is_empty() {
+                *slot = None;
+            }
+        }
+    }
+}
+
+fn apply_surfaces_patch(surfaces: &mut ThemeSurfacesPatch, patch: &ThemeSurfacesPatchInput) {
+    if let Some(card) = &patch.card {
+        apply_surface_role_patch(&mut surfaces.card, card.as_ref());
+    }
+    if let Some(panel) = &patch.panel {
+        apply_surface_role_patch(&mut surfaces.panel, panel.as_ref());
+    }
+    if let Some(overlay) = &patch.overlay {
+        apply_surface_role_patch(&mut surfaces.overlay, overlay.as_ref());
+    }
+    if let Some(dialog) = &patch.dialog {
+        apply_surface_role_patch(&mut surfaces.dialog, dialog.as_ref());
+    }
+}
+
+fn apply_widget_style_patch(
+    target: &mut ThemeWidgetStylePatch,
+    patch: &ThemeWidgetStylePatchInput,
+) {
+    if let Some(v) = &patch.bg {
+        target.bg = v.clone();
+    }
+    if let Some(v) = &patch.bg_hover {
+        target.bg_hover = v.clone();
+    }
+    if let Some(v) = &patch.bg_pressed {
+        target.bg_pressed = v.clone();
+    }
+    if let Some(v) = &patch.bg_disabled {
+        target.bg_disabled = v.clone();
+    }
+    if let Some(v) = &patch.bg_checked {
+        target.bg_checked = v.clone();
+    }
+    if let Some(v) = &patch.fg {
+        target.fg = v.clone();
+    }
+    if let Some(v) = &patch.fg_hover {
+        target.fg_hover = v.clone();
+    }
+    if let Some(v) = &patch.fg_disabled {
+        target.fg_disabled = v.clone();
+    }
+    if let Some(v) = &patch.border {
+        target.border = v.clone();
+    }
+    if let Some(v) = &patch.border_hover {
+        target.border_hover = v.clone();
+    }
+    if let Some(v) = &patch.border_disabled {
+        target.border_disabled = v.clone();
+    }
+    if let Some(v) = &patch.border_selected {
+        target.border_selected = v.clone();
+    }
+    if let Some(v) = &patch.accent {
+        target.accent = v.clone();
+    }
+    if let Some(v) = &patch.track {
+        target.track = v.clone();
+    }
+    if let Some(v) = &patch.thumb {
+        target.thumb = v.clone();
+    }
+    if let Some(v) = &patch.thumb_on {
+        target.thumb_on = v.clone();
+    }
+    if let Some(v) = &patch.thumb_disabled {
+        target.thumb_disabled = v.clone();
+    }
+    if let Some(v) = &patch.focus_ring {
+        target.focus_ring = v.clone();
+    }
+    if let Some(v) = patch.radius {
+        target.radius = v;
+    }
+    if let Some(v) = patch.border_width {
+        target.border_width = v;
+    }
+    if let Some(v) = patch.padding_x {
+        target.padding_x = v;
+    }
+    if let Some(v) = patch.padding_y {
+        target.padding_y = v;
+    }
+    if let Some(v) = patch.height {
+        target.height = v;
+    }
+    if let Some(v) = patch.size {
+        target.size = v;
+    }
+}
+
+fn apply_density_patch(density: &mut ThemeDensityPatch, patch: &ThemeDensityPatchInput) {
+    if let Some(v) = patch.preset {
+        density.preset = v;
+    }
+    if let Some(v) = patch.spacing_preset {
+        density.spacing_preset = v;
+    }
+    if let Some(v) = patch.control_height {
+        density.control_height = v;
+    }
+    if let Some(v) = patch.control_padding_x {
+        density.control_padding_x = v;
+    }
+    if let Some(v) = patch.item_gap {
+        density.item_gap = v;
+    }
+    if let Some(v) = patch.section_gap {
+        density.section_gap = v;
+    }
+    if let Some(v) = patch.card_padding {
+        density.card_padding = v;
     }
 }
 
@@ -1457,6 +2102,37 @@ fn apply_patch_to_file(file: &mut ThemeFile, patch: &ThemePatchParams) {
     }
     if let Some(intents_patch) = &patch.intents {
         apply_intents_patch(&mut file.intents, intents_patch);
+    }
+    if patch.clear_surfaces {
+        file.surfaces = ThemeSurfacesPatch::default();
+    }
+    if let Some(surfaces_patch) = &patch.surfaces {
+        apply_surfaces_patch(&mut file.surfaces, surfaces_patch);
+    }
+    if patch.clear_widgets {
+        file.widgets.clear();
+    }
+    if let Some(widgets_patch) = &patch.widgets {
+        for (widget_name, maybe_widget) in widgets_patch {
+            match maybe_widget {
+                Some(widget_patch) => {
+                    let entry = file.widgets.entry(widget_name.clone()).or_default();
+                    apply_widget_style_patch(entry, widget_patch);
+                    if entry.is_empty() {
+                        file.widgets.remove(widget_name);
+                    }
+                }
+                None => {
+                    file.widgets.remove(widget_name);
+                }
+            }
+        }
+    }
+    if patch.clear_density {
+        file.density = ThemeDensityPatch::default();
+    }
+    if let Some(density_patch) = &patch.density {
+        apply_density_patch(&mut file.density, density_patch);
     }
     if let Some(overlays_patch) = &patch.overlays {
         apply_overlays_patch(&mut file.overlays, overlays_patch);
@@ -1946,5 +2622,255 @@ mod tests {
             )
             .expect_err("unknown field on theme.diagnostics must be rejected");
         assert_eq!(diag_unknown_err.json_rpc_code(), -32602);
+    }
+
+    #[test]
+    fn generalized_surfaces_widgets_and_density_support_get_patch_diagnostics_reset_and_revision() {
+        let store = ThemeStore::safe_default(ThemeKind::Dark);
+        let service = ThemeCapabilityService::new(store);
+
+        let initial = service
+            .invoke(CAPABILITY_THEME_GET, &agent_ctx("gen-get-0"), json!({}))
+            .expect("initial get");
+        assert_eq!(initial["revision"], 0);
+        assert!(initial["resolved"]["surfaces"]["card"].is_object());
+        assert!(initial["resolved"]["surfaces"]["panel"].is_object());
+        assert!(initial["resolved"]["surfaces"]["overlay"].is_object());
+        assert!(initial["resolved"]["surfaces"]["dialog"].is_object());
+        assert!(initial["resolved"]["widgets"].is_object());
+        assert_eq!(initial["resolved"]["density"]["preset"], "standard");
+        assert_eq!(
+            initial["resolved"]["density"]["section_density"],
+            "balanced"
+        );
+
+        let visual_patch = service
+            .invoke(
+                CAPABILITY_THEME_PATCH,
+                &agent_ctx("gen-patch-visual"),
+                json!({
+                    "expected_revision": 0,
+                    "force_instant": true,
+                    "surfaces": {
+                        "card": {
+                            "surface_style": "Solid",
+                            "fill_token": "SURFACE_RAISED",
+                            "border_width": 1.5
+                        },
+                        "dialog": {
+                            "surface_style": "Flat",
+                            "border_width": 2.0
+                        }
+                    },
+                    "widgets": {
+                        "button": {
+                            "bg": "ACCENT",
+                            "radius": 10.0
+                        },
+                        "slider": {
+                            "track": "OUTLINE",
+                            "thumb": "ACCENT"
+                        }
+                    }
+                }),
+            )
+            .expect("visual patch succeeds");
+        assert_eq!(visual_patch["revision"], 1);
+        assert_eq!(visual_patch["applied"], true);
+        assert_eq!(visual_patch["changed"], true);
+        assert_eq!(visual_patch["dirty_flags"]["layout_metrics"], false);
+        assert_eq!(
+            visual_patch["resolved"]["surfaces"]["card"]["fill_token"],
+            "SURFACE_RAISED"
+        );
+        assert_eq!(
+            visual_patch["resolved"]["surfaces"]["dialog"]["effective_style"],
+            "Flat"
+        );
+        assert_eq!(
+            visual_patch["resolved"]["widgets"]["button"]["bg"],
+            "ACCENT"
+        );
+        assert_eq!(
+            visual_patch["resolved"]["widgets"]["button"]["radius"],
+            10.0
+        );
+        assert_eq!(
+            visual_patch["resolved"]["widgets"]["slider"]["thumb"],
+            "ACCENT"
+        );
+
+        let stale_err = service
+            .invoke(
+                CAPABILITY_THEME_PATCH,
+                &agent_ctx("gen-patch-stale"),
+                json!({
+                    "expected_revision": 0,
+                    "density": { "preset": "compact" }
+                }),
+            )
+            .expect_err("stale revision must fail");
+        assert_eq!(stale_err.json_rpc_code(), -32009);
+
+        let dry_density = service
+            .invoke(
+                CAPABILITY_THEME_PATCH,
+                &agent_ctx("gen-patch-dry"),
+                json!({
+                    "expected_revision": 1,
+                    "dry_run": true,
+                    "density": {
+                        "preset": "comfortable",
+                        "control_height": 38.0,
+                        "card_padding": 22.0
+                    }
+                }),
+            )
+            .expect("dry run density succeeds");
+        assert_eq!(dry_density["applied"], false);
+        assert_eq!(dry_density["revision"], 1);
+        assert_eq!(dry_density["dirty_flags"]["layout_metrics"], true);
+        assert_eq!(dry_density["resolved"]["density"]["preset"], "comfortable");
+        assert_eq!(dry_density["resolved"]["density"]["control_height"], 38.0);
+        assert_eq!(dry_density["resolved"]["density"]["card_padding"], 22.0);
+        assert_eq!(
+            dry_density["resolved"]["density"]["section_density"],
+            "spacious"
+        );
+
+        let layout_patch = service
+            .invoke(
+                CAPABILITY_THEME_PATCH,
+                &agent_ctx("gen-patch-density"),
+                json!({
+                    "expected_revision": 1,
+                    "density": {
+                        "preset": "compact",
+                        "control_height": 28.0
+                    },
+                    "widgets": {
+                        "unknown_widget_xyz": {
+                            "bg": "ACCENT"
+                        }
+                    }
+                }),
+            )
+            .expect("density patch succeeds");
+        assert_eq!(layout_patch["revision"], 2);
+        assert_eq!(layout_patch["dirty_flags"]["layout_metrics"], true);
+        assert_eq!(layout_patch["resolved"]["density"]["preset"], "compact");
+        assert_eq!(
+            layout_patch["resolved"]["density"]["section_density"],
+            "compact"
+        );
+
+        let diag = service
+            .invoke(
+                CAPABILITY_THEME_DIAGNOSTICS,
+                &agent_ctx("gen-diag"),
+                json!({}),
+            )
+            .expect("diagnostics succeeds");
+        let diag_codes: Vec<&str> = diag["diagnostics"]["items"]
+            .as_array()
+            .expect("items array")
+            .iter()
+            .filter_map(|item| item.get("code").and_then(Value::as_str))
+            .collect();
+        assert!(diag_codes.contains(&unbound_theme::DIAG_THEME_FILE_UNKNOWN_WIDGET));
+
+        let cleared = service
+            .invoke(
+                CAPABILITY_THEME_PATCH,
+                &agent_ctx("gen-clear"),
+                json!({
+                    "expected_revision": 2,
+                    "surfaces": { "dialog": null },
+                    "widgets": { "unknown_widget_xyz": null, "slider": null },
+                    "clear_density": true
+                }),
+            )
+            .expect("clear patch succeeds");
+        assert_eq!(cleared["revision"], 3);
+        assert!(cleared["file"]["surfaces"]["dialog"].is_null());
+        assert!(cleared["resolved"]["widgets"]["slider"].is_null());
+        assert_eq!(cleared["resolved"]["widgets"]["button"]["bg"], "ACCENT");
+        assert_eq!(cleared["resolved"]["density"]["preset"], "standard");
+
+        let reset = service
+            .invoke(
+                CAPABILITY_THEME_RESET,
+                &agent_ctx("gen-reset"),
+                json!({ "expected_revision": 3, "force_instant": true }),
+            )
+            .expect("reset succeeds");
+        assert_eq!(reset["revision"], 4);
+        assert!(reset["file"]["surfaces"].is_null());
+        assert!(reset["file"]["widgets"].is_null());
+        assert!(reset["file"]["density"].is_null());
+        assert!(
+            reset["resolved"]["widgets"]
+                .as_object()
+                .expect("map")
+                .is_empty()
+        );
+        assert_eq!(reset["resolved"]["density"]["preset"], "standard");
+    }
+
+    #[test]
+    fn generalized_patch_rejects_unknown_fields_and_preserves_hc_l2_all_surfaces() {
+        let store = ThemeStore::safe_default(ThemeKind::HighContrast);
+        let service = ThemeCapabilityService::new(store);
+
+        let bad_surface = service
+            .invoke(
+                CAPABILITY_THEME_PATCH,
+                &agent_ctx("bad-surface-field"),
+                json!({ "surfaces": { "unknown_role": {} } }),
+            )
+            .expect_err("unknown surface role must be rejected");
+        assert_eq!(bad_surface.json_rpc_code(), -32602);
+
+        let bad_widget = service
+            .invoke(
+                CAPABILITY_THEME_PATCH,
+                &agent_ctx("bad-widget-field"),
+                json!({ "widgets": { "button": { "not_a_field": 1 } } }),
+            )
+            .expect_err("unknown widget patch field must be rejected");
+        assert_eq!(bad_widget.json_rpc_code(), -32602);
+
+        let bad_density = service
+            .invoke(
+                CAPABILITY_THEME_PATCH,
+                &agent_ctx("bad-density-field"),
+                json!({ "density": { "not_a_field": 1 } }),
+            )
+            .expect_err("unknown density field must be rejected");
+        assert_eq!(bad_density.json_rpc_code(), -32602);
+
+        let hc_patch = service
+            .invoke(
+                CAPABILITY_THEME_PATCH,
+                &agent_ctx("hc-surfaces"),
+                json!({
+                    "expected_revision": 0,
+                    "surfaces": {
+                        "card": { "surface_style": "Acrylic", "blur_radius": 24.0 },
+                        "panel": { "surface_style": "Acrylic", "blur_radius": 32.0 },
+                        "overlay": { "surface_style": "Acrylic", "blur_radius": 40.0 },
+                        "dialog": { "surface_style": "Translucent", "surface_opacity": 0.4 }
+                    }
+                }),
+            )
+            .expect("hc surfaces patch");
+        for role in ["card", "panel", "overlay", "dialog"] {
+            assert_eq!(
+                hc_patch["resolved"]["surfaces"][role]["effective_style"],
+                "Solid"
+            );
+            assert_eq!(hc_patch["resolved"]["surfaces"][role]["blur_radius"], 0.0);
+            assert_eq!(hc_patch["resolved"]["surfaces"][role]["fill_opacity"], 1.0);
+        }
     }
 }
