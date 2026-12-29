@@ -28,8 +28,7 @@ use crate::theme_editor::model::{
     SLIDER_PANEL_ALPHA_DELTA_MIN, SLIDER_SATURATION_MAX, SLIDER_SATURATION_MIN,
     SLIDER_SHADOW_SCALE_MAX, SLIDER_SHADOW_SCALE_MIN, SLIDER_SPACING_MAX, SLIDER_SPACING_MIN,
     SLIDER_SURFACE_OPACITY_MAX, SLIDER_SURFACE_OPACITY_MIN, ThemeEditorAction,
-    ThemeEditorController, ThemeEditorNoticeTone, ThemeEditorSection, host_theme_label,
-    preset_label, spacing_preset_label, surface_style_label, tab_active_style_label,
+    ThemeEditorController, ThemeEditorNoticeTone, ThemeEditorSection,
 };
 
 const KEY_ROOT: u64 = 0x5445_0001;
@@ -79,9 +78,9 @@ const KEY_TAB_STYLE_SEG: u64 = 0x5445_0400;
 const KEY_TAB_PREVIEW_SEG: u64 = 0x5445_0401;
 
 const KEY_EXPORT_BTN: u64 = 0x5445_0501;
-const KEY_SHARE_BTN: u64 = 0x5445_0502;
+pub(super) const KEY_SHARE_BTN: u64 = 0x5445_0502;
 const KEY_IMPORT_BTN: u64 = 0x5445_0503;
-const KEY_JSON_INPUT: u64 = 0x5445_0504;
+pub(super) const KEY_JSON_INPUT: u64 = 0x5445_0504;
 
 const KEY_PRESET_BASE: u64 = 0x5445_1000;
 const KEY_DIAG_ITEM_BASE: u64 = 0x5445_2000;
@@ -175,7 +174,9 @@ pub fn create_theme_editor_app_factory() -> ThemeEditorAppFactory {
 impl Application for ThemeEditorApp {
     type State = ();
 
-    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+    fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+        ctx.set_locale_enum(self.controller.locale());
+    }
 
     fn reduce(
         &mut self,
@@ -184,6 +185,7 @@ impl Application for ThemeEditorApp {
         ctx: &mut AppContext,
     ) -> EventOutcome {
         let mut dirty = if self.controller.sync_from_bridge() {
+            ctx.set_locale_enum(self.controller.locale());
             DirtyFlags::LAYOUT | DirtyFlags::PAINT
         } else {
             DirtyFlags::NONE
@@ -197,10 +199,7 @@ impl Application for ThemeEditorApp {
                     .controller
                     .handle_action(ThemeEditorAction::UpdateJsonBuffer(text));
             }
-            let sync_json_input = matches!(
-                action,
-                ThemeEditorAction::ExportJson | ThemeEditorAction::CopyShareJson
-            );
+            let sync_json_input = matches!(action, ThemeEditorAction::ExportJson);
             match action {
                 ThemeEditorAction::MinimizeWindow => {
                     ctx.push_window_command(WindowCommand::Minimize);
@@ -232,6 +231,19 @@ impl Application for ThemeEditorApp {
                         .handle_action(ThemeEditorAction::ConfirmDiscardAndClose);
                     ctx.push_window_command(WindowCommand::Close);
                     return EventOutcome::stopping(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                }
+                ThemeEditorAction::CopyShareJson => {
+                    if self
+                        .controller
+                        .copy_share_json_to_clipboard(|text| ctx.try_clipboard_set(text))
+                    {
+                        dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    }
+                    ctx.set_text_input_value(
+                        KEY_JSON_INPUT,
+                        self.controller.json_buffer().to_owned(),
+                    );
+                    return EventOutcome::stopping(dirty);
                 }
                 other => {
                     if self.controller.handle_action(other) {
@@ -311,7 +323,10 @@ impl Application for ThemeEditorApp {
         let can_undo = self.controller.can_undo();
         let can_redo = self.controller.can_redo();
         let keep_active = self.controller.keep_host_active_preview();
-        let host_theme_text = host_theme_label(self.controller.host_env().host_theme).to_owned();
+        let strings = self.controller.strings();
+        let host_theme_text = strings
+            .host_theme_label(self.controller.host_env().host_theme)
+            .to_owned();
 
         let root_desc = RawNodeDesc::container()
             .column()
@@ -337,7 +352,7 @@ impl Application for ThemeEditorApp {
                     KEY_TITLE_DRAG,
                     drag_layout,
                     ThemeEditorHeaderBarWidget {
-                        title: "主题编辑器".to_owned(),
+                        title: strings.window_title.to_owned(),
                         subtitle: host_theme_text.clone(),
                         dirty,
                     },
@@ -349,7 +364,7 @@ impl Application for ThemeEditorApp {
                             .with_variant(ButtonVariant::Subtle)
                             .with_size(ButtonSize::Sm)
                             .with_shell_icon(FluentIcon::Minimize)
-                            .with_accessible_name("最小化主题编辑器"),
+                            .with_accessible_name(strings.minimize_accessible_name),
                         ThemeEditorAction::MinimizeWindow,
                     );
                     btns.button_action(
@@ -358,7 +373,7 @@ impl Application for ThemeEditorApp {
                             .with_variant(ButtonVariant::Subtle)
                             .with_size(ButtonSize::Sm)
                             .with_shell_icon(FluentIcon::Close)
-                            .with_accessible_name("关闭主题编辑器"),
+                            .with_accessible_name(strings.close_accessible_name),
                         ThemeEditorAction::RequestClose,
                     );
                 });
@@ -382,7 +397,7 @@ impl Application for ThemeEditorApp {
                         };
                         row.button_action(
                             KEY_PRESET_BASE + idx as u64,
-                            ButtonDesc::new(Rect::ZERO, preset_label(preset))
+                            ButtonDesc::new(Rect::ZERO, strings.preset_label(preset))
                                 .with_variant(variant)
                                 .with_size(ButtonSize::Sm),
                             ThemeEditorAction::SelectPreset(preset),
@@ -393,7 +408,7 @@ impl Application for ThemeEditorApp {
                 tb.row_start(KEY_TOOLBAR + 100, 6.0, |row| {
                     row.button_action(
                         KEY_UNDO_BTN,
-                        ButtonDesc::new(Rect::ZERO, "撤销")
+                        ButtonDesc::new(Rect::ZERO, strings.undo)
                             .with_variant(if can_undo {
                                 ButtonVariant::Secondary
                             } else {
@@ -405,7 +420,7 @@ impl Application for ThemeEditorApp {
                     );
                     row.button_action(
                         KEY_REDO_BTN,
-                        ButtonDesc::new(Rect::ZERO, "重做")
+                        ButtonDesc::new(Rect::ZERO, strings.redo)
                             .with_variant(if can_redo {
                                 ButtonVariant::Secondary
                             } else {
@@ -420,9 +435,9 @@ impl Application for ThemeEditorApp {
                         ButtonDesc::new(
                             Rect::ZERO,
                             if keep_active {
-                                "保持主窗激活：开"
+                                strings.keep_host_active_on
                             } else {
-                                "保持主窗激活：关"
+                                strings.keep_host_active_off
                             },
                         )
                         .with_variant(if keep_active {
@@ -434,11 +449,7 @@ impl Application for ThemeEditorApp {
                         .with_shell_icon(FluentIcon::Eye),
                         ThemeEditorAction::ToggleKeepHostActivePreview,
                     );
-                    let diag_label = if warn_count > 0 {
-                        format!("提示 {warn_count}")
-                    } else {
-                        "检测通过".to_owned()
-                    };
+                    let diag_label = strings.diagnostics_badge_label(warn_count);
                     row.button_action(
                         KEY_DIAG_BADGE_BTN,
                         ButtonDesc::new(Rect::ZERO, diag_label)
@@ -469,14 +480,14 @@ impl Application for ThemeEditorApp {
                         if fixes.is_empty() {
                             drawer.text(
                                 KEY_DIAG_DRAWER + 1,
-                                "当前配置未检测到需要修复的可见性问题",
+                                strings.diagnostics_empty,
                                 TextStyle::sized(12.0),
                             );
                         } else {
                             drawer.row_start(KEY_DIAG_DRAWER + 2, 6.0, |hdr| {
                                 hdr.button_action(
                                     KEY_DIAG_FIX_ALL,
-                                    ButtonDesc::new(Rect::ZERO, "一键修复全部")
+                                    ButtonDesc::new(Rect::ZERO, strings.diagnostics_fix_all)
                                         .with_variant(ButtonVariant::Primary)
                                         .with_size(ButtonSize::Sm)
                                         .with_shell_icon(FluentIcon::Sparkles),
@@ -484,15 +495,16 @@ impl Application for ThemeEditorApp {
                                 );
                             });
                             for (idx, fix) in fixes.into_iter().enumerate() {
+                                let summary = strings.safe_fix_summary(&fix);
                                 drawer.row_start(KEY_DIAG_ITEM_BASE + idx as u64 * 2, 6.0, |row| {
                                     row.text(
                                         KEY_DIAG_ITEM_BASE + idx as u64 * 2 + 1,
-                                        fix.summary.clone(),
+                                        summary,
                                         TextStyle::sized(12.0),
                                     );
                                     row.button_action(
                                         KEY_DIAG_ITEM_BASE + 500 + idx as u64,
-                                        ButtonDesc::new(Rect::ZERO, "修复")
+                                        ButtonDesc::new(Rect::ZERO, strings.diagnostics_fix_single)
                                             .with_variant(ButtonVariant::Secondary)
                                             .with_size(ButtonSize::Sm),
                                         ThemeEditorAction::ApplySafeFix {
@@ -517,7 +529,7 @@ impl Application for ThemeEditorApp {
                 v.container(KEY_CLOSE_CONFIRM_BAR, confirm_desc, |bar| {
                     bar.text(
                         KEY_CLOSE_CONFIRM_BAR + 1,
-                        "存在未保存的主题更改，关闭前请选择处理方式：",
+                        strings.close_confirm_prompt,
                         TextStyle {
                             font_size: 13.0,
                             weight: 600,
@@ -527,21 +539,21 @@ impl Application for ThemeEditorApp {
                     bar.row_start(KEY_CLOSE_CONFIRM_BAR + 2, 8.0, |btns| {
                         btns.button_action(
                             KEY_CLOSE_SAVE_BTN,
-                            ButtonDesc::new(Rect::ZERO, "保存并关闭")
+                            ButtonDesc::new(Rect::ZERO, strings.close_confirm_save)
                                 .with_variant(ButtonVariant::Primary)
                                 .with_size(ButtonSize::Sm),
                             ThemeEditorAction::ConfirmApplyAndClose,
                         );
                         btns.button_action(
                             KEY_CLOSE_DISCARD_BTN,
-                            ButtonDesc::new(Rect::ZERO, "放弃更改并关闭")
+                            ButtonDesc::new(Rect::ZERO, strings.close_confirm_discard)
                                 .with_variant(ButtonVariant::Danger)
                                 .with_size(ButtonSize::Sm),
                             ThemeEditorAction::ConfirmDiscardAndClose,
                         );
                         btns.button_action(
                             KEY_CLOSE_CANCEL_BTN,
-                            ButtonDesc::new(Rect::ZERO, "继续编辑")
+                            ButtonDesc::new(Rect::ZERO, strings.close_confirm_cancel)
                                 .with_variant(ButtonVariant::Secondary)
                                 .with_size(ButtonSize::Sm),
                             ThemeEditorAction::CancelClose,
@@ -584,7 +596,7 @@ impl Application for ThemeEditorApp {
                 section_card(
                     body,
                     0x5445_3100,
-                    ThemeEditorSection::SurfaceAndOpacity.title(),
+                    strings.section_title(ThemeEditorSection::SurfaceAndOpacity),
                     |sec| {
                         let styles = [
                             SurfaceStyle::Acrylic,
@@ -593,10 +605,10 @@ impl Application for ThemeEditorApp {
                             SurfaceStyle::Flat,
                         ];
                         let style_labels: [&str; 4] = [
-                            surface_style_label(styles[0]),
-                            surface_style_label(styles[1]),
-                            surface_style_label(styles[2]),
-                            surface_style_label(styles[3]),
+                            strings.surface_style_label(styles[0]),
+                            strings.surface_style_label(styles[1]),
+                            strings.surface_style_label(styles[2]),
+                            strings.surface_style_label(styles[3]),
                         ];
                         let active_idx = styles
                             .iter()
@@ -615,7 +627,7 @@ impl Application for ThemeEditorApp {
                         slider_row(
                             sec,
                             KEY_SLIDER_SURFACE_OPACITY,
-                            "表面透明度",
+                            strings.slider_surface_opacity,
                             format!("{:.0}%", recipe.surface_opacity * 100.0),
                             recipe.surface_opacity,
                             SLIDER_SURFACE_OPACITY_MIN,
@@ -625,7 +637,7 @@ impl Application for ThemeEditorApp {
                         slider_row(
                             sec,
                             KEY_SLIDER_BLUR_RADIUS,
-                            "背景模糊半径",
+                            strings.slider_blur_radius,
                             format!("{:.0} px", recipe.blur_radius),
                             recipe.blur_radius,
                             SLIDER_BLUR_RADIUS_MIN,
@@ -635,7 +647,7 @@ impl Application for ThemeEditorApp {
                         slider_row(
                             sec,
                             KEY_SLIDER_SATURATION,
-                            "色彩饱和度",
+                            strings.slider_saturation,
                             format!("{:.2}x", recipe.saturation),
                             recipe.saturation,
                             SLIDER_SATURATION_MIN,
@@ -645,7 +657,7 @@ impl Application for ThemeEditorApp {
                         slider_row(
                             sec,
                             KEY_SLIDER_PANEL_DELTA,
-                            "面板层次差",
+                            strings.slider_panel_alpha_delta,
                             format!("{:+.2}", recipe.panel_alpha_delta),
                             recipe.panel_alpha_delta,
                             SLIDER_PANEL_ALPHA_DELTA_MIN,
@@ -655,7 +667,7 @@ impl Application for ThemeEditorApp {
                         slider_row(
                             sec,
                             KEY_SLIDER_LUMINOSITY,
-                            "亮度混合",
+                            strings.slider_luminosity_opacity,
                             format!("{:.0}%", recipe.luminosity_opacity * 100.0),
                             recipe.luminosity_opacity,
                             SLIDER_LUMINOSITY_OPACITY_MIN,
@@ -665,7 +677,7 @@ impl Application for ThemeEditorApp {
                         slider_row(
                             sec,
                             KEY_SLIDER_NOISE,
-                            "质感噪点",
+                            strings.slider_noise_opacity,
                             format!("{:.1}%", recipe.noise_opacity * 100.0),
                             recipe.noise_opacity,
                             SLIDER_NOISE_OPACITY_MIN,
@@ -678,12 +690,12 @@ impl Application for ThemeEditorApp {
                 section_card(
                     body,
                     0x5445_3200,
-                    ThemeEditorSection::BorderAndShadow.title(),
+                    strings.section_title(ThemeEditorSection::BorderAndShadow),
                     |sec| {
                         slider_row(
                             sec,
                             KEY_SLIDER_BORDER_OPACITY,
-                            "描边透明度",
+                            strings.slider_border_opacity,
                             format!("{:.0}%", recipe.border_opacity * 100.0),
                             recipe.border_opacity,
                             SLIDER_BORDER_OPACITY_MIN,
@@ -693,7 +705,7 @@ impl Application for ThemeEditorApp {
                         slider_row(
                             sec,
                             KEY_SLIDER_BORDER_WIDTH,
-                            "描边宽度",
+                            strings.slider_border_width,
                             format!("{:.1} px", recipe.border_width),
                             recipe.border_width,
                             SLIDER_BORDER_WIDTH_MIN,
@@ -703,7 +715,7 @@ impl Application for ThemeEditorApp {
                         slider_row(
                             sec,
                             KEY_SLIDER_SHADOW_SCALE,
-                            "阴影强度",
+                            strings.slider_shadow_scale,
                             format!("{:.2}x", recipe.shadow_scale),
                             recipe.shadow_scale,
                             SLIDER_SHADOW_SCALE_MIN,
@@ -716,7 +728,7 @@ impl Application for ThemeEditorApp {
                 section_card(
                     body,
                     0x5445_3300,
-                    ThemeEditorSection::CornerAndMetrics.title(),
+                    strings.section_title(ThemeEditorSection::CornerAndMetrics),
                     |sec| {
                         let presets = [
                             FloatingSpacingPreset::Compact,
@@ -724,9 +736,9 @@ impl Application for ThemeEditorApp {
                             FloatingSpacingPreset::Spacious,
                         ];
                         let labels: [&str; 3] = [
-                            spacing_preset_label(presets[0]),
-                            spacing_preset_label(presets[1]),
-                            spacing_preset_label(presets[2]),
+                            strings.spacing_preset_label(presets[0]),
+                            strings.spacing_preset_label(presets[1]),
+                            strings.spacing_preset_label(presets[2]),
                         ];
                         let active_idx = presets
                             .iter()
@@ -747,7 +759,7 @@ impl Application for ThemeEditorApp {
                         slider_row(
                             sec,
                             KEY_SLIDER_EDGE_INSET,
-                            "外边距",
+                            strings.slider_edge_inset,
                             format!("{:.0} px", metrics.edge_inset),
                             metrics.edge_inset,
                             SLIDER_SPACING_MIN,
@@ -757,7 +769,7 @@ impl Application for ThemeEditorApp {
                         slider_row(
                             sec,
                             KEY_SLIDER_BAR_PAD,
-                            "工具栏内边距",
+                            strings.slider_bar_pad,
                             format!("{:.0} px", metrics.bar_pad),
                             metrics.bar_pad,
                             SLIDER_SPACING_MIN,
@@ -767,7 +779,7 @@ impl Application for ThemeEditorApp {
                         slider_row(
                             sec,
                             KEY_SLIDER_CTRL_H,
-                            "控件高度",
+                            strings.slider_ctrl_height,
                             format!("{:.0} px", metrics.ctrl_h),
                             metrics.ctrl_h,
                             SLIDER_CTRL_HEIGHT_MIN,
@@ -777,7 +789,7 @@ impl Application for ThemeEditorApp {
                         slider_row(
                             sec,
                             KEY_SLIDER_PANEL_PAD,
-                            "面板内边距",
+                            strings.slider_panel_pad,
                             format!("{:.0} px", metrics.panel_pad),
                             metrics.panel_pad,
                             SLIDER_SPACING_MIN,
@@ -787,7 +799,7 @@ impl Application for ThemeEditorApp {
                         slider_row(
                             sec,
                             KEY_SLIDER_SECTION_GAP,
-                            "分区间距",
+                            strings.slider_section_gap,
                             format!("{:.0} px", metrics.section_gap),
                             metrics.section_gap,
                             SLIDER_SPACING_MIN,
@@ -800,7 +812,7 @@ impl Application for ThemeEditorApp {
                 section_card(
                     body,
                     0x5445_3400,
-                    ThemeEditorSection::TabActiveStyle.title(),
+                    strings.section_title(ThemeEditorSection::TabActiveStyle),
                     |sec| {
                         let modes = [
                             TabActiveStyle::AdaptiveMonochrome,
@@ -808,9 +820,9 @@ impl Application for ThemeEditorApp {
                             TabActiveStyle::SolidAccent,
                         ];
                         let labels: [&str; 3] = [
-                            tab_active_style_label(modes[0]),
-                            tab_active_style_label(modes[1]),
-                            tab_active_style_label(modes[2]),
+                            strings.tab_active_style_label(modes[0]),
+                            strings.tab_active_style_label(modes[1]),
+                            strings.tab_active_style_label(modes[2]),
                         ];
                         let active_idx = modes
                             .iter()
@@ -830,7 +842,7 @@ impl Application for ThemeEditorApp {
                         );
                         sec.segmented(
                             KEY_TAB_PREVIEW_SEG,
-                            SegmentedDesc::new(Rect::ZERO, &["概览", "属性", "样式"])
+                            SegmentedDesc::new(Rect::ZERO, &strings.preview_tabs)
                                 .with_selected(self.preview_tab_index)
                                 .with_active_style(current_tab_style),
                         );
@@ -840,12 +852,12 @@ impl Application for ThemeEditorApp {
                 section_card(
                     body,
                     0x5445_3500,
-                    ThemeEditorSection::ImportExportShare.title(),
+                    strings.section_title(ThemeEditorSection::ImportExportShare),
                     |sec| {
                         sec.row_start(0x5445_3510, 6.0, |row| {
                             row.button_action(
                                 KEY_EXPORT_BTN,
-                                ButtonDesc::new(Rect::ZERO, "导出配置")
+                                ButtonDesc::new(Rect::ZERO, strings.btn_export)
                                     .with_variant(ButtonVariant::Secondary)
                                     .with_size(ButtonSize::Sm)
                                     .with_shell_icon(FluentIcon::Upload),
@@ -853,7 +865,7 @@ impl Application for ThemeEditorApp {
                             );
                             row.button_action(
                                 KEY_SHARE_BTN,
-                                ButtonDesc::new(Rect::ZERO, "生成分享")
+                                ButtonDesc::new(Rect::ZERO, strings.btn_copy_share)
                                     .with_variant(ButtonVariant::Secondary)
                                     .with_size(ButtonSize::Sm)
                                     .with_shell_icon(FluentIcon::Share),
@@ -861,7 +873,7 @@ impl Application for ThemeEditorApp {
                             );
                             row.button_action(
                                 KEY_IMPORT_BTN,
-                                ButtonDesc::new(Rect::ZERO, "导入应用")
+                                ButtonDesc::new(Rect::ZERO, strings.btn_import)
                                     .with_variant(ButtonVariant::Primary)
                                     .with_size(ButtonSize::Sm)
                                     .with_shell_icon(FluentIcon::Download),
@@ -871,7 +883,7 @@ impl Application for ThemeEditorApp {
                         sec.text_input_fill(
                             KEY_JSON_INPUT,
                             TextInputDesc::text(self.controller.json_buffer())
-                                .with_placeholder("粘贴主题配置内容以导入，或点击导出生成"),
+                                .with_placeholder(strings.json_input_placeholder),
                         );
                     },
                 );
@@ -891,20 +903,24 @@ impl Application for ThemeEditorApp {
                 footer.row_start(KEY_FOOTER_BAR + 10, 6.0, |left| {
                     left.button_action(
                         KEY_RESET_BTN,
-                        ButtonDesc::new(Rect::ZERO, "恢复默认")
+                        ButtonDesc::new(Rect::ZERO, strings.btn_reset_default)
                             .with_variant(ButtonVariant::Subtle)
                             .with_size(ButtonSize::Sm)
                             .with_shell_icon(FluentIcon::RotateCcw),
                         ThemeEditorAction::ResetToSafeDefault,
                     );
                     if dirty {
-                        left.text(KEY_FOOTER_BAR + 11, "有未保存更改", TextStyle::sized(12.0));
+                        left.text(
+                            KEY_FOOTER_BAR + 11,
+                            strings.unsaved_changes_hint,
+                            TextStyle::sized(12.0),
+                        );
                     }
                 });
                 footer.row_start(KEY_FOOTER_BAR + 20, 6.0, |right| {
                     right.button_action(
                         KEY_DISCARD_BTN,
-                        ButtonDesc::new(Rect::ZERO, "放弃")
+                        ButtonDesc::new(Rect::ZERO, strings.btn_discard)
                             .with_variant(if dirty {
                                 ButtonVariant::Secondary
                             } else {
@@ -915,7 +931,7 @@ impl Application for ThemeEditorApp {
                     );
                     right.button_action(
                         KEY_APPLY_BTN,
-                        ButtonDesc::new(Rect::ZERO, "保存并应用")
+                        ButtonDesc::new(Rect::ZERO, strings.btn_apply)
                             .with_variant(ButtonVariant::Primary)
                             .with_size(ButtonSize::Sm)
                             .with_shell_icon(FluentIcon::Check),

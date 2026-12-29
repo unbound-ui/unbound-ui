@@ -3,6 +3,7 @@ use std::time::Instant;
 use unbound_app::theme_editor_window::{
     ThemeEditorBridge, ThemeEditorHostEnv, ThemeEditorHostUpdate,
 };
+use unbound_i18n::Locale;
 use unbound_theme::{
     DiagnosticSeverity, FLOATING_BLUR_MAX, FLOATING_BLUR_MIN, FLOATING_BORDER_OPACITY_MAX,
     FLOATING_BORDER_OPACITY_MIN, FLOATING_BORDER_WIDTH_MAX, FLOATING_BORDER_WIDTH_MIN,
@@ -13,6 +14,12 @@ use unbound_theme::{
     FloatingMetrics, FloatingSpacingPreset, FloatingSurfaceRecipe, FloatingTintPreset,
     SurfaceStyle, TabActiveStyle, ThemeDiagnostics, ThemeDirtyFlags, ThemeEditorSession, ThemeFile,
     ThemeImportError, ThemeKind, ThemeSafeFix, ThemeSet,
+};
+
+use crate::theme_editor::i18n::{
+    ThemeEditorStrings, host_theme_label_for_locale, preset_label_for_locale,
+    section_title_for_locale, spacing_preset_label_for_locale, surface_style_label_for_locale,
+    tab_active_style_label_for_locale,
 };
 
 pub const SLIDER_SURFACE_OPACITY_MIN: f32 = FLOATING_SURFACE_OPACITY_MIN;
@@ -75,14 +82,13 @@ impl ThemeEditorSection {
     ];
 
     #[must_use]
+    pub const fn title_for_locale(self, locale: Locale) -> &'static str {
+        section_title_for_locale(locale, self)
+    }
+
+    #[must_use]
     pub const fn title(self) -> &'static str {
-        match self {
-            Self::SurfaceAndOpacity => "浮层材质与颜色透明度",
-            Self::BorderAndShadow => "描边与阴影",
-            Self::CornerAndMetrics => "圆角与语义尺寸",
-            Self::TabActiveStyle => "标签页选中样式",
-            Self::ImportExportShare => "导入、导出与分享",
-        }
+        self.title_for_locale(Locale::ZhCn)
     }
 }
 
@@ -166,54 +172,27 @@ impl ThemeEditorAction {
 
 #[must_use]
 pub const fn host_theme_label(kind: ThemeKind) -> &'static str {
-    match kind {
-        ThemeKind::Light => "浅色模式",
-        ThemeKind::Dark => "深色模式",
-        ThemeKind::HighContrast => "高对比度",
-    }
+    host_theme_label_for_locale(Locale::ZhCn, kind)
 }
 
 #[must_use]
 pub const fn preset_label(preset: FloatingTintPreset) -> &'static str {
-    match preset {
-        FloatingTintPreset::Obsidian => "曜石",
-        FloatingTintPreset::DeepClear => "深透",
-        FloatingTintPreset::UltraClear => "极透",
-        FloatingTintPreset::HighContrastGlass => "高对比玻璃",
-        FloatingTintPreset::CoolSlate => "冷灰",
-        FloatingTintPreset::WarmPaper => "暖纸",
-    }
+    preset_label_for_locale(Locale::ZhCn, preset)
 }
 
 #[must_use]
 pub const fn surface_style_label(style: SurfaceStyle) -> &'static str {
-    match style {
-        SurfaceStyle::Acrylic => "亚克力",
-        SurfaceStyle::Solid => "实色",
-        SurfaceStyle::Translucent => "半透",
-        SurfaceStyle::Flat => "纯色",
-    }
+    surface_style_label_for_locale(Locale::ZhCn, style)
 }
 
 #[must_use]
 pub const fn spacing_preset_label(preset: FloatingSpacingPreset) -> &'static str {
-    match preset {
-        FloatingSpacingPreset::UltraCompact => "极紧凑",
-        FloatingSpacingPreset::Compact => "紧凑",
-        FloatingSpacingPreset::Standard => "标准",
-        FloatingSpacingPreset::Relaxed => "舒展",
-        FloatingSpacingPreset::Airy => "轻盈",
-        FloatingSpacingPreset::Spacious => "宽松",
-    }
+    spacing_preset_label_for_locale(Locale::ZhCn, preset)
 }
 
 #[must_use]
 pub const fn tab_active_style_label(style: TabActiveStyle) -> &'static str {
-    match style {
-        TabActiveStyle::AdaptiveMonochrome => "自适应单色",
-        TabActiveStyle::TranslucentAccentBorder => "半透强调描边",
-        TabActiveStyle::SolidAccent => "实色强调",
-    }
+    tab_active_style_label_for_locale(Locale::ZhCn, style)
 }
 
 pub struct ThemeEditorController {
@@ -273,6 +252,16 @@ impl ThemeEditorController {
     #[must_use]
     pub const fn host_env(&self) -> &ThemeEditorHostEnv {
         &self.host_env
+    }
+
+    #[must_use]
+    pub const fn locale(&self) -> Locale {
+        self.host_env.locale
+    }
+
+    #[must_use]
+    pub const fn strings(&self) -> ThemeEditorStrings {
+        ThemeEditorStrings::for_locale(self.host_env.locale)
     }
 
     #[must_use]
@@ -478,9 +467,10 @@ impl ThemeEditorController {
             ThemeEditorAction::SelectPreset(preset) => {
                 let outcome = self.session.reset_to_preset(preset);
                 self.publish_draft(outcome.dirty_flags, None);
+                let strings = self.strings();
                 self.set_notice(
                     ThemeEditorNoticeTone::Info,
-                    format!("已切换预设：{}", preset_label(preset)),
+                    strings.notice_preset_switched(preset),
                 );
                 true
             }
@@ -513,7 +503,11 @@ impl ThemeEditorController {
                 let outcome = self.session.apply_safe_fix(&code, &path);
                 if outcome.changed {
                     self.publish_draft(outcome.dirty_flags, None);
-                    self.set_notice(ThemeEditorNoticeTone::Success, "已应用安全修复".to_owned());
+                    let strings = self.strings();
+                    self.set_notice(
+                        ThemeEditorNoticeTone::Success,
+                        strings.notice_safe_fix_applied.to_owned(),
+                    );
                 }
                 outcome.changed
             }
@@ -521,9 +515,10 @@ impl ThemeEditorController {
                 let outcome = self.session.apply_all_safe_fixes();
                 if outcome.changed {
                     self.publish_draft(outcome.dirty_flags, None);
+                    let strings = self.strings();
                     self.set_notice(
                         ThemeEditorNoticeTone::Success,
-                        "已一键修复全部可见性告警".to_owned(),
+                        strings.notice_all_safe_fixes_applied.to_owned(),
                     );
                 }
                 outcome.changed
@@ -657,34 +652,46 @@ impl ThemeEditorController {
                 self.publish_draft(outcome.dirty_flags, None);
                 outcome.changed
             }
-            ThemeEditorAction::ExportJson => match self.session.export_draft_json() {
-                Ok(json) => {
-                    self.json_buffer = json;
-                    self.set_notice(
-                        ThemeEditorNoticeTone::Success,
-                        "已生成当前主题配置".to_owned(),
-                    );
-                    true
+            ThemeEditorAction::ExportJson => {
+                let strings = self.strings();
+                match self.session.export_draft_json() {
+                    Ok(json) => {
+                        self.json_buffer = json;
+                        self.set_notice(
+                            ThemeEditorNoticeTone::Success,
+                            strings.notice_exported.to_owned(),
+                        );
+                        true
+                    }
+                    Err(err) => {
+                        self.set_notice(
+                            ThemeEditorNoticeTone::Error,
+                            strings.notice_export_failed(&err.to_string()),
+                        );
+                        true
+                    }
                 }
-                Err(err) => {
-                    self.set_notice(ThemeEditorNoticeTone::Error, format!("导出失败：{err}"));
-                    true
+            }
+            ThemeEditorAction::CopyShareJson => {
+                let strings = self.strings();
+                match self.session.export_draft_json() {
+                    Ok(json) => {
+                        self.json_buffer = json;
+                        self.set_notice(
+                            ThemeEditorNoticeTone::Success,
+                            strings.notice_share_ready.to_owned(),
+                        );
+                        true
+                    }
+                    Err(err) => {
+                        self.set_notice(
+                            ThemeEditorNoticeTone::Error,
+                            strings.notice_share_failed(&err.to_string()),
+                        );
+                        true
+                    }
                 }
-            },
-            ThemeEditorAction::CopyShareJson => match self.session.export_draft_json() {
-                Ok(json) => {
-                    self.json_buffer = json;
-                    self.set_notice(
-                        ThemeEditorNoticeTone::Success,
-                        "分享文本已就绪，可直接复制".to_owned(),
-                    );
-                    true
-                }
-                Err(err) => {
-                    self.set_notice(ThemeEditorNoticeTone::Error, format!("生成分享失败：{err}"));
-                    true
-                }
-            },
+            }
             ThemeEditorAction::ImportJsonFromBuffer => {
                 let buf = self.json_buffer.clone();
                 self.import_json(&buf)
@@ -699,9 +706,10 @@ impl ThemeEditorController {
             ThemeEditorAction::ResetToSafeDefault => {
                 let outcome = self.session.reset_to_safe_default();
                 self.publish_draft(outcome.dirty_flags, None);
+                let strings = self.strings();
                 self.set_notice(
                     ThemeEditorNoticeTone::Info,
-                    "已恢复安全默认（可撤销）".to_owned(),
+                    strings.notice_reset_default.to_owned(),
                 );
                 true
             }
@@ -709,16 +717,21 @@ impl ThemeEditorController {
                 let outcome = self.session.discard();
                 self.publish_draft(outcome.dirty_flags, None);
                 self.close_confirm_open = false;
-                self.set_notice(ThemeEditorNoticeTone::Info, "已放弃未保存更改".to_owned());
+                let strings = self.strings();
+                self.set_notice(
+                    ThemeEditorNoticeTone::Info,
+                    strings.notice_discarded.to_owned(),
+                );
                 true
             }
             ThemeEditorAction::Apply => {
                 let commit = self.session.apply();
                 self.publish_draft(ThemeDirtyFlags::ALL, Some(commit.committed));
                 self.close_confirm_open = false;
+                let strings = self.strings();
                 self.set_notice(
                     ThemeEditorNoticeTone::Success,
-                    "主题更改已保存并应用".to_owned(),
+                    strings.notice_applied.to_owned(),
                 );
                 true
             }
@@ -754,8 +767,44 @@ impl ThemeEditorController {
         }
     }
 
+    pub fn copy_share_json_to_clipboard(
+        &mut self,
+        write_clipboard: impl FnOnce(&str) -> Result<(), String>,
+    ) -> bool {
+        self.session.commit_continuous_edit();
+        let strings = self.strings();
+        match self.session.export_draft_json() {
+            Ok(json) => {
+                self.json_buffer = json.clone();
+                match write_clipboard(&json) {
+                    Ok(()) => {
+                        self.set_notice(
+                            ThemeEditorNoticeTone::Success,
+                            strings.notice_share_copied.to_owned(),
+                        );
+                    }
+                    Err(err) => {
+                        self.set_notice(
+                            ThemeEditorNoticeTone::Warning,
+                            strings.notice_share_clipboard_fallback(&err),
+                        );
+                    }
+                }
+                true
+            }
+            Err(err) => {
+                self.set_notice(
+                    ThemeEditorNoticeTone::Error,
+                    strings.notice_share_failed(&err.to_string()),
+                );
+                true
+            }
+        }
+    }
+
     pub fn import_json(&mut self, json: &str) -> bool {
         self.session.commit_continuous_edit();
+        let strings = self.strings();
         match self.session.import_json_str(json) {
             Ok(imported) => {
                 self.publish_draft(imported.edit.dirty_flags, None);
@@ -766,15 +815,21 @@ impl ThemeEditorController {
                 if warn_count > 0 {
                     self.set_notice(
                         ThemeEditorNoticeTone::Warning,
-                        format!("导入成功，检测到 {warn_count} 项对比度或可见性提示"),
+                        strings.notice_imported_with_warnings(warn_count),
                     );
                 } else {
-                    self.set_notice(ThemeEditorNoticeTone::Success, "已导入主题配置".to_owned());
+                    self.set_notice(
+                        ThemeEditorNoticeTone::Success,
+                        strings.notice_imported.to_owned(),
+                    );
                 }
                 true
             }
             Err(ThemeImportError::InvalidJson(msg)) => {
-                self.set_notice(ThemeEditorNoticeTone::Error, format!("配置格式无效：{msg}"));
+                self.set_notice(
+                    ThemeEditorNoticeTone::Error,
+                    strings.notice_import_invalid_json(&msg),
+                );
                 false
             }
             Err(ThemeImportError::UnsupportedSchemaVersion {
@@ -783,7 +838,7 @@ impl ThemeEditorController {
             }) => {
                 self.set_notice(
                     ThemeEditorNoticeTone::Error,
-                    format!("不支持的配置版本（当前 {found}，最高支持 {max_supported}）"),
+                    strings.notice_import_unsupported_version(found, max_supported),
                 );
                 false
             }

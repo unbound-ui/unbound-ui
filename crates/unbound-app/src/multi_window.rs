@@ -2190,6 +2190,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     corner_ctx: host_ctx.runtime.context().corner_context(),
                     dpi_scale: host_ctx.os_scale,
                     host_title: host_ctx.config.title.clone(),
+                    locale: host_ctx.runtime.context().locale(),
                 };
                 let _ = bridge.sync_host_environment(env);
             }
@@ -8361,16 +8362,22 @@ impl<A: Application> WindowHostDriver for MultiWindowCoordinator<A> {
         {
             return None;
         }
-        let (owner_id, title) = self
-            .registry
-            .iter()
-            .next()
-            .map(|slot| (slot.id, slot.context.config.title.clone()))?;
+        let (owner_id, title, locale) = self.registry.iter().next().map(|slot| {
+            (
+                slot.id,
+                slot.context.config.title.clone(),
+                slot.context.runtime.context().locale(),
+            )
+        })?;
         let token = WindowLaunchToken::next();
         self.theme_editor_pending_owner = Some(owner_id);
         Some(
-            crate::theme_editor_window::theme_editor_window_config(&title, Some(owner_id))
-                .with_launch_token(token),
+            crate::theme_editor_window::theme_editor_window_config_for_locale(
+                &title,
+                Some(owner_id),
+                locale,
+            )
+            .with_launch_token(token),
         )
     }
 
@@ -8546,7 +8553,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 self.theme_editor_bridge.clone(),
                 self.theme_editor_factory.as_mut(),
             ) {
-                let (target_title, host_theme, a11y, corner_ctx, dpi_scale) =
+                let (target_title, host_theme, a11y, corner_ctx, dpi_scale, locale) =
                     self.registry.get(owner_id).map_or_else(
                         || {
                             (
@@ -8558,6 +8565,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 ),
                                 unbound_theme::CornerContext::default(),
                                 1.0,
+                                unbound_i18n::Locale::default(),
                             )
                         },
                         |ctx| {
@@ -8570,6 +8578,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 ),
                                 ctx.runtime.context().corner_context(),
                                 ctx.os_scale,
+                                ctx.runtime.context().locale(),
                             )
                         },
                     );
@@ -8580,6 +8589,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         corner_ctx,
                         dpi_scale,
                         host_title: target_title.clone(),
+                        locale,
                     });
                 let app = factory(bridge.clone());
                 match crate::theme_editor_window::ThemeEditorWindowSurface::create(
