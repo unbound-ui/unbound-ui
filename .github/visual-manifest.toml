@@ -159,6 +159,20 @@ states = [
 flows = []
 
 [[surfaces]]
+id = "theme-matrix-lab"
+board = "showcase-core"
+name = "全框架主题矩阵展厅"
+description = "1080p 全框架主题回归展厅：4 类语义表面、全量标准原生控件与悬浮玻璃组件同屏联动，覆盖明暗、高对比度与无障碍实色硬降级"
+viewport = "1920x1080"
+overlay = false
+states = [
+  { id = "light", description = "1080p 浅色主题全框架控件与悬浮玻璃矩阵", media = "webp", script = "node .agents/skills/unbound-ui-visual/scripts/capture-unbound-app.mjs --board-id showcase-core --launch-arg --demo --launch-arg theme-matrix --launch-arg --theme --launch-arg light" },
+  { id = "dark", description = "1080p 深色主题全框架控件与悬浮玻璃矩阵", media = "webp", script = "node .agents/skills/unbound-ui-visual/scripts/capture-unbound-app.mjs --board-id showcase-core --launch-arg --demo --launch-arg theme-matrix --launch-arg --theme --launch-arg dark" },
+  { id = "high-contrast", description = "1080p 高对比度与无障碍实色硬降级矩阵", media = "webp", script = "node .agents/skills/unbound-ui-visual/scripts/capture-unbound-app.mjs --board-id showcase-core --launch-arg --demo --launch-arg theme-matrix --launch-arg --theme --launch-arg high-contrast" },
+]
+flows = []
+
+[[surfaces]]
 id = "devtools-frame-debugger"
 board = "workspace-and-overlays"
 name = "F12 Frame 渲染管线帧调试器"
