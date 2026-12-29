@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use unbound_gpu::atlas::AtlasSet;
 use unbound_gpu::data::PassLayer;
@@ -381,6 +382,7 @@ pub struct ThemeEditorWindowSurface {
     scale: f32,
     pointer: Vec2,
     modifiers: PlatformModifiers,
+    last_clock_sync: Instant,
     title: String,
     host_theme: ThemeKind,
     minimized: bool,
@@ -480,6 +482,7 @@ impl ThemeEditorWindowSurface {
             scale,
             pointer: Vec2::ZERO,
             modifiers: PlatformModifiers::default(),
+            last_clock_sync: Instant::now(),
             title,
             host_theme: safe_theme,
             minimized: false,
@@ -567,6 +570,15 @@ impl ThemeEditorWindowSurface {
         self.dirty = true;
     }
 
+    fn sync_wall_clock(&mut self) {
+        let now = Instant::now();
+        let dt = now
+            .saturating_duration_since(self.last_clock_sync)
+            .as_secs_f64();
+        self.last_clock_sync = now;
+        self.runtime.sync_wall_clock(dt);
+    }
+
     pub fn handle_platform_event(
         &mut self,
         window: &NativeWindow,
@@ -607,6 +619,7 @@ impl ThemeEditorWindowSurface {
                 outcome.needs_redraw = true;
             }
             PlatformEvent::CursorMoved { x, y } => {
+                self.sync_wall_clock();
                 let effective_scale = self.runtime.context().effective_scale().max(0.5);
                 self.pointer = Vec2::new(*x as f32 / effective_scale, *y as f32 / effective_scale);
                 let dirty = self.runtime.pointer_move(self.pointer);
@@ -620,6 +633,7 @@ impl ThemeEditorWindowSurface {
                 button,
                 ..
             } => {
+                self.sync_wall_clock();
                 if let Some(btn) = crate::window_host_core::translate_pointer_button(*button) {
                     if *input_state == ButtonState::Pressed {
                         self.runtime.pointer_down(self.pointer, btn);
@@ -633,6 +647,7 @@ impl ThemeEditorWindowSurface {
             PlatformEvent::MouseWheel {
                 delta_x, delta_y, ..
             } => {
+                self.sync_wall_clock();
                 let _ = self
                     .runtime
                     .wheel(self.pointer, Vec2::new(*delta_x as f32, *delta_y as f32));

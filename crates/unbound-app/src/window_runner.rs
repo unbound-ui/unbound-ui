@@ -744,6 +744,7 @@ pub struct WindowedRunner<A: Application> {
     pointer: Vec2,
     modifiers: Modifiers,
     last_frame: Instant,
+    last_clock_sync: Instant,
     swapchain_dirty: bool,
     committed_request: (u32, u32),
     app_icon: Option<crate::icon::AppIcon>,
@@ -935,6 +936,7 @@ impl<A: Application> WindowedRunner<A> {
             pointer: Vec2::ZERO,
             modifiers: Modifiers::default(),
             last_frame: Instant::now(),
+            last_clock_sync: Instant::now(),
             swapchain_dirty: false,
             committed_request: (w, h),
             app_icon: host_capabilities
@@ -1712,6 +1714,14 @@ impl<A: Application> WindowedRunner<A> {
         } else {
             self.release_theme_editor_force_active();
         }
+    }
+
+    pub(crate) fn sync_wall_clock_at(&mut self, now: Instant) {
+        let dt = now
+            .saturating_duration_since(self.last_clock_sync)
+            .as_secs_f64();
+        self.last_clock_sync = now;
+        self.runtime.sync_wall_clock(dt);
     }
 
     fn sync_appearance(&mut self, window: &NativeWindow) {
@@ -4013,7 +4023,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         state.set_present_extensions(&device_extensions);
         self.sync_theme(window);
         self.sync_appearance(window);
-        self.last_frame = Instant::now();
+        let now = Instant::now();
+        self.last_frame = now;
+        self.last_clock_sync = now;
     }
 
     fn window_closing(&mut self, window: &NativeWindow) {
@@ -4121,16 +4133,20 @@ impl<A: Application> WindowedRunner<A> {
                     button,
                 } => {
                     if let Some(btn) = translate_pointer_button(button) {
+                        let now = Instant::now();
+                        self.sync_wall_clock_at(now);
                         if btn_state == ButtonState::Pressed {
                             self.runtime.pointer_down(self.pointer, btn);
                         } else {
                             self.runtime.pointer_up(self.pointer, btn);
                         }
-                        state.pacer.note_activity(Instant::now());
+                        state.pacer.note_activity(now);
                     }
                 }
                 PlatformEvent::MouseWheel { delta_x, delta_y } => {
-                    state.pacer.note_activity(Instant::now());
+                    let now = Instant::now();
+                    self.sync_wall_clock_at(now);
+                    state.pacer.note_activity(now);
                     self.runtime
                         .wheel(self.pointer, Vec2::new(delta_x as f32, delta_y as f32));
                 }
@@ -4364,6 +4380,8 @@ impl<A: Application> WindowedRunner<A> {
                 self.swapchain_dirty = true;
             }
             PlatformEvent::CursorMoved { x, y } => {
+                let now = Instant::now();
+                self.sync_wall_clock_at(now);
                 let effective_scale = self.runtime.context().effective_scale();
                 self.pointer = Vec2::new(x as f32 / effective_scale, y as f32 / effective_scale);
                 let mut caption_changed = false;
@@ -4378,11 +4396,7 @@ impl<A: Application> WindowedRunner<A> {
                 }
                 if !self.splash_is_showing() {
                     let dirty = self.runtime.pointer_move(self.pointer);
-                    let _ = crate::apply_pointer_move_frame_pacing(
-                        &mut state.pacer,
-                        dirty,
-                        Instant::now(),
-                    );
+                    let _ = crate::apply_pointer_move_frame_pacing(&mut state.pacer, dirty, now);
                 }
                 if caption_changed {
                     state.pacer.note_dirty();
@@ -4459,16 +4473,20 @@ impl<A: Application> WindowedRunner<A> {
                 if !self.splash_is_showing()
                     && let Some(btn) = translate_pointer_button(button)
                 {
+                    let now = Instant::now();
+                    self.sync_wall_clock_at(now);
                     if input_state == ButtonState::Pressed {
                         self.runtime.pointer_down(self.pointer, btn);
                     } else {
                         self.runtime.pointer_up(self.pointer, btn);
                     }
-                    state.pacer.note_activity(Instant::now());
+                    state.pacer.note_activity(now);
                 }
             }
             PlatformEvent::MouseWheel { delta_x, delta_y } => {
-                state.pacer.note_activity(Instant::now());
+                let now = Instant::now();
+                self.sync_wall_clock_at(now);
+                state.pacer.note_activity(now);
                 let prev_scale = self.runtime.context().ui_scale;
                 let was_osd_visible = self.runtime.context().is_scale_osd_visible();
                 let _ = self
@@ -5010,6 +5028,7 @@ impl<A: Application> WindowedRunner<A> {
         let raw_dt = now.saturating_duration_since(self.last_frame).as_secs_f32();
         let dt = resolve_frame_anim_dt(raw_dt, state.pacer.animating());
         self.last_frame = now;
+        self.last_clock_sync = now;
 
         self.sync_frame_pacing_from_context(state, now);
         let settled = state.poll_resize(now);
