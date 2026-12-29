@@ -260,6 +260,7 @@ pub struct AppConfig {
     pub context_menu_screenshot_policy: unbound_app::ContextMenuScreenshotPolicy,
     pub scale_osd: ScaleOsdConfig,
     pub frame_pacing: FramePacingConfig,
+    pub theme_editor_bridge: Option<unbound_app::theme_editor_window::ThemeEditorBridge>,
 }
 
 impl Default for AppConfig {
@@ -291,6 +292,7 @@ impl Default for AppConfig {
             context_menu_screenshot_policy: unbound_app::ContextMenuScreenshotPolicy::default(),
             scale_osd: ScaleOsdConfig::default(),
             frame_pacing: FramePacingConfig::default(),
+            theme_editor_bridge: None,
         }
     }
 }
@@ -299,6 +301,15 @@ impl AppConfig {
     #[must_use]
     pub const fn with_frame_pacing(mut self, frame_pacing: FramePacingConfig) -> Self {
         self.frame_pacing = frame_pacing;
+        self
+    }
+
+    #[must_use]
+    pub fn with_theme_editor_bridge(
+        mut self,
+        bridge: unbound_app::theme_editor_window::ThemeEditorBridge,
+    ) -> Self {
+        self.theme_editor_bridge = Some(bridge);
         self
     }
 
@@ -1394,6 +1405,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), Strin
     let window =
         PlatformWindow::new(&win_cfg).map_err(|err| format!("failed to open window: {err}"))?;
 
+    let theme_editor_bridge = config.theme_editor_bridge.clone();
     let mut adapter = FacadeAppAdapter::new(config, app);
     let viewport_pass_factories = adapter.collect_viewport_pass_factories();
     let wake = adapter.wake_handle();
@@ -1408,6 +1420,13 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), Strin
         .with_startup_warmup(warmup)
         .with_splash_controller(splash, startup_handle)
         .with_title_bar_config(runner_title_bar);
+
+    if let Some(bridge) = theme_editor_bridge {
+        runner = runner.with_theme_editor(
+            bridge,
+            crate::theme_editor::create_theme_editor_app_factory(),
+        );
+    }
 
     #[cfg(feature = "control-plane")]
     {

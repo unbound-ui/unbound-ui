@@ -11,6 +11,7 @@ pub mod settings;
 #[cfg(feature = "surfaces")]
 pub mod surfaces;
 pub mod text;
+pub mod theme_editor;
 pub mod welcome;
 
 pub mod app {
@@ -25,6 +26,14 @@ pub mod app {
     pub use unbound_app::splash::{
         SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase,
         SplashTickResult, StartupHandle, WakeHandle,
+    };
+    pub use unbound_app::theme_editor_window::{
+        THEME_EDITOR_WINDOW_DEFAULT_HEIGHT, THEME_EDITOR_WINDOW_DEFAULT_WIDTH,
+        THEME_EDITOR_WINDOW_MIN_HEIGHT, THEME_EDITOR_WINDOW_MIN_WIDTH, ThemeEditorAppFactory,
+        ThemeEditorBoxedApp, ThemeEditorBridge, ThemeEditorEventOutcome, ThemeEditorHostEnv,
+        ThemeEditorHostUpdate, ThemeEditorWindowSurface, apply_resolved_theme_to_context,
+        format_theme_editor_window_title, resolve_safe_editor_theme_kind, safe_theme_lut,
+        safe_theme_palette, theme_dirty_flags_to_app_dirty_flags, theme_editor_window_config,
     };
     pub use unbound_app::{
         ABSOLUTE_MIN_ZOOM, CameraSyncGroup, CameraSyncMode, CanvasCamera2D, DEFAULT_MAX_SYNC_ZOOM,

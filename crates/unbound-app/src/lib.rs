@@ -118,6 +118,7 @@ pub mod launch;
 pub mod layer_allocator;
 pub mod layer_transition;
 pub mod layered_background;
+pub mod theme_editor_window;
 pub use layered_background::{
     LayeredBackgroundFrame, LayeredBackgroundHost, LayeredBackgroundInputs,
     backdrop_preference_to_selection, derive_backdrop_degradation_reason,

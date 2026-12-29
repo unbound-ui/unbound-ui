@@ -1945,6 +1945,12 @@ pub struct MultiWindowCoordinator<A: Application> {
     devtools_windows: FxHashMap<WindowId, crate::devtools_window::DevToolsWindowSurface>,
     devtools_window_to_target: FxHashMap<WindowId, WindowId>,
     pending_devtools_creations: VecDeque<WindowId>,
+    theme_editor_window: Option<Box<crate::theme_editor_window::ThemeEditorWindowSurface>>,
+    theme_editor_owner: Option<WindowId>,
+    theme_editor_pending_owner: Option<WindowId>,
+    theme_editor_bridge: Option<crate::theme_editor_window::ThemeEditorBridge>,
+    theme_editor_factory: Option<crate::theme_editor_window::ThemeEditorAppFactory>,
+    theme_editor_force_active_owner: Option<WindowId>,
     gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker,
     gpu_recovery_aborted: bool,
     video_zero_copy_demoted: bool,
@@ -2084,10 +2090,124 @@ impl<A: Application> MultiWindowCoordinator<A> {
             devtools_windows: FxHashMap::default(),
             devtools_window_to_target: FxHashMap::default(),
             pending_devtools_creations: VecDeque::new(),
+            theme_editor_window: None,
+            theme_editor_owner: None,
+            theme_editor_pending_owner: None,
+            theme_editor_bridge: None,
+            theme_editor_factory: None,
+            theme_editor_force_active_owner: None,
             gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker::default(),
             gpu_recovery_aborted: false,
             video_zero_copy_demoted: false,
             last_resource_reclaim_tick: Instant::now(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_theme_editor(
+        mut self,
+        bridge: crate::theme_editor_window::ThemeEditorBridge,
+        factory: crate::theme_editor_window::ThemeEditorAppFactory,
+    ) -> Self {
+        self.theme_editor_bridge = Some(bridge);
+        self.theme_editor_factory = Some(factory);
+        self
+    }
+
+    pub fn open_theme_editor(&mut self) {
+        if let Some(bridge) = self.theme_editor_bridge.as_ref() {
+            bridge.request_open();
+        }
+    }
+
+    pub fn close_theme_editor(&mut self) {
+        if let Some(bridge) = self.theme_editor_bridge.as_ref() {
+            bridge.request_close();
+        }
+        self.sync_theme_editor_lifecycle();
+    }
+
+    #[must_use]
+    pub fn is_theme_editor_open(&self) -> bool {
+        self.theme_editor_window.is_some()
+    }
+
+    fn release_theme_editor_force_active(&mut self) {
+        if let Some(owner_id) = self.theme_editor_force_active_owner.take()
+            && let Some(host_ctx) = self.registry.get_mut(owner_id)
+        {
+            let _ = host_ctx.runtime.set_force_active_appearance(false);
+            host_ctx.note_pending_pacer_activity();
+        }
+    }
+
+    fn sync_theme_editor_lifecycle(&mut self) {
+        let target_owner = self
+            .theme_editor_owner
+            .filter(|id| self.registry.get(*id).is_some())
+            .or_else(|| self.registry.iter().next().map(|slot| slot.id));
+
+        if let Some(bridge) = self.theme_editor_bridge.clone() {
+            if bridge.take_close_request() {
+                self.theme_editor_pending_owner = None;
+                if let Some(surf) = self.theme_editor_window.take() {
+                    let wid = surf.window_id();
+                    surf.destroy();
+                    self.pending_window_close_requests.push(wid);
+                }
+                self.theme_editor_owner = None;
+            }
+            if let Some(update) = bridge.take_host_update() {
+                for slot in self.registry.iter_mut() {
+                    let dirty = crate::theme_editor_window::apply_resolved_theme_to_context(
+                        slot.context.runtime.context_mut(),
+                        &update.resolved,
+                        update.dirty_flags,
+                    );
+                    slot.context.runtime.mark(dirty);
+                    slot.context.note_pending_pacer_activity();
+                }
+            }
+            if let Some(owner_id) = target_owner
+                && let Some(host_ctx) = self.registry.get(owner_id)
+            {
+                let env = crate::theme_editor_window::ThemeEditorHostEnv {
+                    host_theme: host_ctx.runtime.context().theme,
+                    a11y: unbound_theme::AccessibilityContext::new(
+                        host_ctx.runtime.context().theme,
+                        true,
+                    ),
+                    corner_ctx: host_ctx.runtime.context().corner_context(),
+                    dpi_scale: host_ctx.os_scale,
+                    host_title: host_ctx.config.title.clone(),
+                };
+                let _ = bridge.sync_host_environment(env);
+            }
+        }
+
+        if let (Some(owner_id), Some(surf)) = (target_owner, self.theme_editor_window.as_mut()) {
+            let host_theme = self
+                .registry
+                .get(owner_id)
+                .map_or(unbound_theme::ThemeKind::Dark, |ctx| {
+                    ctx.runtime.context().theme
+                });
+            surf.sync_safe_theme_from_host(host_theme);
+            let want_force = surf.should_force_host_active_appearance();
+            if want_force {
+                if self.theme_editor_force_active_owner != Some(owner_id) {
+                    self.release_theme_editor_force_active();
+                    if let Some(host_ctx) = self.registry.get_mut(owner_id) {
+                        let _ = host_ctx.runtime.set_force_active_appearance(true);
+                        host_ctx.note_pending_pacer_activity();
+                        self.theme_editor_force_active_owner = Some(owner_id);
+                    }
+                }
+            } else {
+                self.release_theme_editor_force_active();
+            }
+        } else {
+            self.release_theme_editor_force_active();
         }
     }
 
@@ -6076,6 +6196,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
             gpu.mark_device_lost();
         }
 
+        self.theme_editor_pending_owner = None;
+        if let Some(surf) = self.theme_editor_window.take() {
+            let wid = surf.window_id();
+            surf.destroy();
+            self.pending_window_close_requests.push(wid);
+        }
+        self.theme_editor_owner = None;
+        self.release_theme_editor_force_active();
+
         self.devtools_window_to_target.clear();
         self.pending_devtools_creations.clear();
         for (host_id, mut surf) in self.devtools_windows.drain() {
@@ -6155,6 +6284,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if let Some(gpu) = &self.shared_gpu {
             gpu.abandon_after_device_lost();
         }
+
+        self.theme_editor_pending_owner = None;
+        if let Some(surf) = self.theme_editor_window.take() {
+            let wid = surf.window_id();
+            std::mem::forget(surf);
+            self.pending_window_close_requests.push(wid);
+        }
+        self.theme_editor_owner = None;
+        self.release_theme_editor_force_active();
 
         self.devtools_window_to_target.clear();
         self.pending_devtools_creations.clear();
@@ -7684,6 +7822,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
 impl<A: Application> Drop for MultiWindowCoordinator<A> {
     fn drop(&mut self) {
         self.invoke_all_on_app_exit();
+        self.theme_editor_pending_owner = None;
+        if let Some(surf) = self.theme_editor_window.take() {
+            surf.destroy();
+        }
+        self.theme_editor_owner = None;
+        self.release_theme_editor_force_active();
         self.devtools_window_to_target.clear();
         for (_, mut surf) in self.devtools_windows.drain() {
             surf.wait_all_in_flight_and_unbind_preview();
@@ -8191,6 +8335,33 @@ impl<A: Application> WindowHostDriver for MultiWindowCoordinator<A> {
         None
     }
 
+    fn take_pending_theme_editor_window_request(&mut self) -> Option<WindowConfig> {
+        let wants_open = self
+            .theme_editor_bridge
+            .as_ref()
+            .is_some_and(|bridge| bridge.take_open_request());
+        if !wants_open {
+            return None;
+        }
+        if self.theme_editor_window.is_some()
+            || self.theme_editor_pending_owner.is_some()
+            || self.theme_editor_factory.is_none()
+        {
+            return None;
+        }
+        let (owner_id, title) = self
+            .registry
+            .iter()
+            .next()
+            .map(|slot| (slot.id, slot.context.config.title.clone()))?;
+        let token = WindowLaunchToken::next();
+        self.theme_editor_pending_owner = Some(owner_id);
+        Some(
+            crate::theme_editor_window::theme_editor_window_config(&title, Some(owner_id))
+                .with_launch_token(token),
+        )
+    }
+
     fn take_pending_tray_prewarm_request(&mut self) -> Option<WindowConfig> {
         if self
             .tray_menu_host
@@ -8357,6 +8528,71 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
             return;
         }
+        if let Some(owner_id) = self.theme_editor_pending_owner.take() {
+            if let (Some(shared_gpu), Some(bridge), Some(factory)) = (
+                self.shared_gpu.as_ref().map(Arc::clone),
+                self.theme_editor_bridge.clone(),
+                self.theme_editor_factory.as_mut(),
+            ) {
+                let (target_title, host_theme, a11y, corner_ctx, dpi_scale) =
+                    self.registry.get(owner_id).map_or_else(
+                        || {
+                            (
+                                String::new(),
+                                unbound_theme::ThemeKind::Dark,
+                                unbound_theme::AccessibilityContext::new(
+                                    unbound_theme::ThemeKind::Dark,
+                                    true,
+                                ),
+                                unbound_theme::CornerContext::default(),
+                                1.0,
+                            )
+                        },
+                        |ctx| {
+                            (
+                                ctx.config.title.clone(),
+                                ctx.runtime.context().theme,
+                                unbound_theme::AccessibilityContext::new(
+                                    ctx.runtime.context().theme,
+                                    true,
+                                ),
+                                ctx.runtime.context().corner_context(),
+                                ctx.os_scale,
+                            )
+                        },
+                    );
+                let _ =
+                    bridge.sync_host_environment(crate::theme_editor_window::ThemeEditorHostEnv {
+                        host_theme,
+                        a11y,
+                        corner_ctx,
+                        dpi_scale,
+                        host_title: target_title.clone(),
+                    });
+                let app = factory(bridge.clone());
+                match crate::theme_editor_window::ThemeEditorWindowSurface::create(
+                    shared_gpu,
+                    window,
+                    &target_title,
+                    Some(owner_id),
+                    host_theme,
+                    bridge,
+                    app,
+                ) {
+                    Ok(editor_surface) => {
+                        self.theme_editor_window = Some(Box::new(editor_surface));
+                        self.theme_editor_owner = Some(owner_id);
+                        self.sync_theme_editor_lifecycle();
+                        window.request_redraw();
+                    }
+                    Err(err) => {
+                        eprintln!("[unbound-app] {err}");
+                        self.release_theme_editor_force_active();
+                    }
+                }
+            }
+            return;
+        }
         if !self.pending_devtools_creations.is_empty() && self.pending_created_configs.is_empty() {
             if let Some(host_id) = self.pending_devtools_creations.pop_front() {
                 if let (Some(shared_gpu), Some(host_ctx)) = (
@@ -8457,6 +8693,19 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         if window.is_popup() {
             return;
         }
+        if self
+            .theme_editor_window
+            .as_ref()
+            .is_some_and(|surf| surf.window_id() == id)
+        {
+            if let Some(surf) = self.theme_editor_window.take() {
+                surf.destroy();
+            }
+            self.theme_editor_owner = None;
+            self.theme_editor_pending_owner = None;
+            self.release_theme_editor_force_active();
+            return;
+        }
         if let Some(host_id) = self.devtools_window_to_target.remove(&id) {
             if let Some(mut surf) = self.devtools_windows.remove(&host_id) {
                 surf.wait_all_in_flight_and_unbind_preview();
@@ -8538,6 +8787,33 @@ impl<A: Application> MultiWindowCoordinator<A> {
         event: PlatformEvent,
     ) -> Flow {
         let id = platform_window_id(window);
+        if self
+            .theme_editor_window
+            .as_ref()
+            .is_some_and(|surf| surf.window_id() == id)
+        {
+            let outcome = if let Some(surf) = self.theme_editor_window.as_mut() {
+                surf.handle_platform_event(window, &event)
+            } else {
+                crate::theme_editor_window::ThemeEditorEventOutcome::default()
+            };
+            if outcome.close_requested {
+                if let Some(surf) = self.theme_editor_window.take() {
+                    let wid = surf.window_id();
+                    surf.destroy();
+                    self.pending_window_close_requests.push(wid);
+                }
+                self.theme_editor_owner = None;
+                self.theme_editor_pending_owner = None;
+                self.release_theme_editor_force_active();
+                return Flow::Continue;
+            }
+            self.sync_theme_editor_lifecycle();
+            if outcome.needs_redraw {
+                window.request_redraw();
+            }
+            return Flow::Continue;
+        }
         if let Some(&host_id) = self.devtools_window_to_target.get(&id) {
             let mut needs_redraw = false;
             let (dt_vp, dt_scale) = self
@@ -9327,6 +9603,28 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
     fn handle_window_frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
         let id = platform_window_id(window);
+        if self
+            .theme_editor_window
+            .as_ref()
+            .is_some_and(|surf| surf.window_id() == id)
+        {
+            state.pacer.set_animating(false);
+            self.sync_theme_editor_lifecycle();
+            let title = self
+                .theme_editor_owner
+                .and_then(|owner_id| self.registry.get(owner_id))
+                .map(|ctx| ctx.config.title.clone())
+                .unwrap_or_default();
+            if let Some(surf) = self.theme_editor_window.as_mut() {
+                surf.set_title(window, &title);
+                if surf.dirty {
+                    if let Err(err) = surf.render() {
+                        eprintln!("[unbound-app] {err}");
+                    }
+                }
+            }
+            return Flow::Continue;
+        }
         if let Some(&host_id) = self.devtools_window_to_target.get(&id) {
             state.pacer.set_animating(false);
             let Some(host_ctx) = self.registry.get_mut(host_id) else {
