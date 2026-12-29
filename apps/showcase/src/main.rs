@@ -1653,16 +1653,23 @@ fn run_gallery(options: GalleryOptions) {
         .demo
         .as_deref()
         .is_some_and(|s| s.eq_ignore_ascii_case("icon-motion-qa"));
+    let theme_matrix_demo = options
+        .demo
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("theme-matrix"));
     let focus_icon_motion = icon_motion_qa_demo
         || options
             .section
             .as_deref()
             .is_some_and(|s| s.eq_ignore_ascii_case("icon-motion"));
 
-    if !icon_motion_qa_demo && let Some(slug) = options.demo.as_deref() {
+    if !icon_motion_qa_demo
+        && !theme_matrix_demo
+        && let Some(slug) = options.demo.as_deref()
+    {
         let Some(kind) = StandaloneDemoKind::from_slug(slug) else {
             eprintln!(
-                "unknown demo: {slug} (supported: multi-window, workbench, docking, window-chrome)"
+                "unknown demo: {slug} (supported: multi-window, workbench, docking, window-chrome, theme-matrix)"
             );
             std::process::exit(2);
         };
@@ -1920,6 +1927,8 @@ fn run_gallery(options: GalleryOptions) {
             if icon_motion_qa_demo {
                 app.navigate_to_icon_motion_section();
                 app.state.demo.icon_motion.damage_overlay = true;
+            } else if theme_matrix_demo {
+                app.state.active_page = showcase::pages::PageId::ThemeLab;
             } else if let Some(page) = initial_page {
                 if page == showcase::pages::PageId::Icons && focus_icon_motion {
                     app.navigate_to_icon_motion_section();
@@ -2177,7 +2186,7 @@ mod tests {
     fn the_gallery_starts_on_home_with_a_full_catalogue() {
         let app = GalleryApp::new();
         assert_eq!(app.state.active_page, PageId::Home);
-        assert_eq!(PageId::ALL.len(), 33);
+        assert_eq!(PageId::ALL.len(), 34);
         assert!(!PageId::Home.examples().is_empty());
         assert!(PageId::Telemetry.examples().len() >= 2);
         assert!(!PageId::Systems.examples().is_empty());

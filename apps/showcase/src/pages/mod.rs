@@ -17,6 +17,7 @@ pub mod path_picker;
 pub mod settings;
 pub mod systems;
 pub mod text_render;
+pub mod theme_lab;
 
 use unbound_app::Locale;
 use unbound_math::Rect;
@@ -99,6 +100,7 @@ impl CategoryId {
             Self::Home => &[PageId::Home],
             Self::Design => &[
                 PageId::Colors,
+                PageId::ThemeLab,
                 PageId::Typography,
                 PageId::Fonts,
                 PageId::Elevation,
@@ -273,10 +275,11 @@ pub enum PageId {
     PathPicker,
     DagTable,
     MultiViewport,
+    ThemeLab,
 }
 
 impl PageId {
-    pub const ALL: [PageId; 33] = [
+    pub const ALL: [PageId; 34] = [
         PageId::Home,
         PageId::Colors,
         PageId::Typography,
@@ -310,6 +313,7 @@ impl PageId {
         PageId::PathPicker,
         PageId::DagTable,
         PageId::MultiViewport,
+        PageId::ThemeLab,
     ];
 
     #[must_use]
@@ -349,6 +353,7 @@ impl PageId {
             Self::PathPicker => 30,
             Self::DagTable => 31,
             Self::MultiViewport => 32,
+            Self::ThemeLab => 33,
         }
     }
 
@@ -363,6 +368,7 @@ impl PageId {
         match self {
             Self::Home => CategoryId::Home,
             Self::Colors
+            | Self::ThemeLab
             | Self::Typography
             | Self::Fonts
             | Self::Elevation
@@ -423,6 +429,7 @@ impl PageId {
             Self::Parity => parity_report::PARITY_INFO,
             Self::Backdrop => backdrop::BACKDROP_INFO,
             Self::TextRender => text_render::TEXT_RENDER_INFO,
+            Self::ThemeLab => theme_lab::THEME_LAB_INFO,
         }
     }
 
@@ -599,6 +606,11 @@ impl PageId {
                 "文本渲染",
                 "运行期切换 DirectWrite 与 Swash 光栅器、亚像素相位档位、欧氏距离场与 Emoji 路径；底部状态栏实时呈现实际生效报告。",
             ),
+            Self::ThemeLab => (
+                "全框架主题矩阵展厅",
+                "主题矩阵",
+                "同屏检视卡片、面板、浮层与对话框四类语义表面，全量原生标准控件与悬浮玻璃组件在明暗、高对比度与关闭透明降级下的实时联动。",
+            ),
         };
         PageInfo {
             title,
@@ -646,6 +658,7 @@ impl PageId {
             Self::Parity => parity_report::PARITY_EXAMPLES,
             Self::Backdrop => backdrop::BACKDROP_EXAMPLES,
             Self::TextRender => text_render::TEXT_RENDER_EXAMPLES,
+            Self::ThemeLab => theme_lab::THEME_LAB_EXAMPLES,
         }
     }
 
@@ -690,6 +703,9 @@ impl PageId {
             }
             Self::TextRender => {
                 "文本渲染 光栅化 亚像素 相位 距离场 emoji directwrite swash cosmic text render console"
+            }
+            Self::ThemeLab => {
+                "主题 矩阵 表面 卡片 面板 浮层 对话框 悬浮 玻璃 高对比度 透明 降级 密度 theme matrix lab"
             }
         }
     }
@@ -1365,6 +1381,8 @@ impl KnobSpec {
             "Group A pan X" => "A 组水平平移",
             "Geometry" => "裁切几何",
             "Pair mode" => "成对比对模式",
+            "Transparency" => "透明效果",
+            "DPI Preview" => "DPI 缩放预览",
             other => other,
         }
     }
@@ -1726,6 +1744,16 @@ impl KnobSpec {
             "Onion" => "洋葱皮",
             "Blink" => "闪烁比对",
             "Split" => "分割线",
+            "Follow" => "跟随宿主",
+            "Light" => "浅色",
+            "Dark" => "深色",
+            "High Contrast" => "高对比度",
+            "Teal" => "青绿",
+            "Amber" => "琥珀",
+            "Rose" => "玫瑰红",
+            "1.0x" => "1.0 倍",
+            "1.5x" => "1.5 倍",
+            "2.0x" => "2.0 倍",
             other => other,
         }
     }
@@ -1788,6 +1816,8 @@ pub enum DemoKind {
     ParityReport,
     Backdrop,
     TextRender,
+    ThemeMatrix,
+    ThemeMatrixTokens,
     Component { id: WidgetCatalogId },
 }
 
@@ -2152,6 +2182,14 @@ impl ExampleDef {
                 "文本渲染管线控制台 (Text Render Pipeline Console)",
                 "运行期切换光栅化后端、亚像素相位档位与距离场设置；底部状态栏实时呈现实际生效报告。",
             ),
+            DemoKind::ThemeMatrix => (
+                "全框架主题矩阵 (Full-Framework Theme Matrix)",
+                "同屏展示四类语义表面、原生标准控件与悬浮玻璃组件，支持明暗/高对比度与关闭透明实色保护降级的实时联动。",
+            ),
+            DemoKind::ThemeMatrixTokens => (
+                "无障碍与表面状态对照 (Accessibility & Surface Parity Matrix)",
+                "并排校验浅色、深色、高对比度与关闭透明降级四态下的表面不透明度、模糊半径与查找表完整性。",
+            ),
             DemoKind::Component { id } => (
                 components::component_nav_label_localized(id, locale),
                 components::component_description_localized(id, locale),
@@ -2308,6 +2346,8 @@ pub fn render_demo(ctx: &mut DemoCtx<'_, '_>, demo: DemoKind) {
         DemoKind::ParityReport => parity_report::report(ctx),
         DemoKind::Backdrop => backdrop::backdrop(ctx),
         DemoKind::TextRender => text_render::text_render(ctx),
+        DemoKind::ThemeMatrix => theme_lab::theme_matrix(ctx),
+        DemoKind::ThemeMatrixTokens => theme_lab::theme_matrix_tokens(ctx),
         DemoKind::Component { id } => components::component(ctx, id),
     }
 }

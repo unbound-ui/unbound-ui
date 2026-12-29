@@ -398,6 +398,13 @@ mod tests {
                 ..Default::default()
             })
         );
+        assert_eq!(
+            parse_args(&["--demo", "theme-matrix"]).unwrap(),
+            Command::Gallery(GalleryOptions {
+                demo: Some("theme-matrix".to_string()),
+                ..Default::default()
+            })
+        );
     }
 
     #[test]

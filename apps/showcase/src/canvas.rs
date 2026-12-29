@@ -358,9 +358,22 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    #[must_use]
+    pub fn surface_context(&self) -> unbound_widgets::SurfaceContext {
+        self.surface_context
+    }
+
     pub fn surface_chrome(&mut self, chrome: unbound_widgets::SurfaceChrome) {
+        self.surface_chrome_with_context(chrome, self.surface_context);
+    }
+
+    pub fn surface_chrome_with_context(
+        &mut self,
+        chrome: unbound_widgets::SurfaceChrome,
+        surface_context: unbound_widgets::SurfaceContext,
+    ) {
         let outer_clip_idx = self.clip_index();
-        let resolved = chrome.resolve(self.surface_context);
+        let resolved = chrome.resolve(surface_context);
         let mut first_surface_z = None;
         for mut primitive in resolved.primitives {
             let prim_z = self.next_z();
