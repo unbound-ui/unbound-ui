@@ -2,7 +2,10 @@ use serde::{Deserialize, Serialize};
 use unbound_math::color::Color;
 
 use crate::corner::CornerContext;
-use crate::floating_metrics::{FloatingMetrics, FloatingMetricsInput};
+use crate::floating_metrics::{
+    FLOATING_MAX_CTRL_HEIGHT, FLOATING_MAX_SPACING, FLOATING_MIN_CTRL_HEIGHT, FloatingMetrics,
+    FloatingMetricsInput,
+};
 use crate::floating_surface::{
     FLOATING_BLUR_MAX, FLOATING_BLUR_MIN, FLOATING_BORDER_OPACITY_MAX, FLOATING_BORDER_OPACITY_MIN,
     FLOATING_BORDER_WIDTH_MAX, FLOATING_BORDER_WIDTH_MIN, FLOATING_LUMINOSITY_OPACITY_MAX,
@@ -11,12 +14,21 @@ use crate::floating_surface::{
     FLOATING_SURFACE_OPACITY_MAX, FLOATING_SURFACE_OPACITY_MIN, FloatingSurfaceRecipe,
     FloatingTintPreset, ResolvedFloatingSurface, TabActiveStyle,
 };
+use crate::surface::{ResolvedSurface, SurfaceRole};
+use crate::theme_file::{
+    ResolvedDensity, ResolvedSurfaces, ResolvedWidgetStylePatch, ResolvedWidgetStyles,
+    ThemeWidgetKind,
+};
 use crate::{Palette, SurfaceStyle, ThemeKind, Token};
 
 pub const DIAG_L0_CLAMPED: &str = "L0_CLAMPED";
 pub const DIAG_L1_TEXT_CONTRAST: &str = "L1_WCAG_TEXT_CONTRAST";
 pub const DIAG_L1_TAB_ACTIVE_CONTRAST: &str = "L1_WCAG_TAB_ACTIVE_CONTRAST";
 pub const DIAG_L1_UI_CONTRAST: &str = "L1_WCAG_UI_CONTRAST";
+pub const DIAG_L1_SURFACE_TEXT_CONTRAST: &str = "L1_SURFACE_WCAG_TEXT_CONTRAST";
+pub const DIAG_L1_SURFACE_UI_CONTRAST: &str = "L1_SURFACE_WCAG_UI_CONTRAST";
+pub const DIAG_L1_WIDGET_CONTRAST: &str = "L1_WIDGET_WCAG_CONTRAST";
+pub const DIAG_L1_WIDGET_HIT_TARGET: &str = "L1_WIDGET_HIT_TARGET_TOO_SMALL";
 pub const DIAG_L1_TRANSLUCENT_VISIBILITY: &str = "L1_TRANSLUCENT_VISIBILITY_FLOOR";
 pub const DIAG_L1_LOW_OPACITY_LOW_BLUR: &str = "L1_LOW_OPACITY_LOW_BLUR";
 pub const DIAG_L1_DARK_HIGH_SAT_MUDDY: &str = "L1_DARK_HIGH_SATURATION_MUDDY";
@@ -32,6 +44,12 @@ pub const L1_LOW_OPACITY_THRESHOLD: f32 = 0.45;
 pub const L1_LOW_BLUR_THRESHOLD: f32 = 12.0;
 pub const L1_MIN_PANEL_INNER_WIDTH: f32 = 120.0;
 pub const L1_MIN_DOCK_INNER_WIDTH: f32 = 100.0;
+pub const L1_MIN_WIDGET_HIT_TARGET_PX: f32 = 24.0;
+pub const L1_CRITICAL_WIDGET_HIT_TARGET_PX: f32 = 16.0;
+pub const L1_MIN_INDICATOR_SIZE_PX: f32 = 16.0;
+pub const L1_CRITICAL_INDICATOR_SIZE_PX: f32 = 12.0;
+pub const L0_WIDGET_DIM_MAX: f32 = 512.0;
+pub const L0_WIDGET_BORDER_WIDTH_MAX: f32 = FLOATING_BORDER_WIDTH_MAX * 4.0;
 
 const EPSILON: f32 = 1e-5;
 const ADR_0127_CHROMATIC_PROBES: [(&str, [f32; 3]); 2] = [
@@ -1003,6 +1021,807 @@ pub fn validate_only(
     resolve_and_validate(input, a11y).diagnostics
 }
 
+#[must_use]
+pub fn clamp_resolved_surface_l0(
+    mut surface: ResolvedSurface,
+    diagnostics: &mut ThemeDiagnostics,
+) -> ResolvedSurface {
+    let prefix = format!("surfaces.{}", surface.role.name());
+    let fill_min = if surface.effective_style.uses_transparency() {
+        0.0
+    } else {
+        1.0
+    };
+    surface.fill_opacity = clamp_l0_param(
+        surface.fill_opacity,
+        fill_min,
+        1.0,
+        1.0,
+        &format!("{prefix}.fill_opacity"),
+        diagnostics,
+    );
+    if let Some(mut tint) = surface.tint_srgb {
+        for (idx, ch) in tint.iter_mut().enumerate() {
+            *ch = clamp_l0_param(
+                *ch,
+                0.0,
+                1.0,
+                if idx == 3 { surface.fill_opacity } else { 0.0 },
+                &format!("{prefix}.tint_srgb[{idx}]"),
+                diagnostics,
+            );
+        }
+        surface.tint_srgb = Some(tint);
+    }
+    surface.blur_radius = clamp_l0_param(
+        surface.blur_radius,
+        0.0,
+        FLOATING_BLUR_MAX,
+        0.0,
+        &format!("{prefix}.blur_radius"),
+        diagnostics,
+    );
+    surface.saturation = clamp_l0_param(
+        surface.saturation,
+        FLOATING_SATURATION_MIN,
+        FLOATING_SATURATION_MAX,
+        1.0,
+        &format!("{prefix}.saturation"),
+        diagnostics,
+    );
+    surface.luminosity_opacity = clamp_l0_param(
+        surface.luminosity_opacity,
+        FLOATING_LUMINOSITY_OPACITY_MIN,
+        FLOATING_LUMINOSITY_OPACITY_MAX,
+        0.0,
+        &format!("{prefix}.luminosity_opacity"),
+        diagnostics,
+    );
+    surface.noise_opacity = clamp_l0_param(
+        surface.noise_opacity,
+        FLOATING_NOISE_OPACITY_MIN,
+        FLOATING_NOISE_OPACITY_MAX,
+        0.0,
+        &format!("{prefix}.noise_opacity"),
+        diagnostics,
+    );
+    surface.border_opacity = clamp_l0_param(
+        surface.border_opacity,
+        FLOATING_BORDER_OPACITY_MIN,
+        1.0,
+        1.0,
+        &format!("{prefix}.border_opacity"),
+        diagnostics,
+    );
+    surface.border_width = clamp_l0_param(
+        surface.border_width,
+        FLOATING_BORDER_WIDTH_MIN,
+        FLOATING_BORDER_WIDTH_MAX,
+        1.0,
+        &format!("{prefix}.border_width"),
+        diagnostics,
+    );
+    surface.shadow_scale = clamp_l0_param(
+        surface.shadow_scale,
+        0.0,
+        2.0,
+        1.0,
+        &format!("{prefix}.shadow_scale"),
+        diagnostics,
+    );
+    surface
+}
+
+#[must_use]
+pub fn clamp_widget_styles_l0(
+    mut widgets: ResolvedWidgetStyles,
+    diagnostics: &mut ThemeDiagnostics,
+) -> ResolvedWidgetStyles {
+    for kind in ThemeWidgetKind::ALL {
+        let mut patch = widgets.get(kind);
+        if patch.is_empty() {
+            continue;
+        }
+        let prefix = format!("widgets.{}", kind.name());
+        if let Some(v) = patch.radius {
+            patch.radius = Some(clamp_l0_param(
+                v,
+                0.0,
+                L0_WIDGET_DIM_MAX,
+                0.0,
+                &format!("{prefix}.radius"),
+                diagnostics,
+            ));
+        }
+        if let Some(v) = patch.border_width {
+            patch.border_width = Some(clamp_l0_param(
+                v,
+                0.0,
+                L0_WIDGET_BORDER_WIDTH_MAX,
+                1.0,
+                &format!("{prefix}.border_width"),
+                diagnostics,
+            ));
+        }
+        if let Some(v) = patch.padding_x {
+            patch.padding_x = Some(clamp_l0_param(
+                v,
+                0.0,
+                FLOATING_MAX_SPACING,
+                0.0,
+                &format!("{prefix}.padding_x"),
+                diagnostics,
+            ));
+        }
+        if let Some(v) = patch.padding_y {
+            patch.padding_y = Some(clamp_l0_param(
+                v,
+                0.0,
+                FLOATING_MAX_SPACING,
+                0.0,
+                &format!("{prefix}.padding_y"),
+                diagnostics,
+            ));
+        }
+        if let Some(v) = patch.height {
+            patch.height = Some(clamp_l0_param(
+                v,
+                0.0,
+                L0_WIDGET_DIM_MAX,
+                0.0,
+                &format!("{prefix}.height"),
+                diagnostics,
+            ));
+        }
+        if let Some(v) = patch.size {
+            patch.size = Some(clamp_l0_param(
+                v,
+                0.0,
+                L0_WIDGET_DIM_MAX,
+                0.0,
+                &format!("{prefix}.size"),
+                diagnostics,
+            ));
+        }
+        widgets.set(kind, patch);
+    }
+    widgets
+}
+
+#[must_use]
+pub fn clamp_density_l0(
+    mut density: ResolvedDensity,
+    diagnostics: &mut ThemeDiagnostics,
+) -> ResolvedDensity {
+    let baseline = density.preset.baseline();
+    density.control_height = clamp_l0_param(
+        density.control_height,
+        FLOATING_MIN_CTRL_HEIGHT,
+        FLOATING_MAX_CTRL_HEIGHT,
+        baseline.control_height,
+        "density.control_height",
+        diagnostics,
+    );
+    density.control_padding_x = clamp_l0_param(
+        density.control_padding_x,
+        0.0,
+        FLOATING_MAX_SPACING,
+        baseline.control_padding_x,
+        "density.control_padding_x",
+        diagnostics,
+    );
+    density.item_gap = clamp_l0_param(
+        density.item_gap,
+        0.0,
+        FLOATING_MAX_SPACING,
+        baseline.item_gap,
+        "density.item_gap",
+        diagnostics,
+    );
+    density.section_gap = clamp_l0_param(
+        density.section_gap,
+        0.0,
+        FLOATING_MAX_SPACING,
+        baseline.section_gap,
+        "density.section_gap",
+        diagnostics,
+    );
+    density.card_padding = clamp_l0_param(
+        density.card_padding,
+        0.0,
+        FLOATING_MAX_SPACING,
+        baseline.card_padding,
+        "density.card_padding",
+        diagnostics,
+    );
+    density
+}
+
+#[must_use]
+pub fn apply_l2_accessibility_degradation_surface(
+    surface: ResolvedSurface,
+    a11y: AccessibilityContext,
+    diagnostics: &mut ThemeDiagnostics,
+) -> ResolvedSurface {
+    if !a11y.forces_solid() {
+        return surface;
+    }
+
+    let degraded =
+        surface.apply_a11y_degradation(a11y.theme_kind, a11y.system_transparency_enabled);
+    let reason = if matches!(a11y.theme_kind, ThemeKind::HighContrast) {
+        "HighContrast theme active"
+    } else {
+        "system transparency disabled"
+    };
+    diagnostics.push(ThemeDiagnostic::new(
+        DiagnosticSeverity::Info,
+        DIAG_L2_A11Y_DEGRADED,
+        format!("surfaces.{}.effective_style", degraded.role.name()),
+        format!(
+            "{reason}: forced {} SurfaceStyle::Solid with blur_radius=0.0, fill_opacity=1.0, border_width={:.2}",
+            degraded.role.name(),
+            degraded.border_width
+        ),
+        None,
+    ));
+    degraded
+}
+
+#[must_use]
+pub fn apply_l2_accessibility_degradation_surfaces(
+    surfaces: ResolvedSurfaces,
+    a11y: AccessibilityContext,
+    diagnostics: &mut ThemeDiagnostics,
+) -> ResolvedSurfaces {
+    ResolvedSurfaces {
+        card: apply_l2_accessibility_degradation_surface(surfaces.card, a11y, diagnostics),
+        panel: apply_l2_accessibility_degradation_surface(surfaces.panel, a11y, diagnostics),
+        overlay: apply_l2_accessibility_degradation_surface(surfaces.overlay, a11y, diagnostics),
+        dialog: apply_l2_accessibility_degradation_surface(surfaces.dialog, a11y, diagnostics),
+    }
+}
+
+fn effective_surface_background(surface: ResolvedSurface, palette: &Palette) -> Color {
+    let base_bg = match surface.role {
+        SurfaceRole::Overlay | SurfaceRole::Panel => palette.color(Token::CANVAS_BACKDROP),
+        SurfaceRole::Card | SurfaceRole::Dialog => palette.color(Token::SURFACE),
+    };
+    let fill_fg = if let Some(tint_srgb) = surface.tint_srgb {
+        srgb_rgba_to_linear_color(tint_srgb)
+    } else {
+        let token_color = palette.color(surface.fill_token);
+        let alpha = (token_color.a * surface.fill_opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        Color::new(token_color.r, token_color.g, token_color.b, alpha)
+    };
+    composite_over_opaque(fill_fg, base_bg)
+}
+
+fn linear_channel_to_srgb(c: f32) -> f32 {
+    if !c.is_finite() {
+        return 0.0;
+    }
+    let clamped = c.clamp(0.0, 1.0);
+    if clamped <= 0.003_130_8 {
+        clamped * 12.92
+    } else {
+        1.055 * clamped.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn effective_surface_tint_srgb3(surface: ResolvedSurface, palette: &Palette) -> [f32; 3] {
+    if let Some(tint_srgb) = surface.tint_srgb {
+        [tint_srgb[0], tint_srgb[1], tint_srgb[2]]
+    } else {
+        let token_color = palette.color(surface.fill_token);
+        [
+            linear_channel_to_srgb(token_color.r),
+            linear_channel_to_srgb(token_color.g),
+            linear_channel_to_srgb(token_color.b),
+        ]
+    }
+}
+
+pub fn validate_surface_l1(
+    surface: ResolvedSurface,
+    palette: &Palette,
+    diagnostics: &mut ThemeDiagnostics,
+) {
+    let role_name = surface.role.name();
+    let prefix = format!("surfaces.{role_name}");
+    let effective_bg = effective_surface_background(surface, palette);
+
+    let text_primary = palette.color(Token::TEXT_PRIMARY);
+    let text_ratio = wcag_contrast_ratio(text_primary, effective_bg);
+    if text_ratio < WCAG_TEXT_CONTRAST_MIN {
+        let severity = if text_ratio < WCAG_UI_CONTRAST_MIN {
+            DiagnosticSeverity::Error
+        } else {
+            DiagnosticSeverity::Warning
+        };
+        diagnostics.push(ThemeDiagnostic::new(
+            severity,
+            DIAG_L1_SURFACE_TEXT_CONTRAST,
+            format!("{prefix}.fill_token"),
+            format!(
+                "primary text contrast {text_ratio:.2}:1 against {role_name} surface is below WCAG AA {WCAG_TEXT_CONTRAST_MIN:.1}:1"
+            ),
+            Some(format!(
+                "adjust {prefix}.fill_token, surface_opacity, or TEXT_PRIMARY for >= 4.5:1 contrast"
+            )),
+        ));
+    }
+
+    let text_secondary = palette.color(Token::TEXT_SECONDARY);
+    let ui_ratio = wcag_contrast_ratio(text_secondary, effective_bg);
+    if ui_ratio < WCAG_UI_CONTRAST_MIN {
+        diagnostics.push(ThemeDiagnostic::new(
+            DiagnosticSeverity::Warning,
+            DIAG_L1_SURFACE_UI_CONTRAST,
+            format!("{prefix}.fill_token"),
+            format!(
+                "secondary text/UI contrast {ui_ratio:.2}:1 against {role_name} surface is below WCAG UI {WCAG_UI_CONTRAST_MIN:.1}:1"
+            ),
+            Some(format!(
+                "increase TEXT_SECONDARY luminance separation or {prefix} opacity"
+            )),
+        ));
+    }
+
+    let should_check_translucent = surface.effective_style.uses_transparency()
+        && (surface.tint_srgb.is_some()
+            || matches!(surface.role, SurfaceRole::Card | SurfaceRole::Dialog));
+    if !should_check_translucent || surface.fill_opacity >= 1.0 - EPSILON {
+        return;
+    }
+
+    let tint_rgb = effective_surface_tint_srgb3(surface, palette);
+    let surface_opacity = surface.fill_opacity;
+    let is_light_tint = srgb_luma(tint_rgb) > 0.5;
+    let visibility_floor = if is_light_tint {
+        ADR_0127_LIGHT_MIN_TRANSLUCENT_ALPHA
+    } else {
+        ADR_0127_DARK_MIN_TRANSLUCENT_ALPHA
+    };
+
+    let effective_translucent_alpha = if matches!(surface.effective_style, SurfaceStyle::Acrylic) {
+        surface_opacity + surface.luminosity_opacity * 0.25
+    } else {
+        surface_opacity
+    };
+
+    if effective_translucent_alpha + EPSILON < visibility_floor {
+        diagnostics.push(ThemeDiagnostic::new(
+            DiagnosticSeverity::Error,
+            DIAG_L1_TRANSLUCENT_VISIBILITY,
+            format!("{prefix}.surface_opacity"),
+            format!(
+                "{role_name} effective translucent alpha {effective_translucent_alpha:.3} is below visibility floor {visibility_floor:.2} ({} tint)",
+                if is_light_tint { "light" } else { "dark" }
+            ),
+            Some(format!(
+                "raise {prefix}.surface_opacity to at least {visibility_floor:.2}"
+            )),
+        ));
+    } else if matches!(surface.effective_style, SurfaceStyle::Acrylic)
+        && surface_opacity + EPSILON < visibility_floor
+    {
+        diagnostics.push(ThemeDiagnostic::new(
+            DiagnosticSeverity::Warning,
+            DIAG_L1_TRANSLUCENT_VISIBILITY,
+            format!("{prefix}.surface_opacity"),
+            format!(
+                "{role_name} surface_opacity {surface_opacity:.3} is below {visibility_floor:.2} and relies on luminosity_opacity {:.3} to meet visibility floor",
+                surface.luminosity_opacity
+            ),
+            Some(format!(
+                "raise {prefix}.surface_opacity to at least {visibility_floor:.2} for consistent readability"
+            )),
+        ));
+    }
+
+    if matches!(surface.effective_style, SurfaceStyle::Acrylic) {
+        if surface_opacity < L1_LOW_OPACITY_THRESHOLD && surface.blur_radius < L1_LOW_BLUR_THRESHOLD
+        {
+            let severity = if surface_opacity < 0.35 && surface.blur_radius < 8.0 {
+                DiagnosticSeverity::Error
+            } else {
+                DiagnosticSeverity::Warning
+            };
+            diagnostics.push(ThemeDiagnostic::new(
+                severity,
+                DIAG_L1_LOW_OPACITY_LOW_BLUR,
+                format!("{prefix}.blur_radius"),
+                format!(
+                    "{role_name} low surface_opacity ({surface_opacity:.2}) combined with low blur_radius ({:.1}px) degrades text readability over busy backgrounds",
+                    surface.blur_radius
+                ),
+                Some(format!(
+                    "increase {prefix}.blur_radius to >= {L1_LOW_BLUR_THRESHOLD:.0}px or surface_opacity to >= {L1_LOW_OPACITY_THRESHOLD:.2}"
+                )),
+            ));
+        }
+
+        if !is_light_tint {
+            let mut max_chroma_u8: f32 = 0.0;
+            let mut worst_probe = "";
+            for (probe_name, bg) in ADR_0127_CHROMATIC_PROBES {
+                let out = simulate_backdrop_pass2_srgb(
+                    bg,
+                    tint_rgb,
+                    surface_opacity,
+                    surface.luminosity_opacity,
+                    surface.saturation,
+                );
+                let chroma_u8 =
+                    (out[0].max(out[1]).max(out[2]) - out[0].min(out[1]).min(out[2])) * 255.0;
+                if chroma_u8 > max_chroma_u8 {
+                    max_chroma_u8 = chroma_u8;
+                    worst_probe = probe_name;
+                }
+            }
+
+            if max_chroma_u8 > ADR_0127_DARK_MAX_CHROMA_U8 + EPSILON {
+                diagnostics.push(ThemeDiagnostic::new(
+                    DiagnosticSeverity::Error,
+                    DIAG_L1_DARK_HIGH_SAT_MUDDY,
+                    format!("{prefix}.saturation"),
+                    format!(
+                        "{role_name} dark backdrop composite over {worst_probe} reaches chroma {max_chroma_u8:.1}/255 (saturation={:.2}, surface_opacity={surface_opacity:.2}, luminosity_opacity={:.2}), exceeding chroma <= {ADR_0127_DARK_MAX_CHROMA_U8:.0} anti-muddy gate",
+                        surface.saturation, surface.luminosity_opacity
+                    ),
+                    Some(
+                        "lower saturation, raise surface_opacity, or increase luminosity_opacity to keep dark composite chroma <= 64"
+                            .to_owned(),
+                    ),
+                ));
+            } else if surface.saturation > 1.35
+                && surface_opacity < 0.55
+                && surface.luminosity_opacity < 0.15
+                && max_chroma_u8 > 48.0
+            {
+                diagnostics.push(ThemeDiagnostic::new(
+                    DiagnosticSeverity::Warning,
+                    DIAG_L1_DARK_HIGH_SAT_MUDDY,
+                    format!("{prefix}.saturation"),
+                    format!(
+                        "{role_name} high dark saturation ({:.2}) with low surface_opacity ({surface_opacity:.2}) and low luminosity_opacity ({:.2}) approaches anti-muddy chroma limit ({max_chroma_u8:.1}/64)",
+                        surface.saturation, surface.luminosity_opacity
+                    ),
+                    Some(
+                        "raise luminosity_opacity or surface_opacity, or reduce saturation toward 1.0..=1.5"
+                            .to_owned(),
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+pub fn validate_surfaces_l1(
+    surfaces: &ResolvedSurfaces,
+    palette: &Palette,
+    diagnostics: &mut ThemeDiagnostics,
+) {
+    for role in SurfaceRole::ALL {
+        validate_surface_l1(surfaces.get(role), palette, diagnostics);
+    }
+}
+
+const fn widget_is_interactive(kind: ThemeWidgetKind) -> bool {
+    !matches!(
+        kind,
+        ThemeWidgetKind::Card
+            | ThemeWidgetKind::FloatingPanel
+            | ThemeWidgetKind::Dialog
+            | ThemeWidgetKind::Progress
+    )
+}
+
+const fn widget_uses_indicator_size(kind: ThemeWidgetKind) -> bool {
+    matches!(
+        kind,
+        ThemeWidgetKind::Checkbox
+            | ThemeWidgetKind::Radio
+            | ThemeWidgetKind::Switch
+            | ThemeWidgetKind::Slider
+            | ThemeWidgetKind::FormField
+    )
+}
+
+fn widget_host_background(
+    kind: ThemeWidgetKind,
+    surfaces: &ResolvedSurfaces,
+    palette: &Palette,
+) -> Color {
+    match kind {
+        ThemeWidgetKind::Card => effective_surface_background(surfaces.card, palette),
+        ThemeWidgetKind::Dialog => effective_surface_background(surfaces.dialog, palette),
+        ThemeWidgetKind::FloatingPanel
+        | ThemeWidgetKind::CanvasToolbar
+        | ThemeWidgetKind::Dropdown => effective_surface_background(surfaces.overlay, palette),
+        _ => palette.color(Token::SURFACE),
+    }
+}
+
+fn check_widget_text_contrast(
+    fg: Color,
+    bg: Color,
+    path: String,
+    label: &str,
+    diagnostics: &mut ThemeDiagnostics,
+) {
+    let ratio = wcag_contrast_ratio(fg, bg);
+    if ratio < WCAG_TEXT_CONTRAST_MIN {
+        let severity = if ratio < WCAG_UI_CONTRAST_MIN {
+            DiagnosticSeverity::Error
+        } else {
+            DiagnosticSeverity::Warning
+        };
+        diagnostics.push(ThemeDiagnostic::new(
+            severity,
+            DIAG_L1_WIDGET_CONTRAST,
+            path,
+            format!(
+                "{label} text contrast {ratio:.2}:1 is below WCAG AA {WCAG_TEXT_CONTRAST_MIN:.1}:1"
+            ),
+            Some("choose foreground and background tokens with >= 4.5:1 contrast".to_owned()),
+        ));
+    }
+}
+
+fn check_widget_ui_contrast(
+    fg: Color,
+    bg: Color,
+    path: String,
+    label: &str,
+    diagnostics: &mut ThemeDiagnostics,
+) {
+    let ratio = wcag_contrast_ratio(fg, bg);
+    if ratio < WCAG_UI_CONTRAST_MIN {
+        diagnostics.push(ThemeDiagnostic::new(
+            DiagnosticSeverity::Warning,
+            DIAG_L1_WIDGET_CONTRAST,
+            path,
+            format!(
+                "{label} UI contrast {ratio:.2}:1 is below WCAG UI {WCAG_UI_CONTRAST_MIN:.1}:1"
+            ),
+            Some("choose non-text UI tokens with >= 3.0:1 contrast against background".to_owned()),
+        ));
+    }
+}
+
+fn validate_single_widget_l1(
+    kind: ThemeWidgetKind,
+    patch: ResolvedWidgetStylePatch,
+    surfaces: &ResolvedSurfaces,
+    palette: &Palette,
+    diagnostics: &mut ThemeDiagnostics,
+) {
+    let name = kind.name();
+    let prefix = format!("widgets.{name}");
+    let host_bg = widget_host_background(kind, surfaces, palette);
+    let widget_bg = match patch.bg {
+        Some(bg_tok) => composite_over_opaque(palette.color(bg_tok), host_bg),
+        None => host_bg,
+    };
+
+    if patch.fg.is_some() || patch.bg.is_some() {
+        let fg = match patch.fg {
+            Some(fg_tok) => palette.color(fg_tok),
+            None => palette.color(Token::TEXT_PRIMARY),
+        };
+        let path = if patch.fg.is_some() {
+            format!("{prefix}.fg")
+        } else {
+            format!("{prefix}.bg")
+        };
+        check_widget_text_contrast(fg, widget_bg, path, name, diagnostics);
+    }
+
+    if patch.bg_hover.is_some() || patch.fg_hover.is_some() {
+        let hover_bg = match patch.bg_hover {
+            Some(tok) => composite_over_opaque(palette.color(tok), host_bg),
+            None => widget_bg,
+        };
+        let hover_fg = match patch.fg_hover.or(patch.fg) {
+            Some(tok) => palette.color(tok),
+            None => palette.color(Token::TEXT_PRIMARY),
+        };
+        let path = if patch.fg_hover.is_some() {
+            format!("{prefix}.fg_hover")
+        } else {
+            format!("{prefix}.bg_hover")
+        };
+        check_widget_text_contrast(
+            hover_fg,
+            hover_bg,
+            path,
+            &format!("{name} hover"),
+            diagnostics,
+        );
+    }
+
+    if let Some(bg_checked_tok) = patch.bg_checked
+        && let Some(fg_tok) = patch.fg
+    {
+        let checked_bg = composite_over_opaque(palette.color(bg_checked_tok), host_bg);
+        check_widget_text_contrast(
+            palette.color(fg_tok),
+            checked_bg,
+            format!("{prefix}.bg_checked"),
+            &format!("{name} checked"),
+            diagnostics,
+        );
+    }
+
+    if let Some(focus_tok) = patch.focus_ring {
+        check_widget_ui_contrast(
+            palette.color(focus_tok),
+            host_bg,
+            format!("{prefix}.focus_ring"),
+            &format!("{name} focus_ring"),
+            diagnostics,
+        );
+    }
+
+    if let Some(selected_border_tok) = patch.border_selected {
+        check_widget_ui_contrast(
+            palette.color(selected_border_tok),
+            host_bg,
+            format!("{prefix}.border_selected"),
+            &format!("{name} border_selected"),
+            diagnostics,
+        );
+    }
+
+    if let Some(accent_tok) = patch.accent {
+        check_widget_ui_contrast(
+            palette.color(accent_tok),
+            widget_bg,
+            format!("{prefix}.accent"),
+            &format!("{name} accent"),
+            diagnostics,
+        );
+    }
+
+    if let Some(thumb_tok) = patch.thumb {
+        let track_bg = match patch.track {
+            Some(track_tok) => composite_over_opaque(palette.color(track_tok), host_bg),
+            None => widget_bg,
+        };
+        check_widget_ui_contrast(
+            palette.color(thumb_tok),
+            track_bg,
+            format!("{prefix}.thumb"),
+            &format!("{name} thumb"),
+            diagnostics,
+        );
+    }
+
+    if let Some(thumb_on_tok) = patch.thumb_on {
+        let on_bg = match patch.bg_checked.or(patch.accent).or(patch.track) {
+            Some(bg_tok) => composite_over_opaque(palette.color(bg_tok), host_bg),
+            None => widget_bg,
+        };
+        check_widget_ui_contrast(
+            palette.color(thumb_on_tok),
+            on_bg,
+            format!("{prefix}.thumb_on"),
+            &format!("{name} thumb_on"),
+            diagnostics,
+        );
+    }
+
+    if widget_is_interactive(kind) {
+        if let Some(height) = patch.height
+            && height + EPSILON < L1_MIN_WIDGET_HIT_TARGET_PX
+        {
+            let severity = if height + EPSILON < L1_CRITICAL_WIDGET_HIT_TARGET_PX {
+                DiagnosticSeverity::Error
+            } else {
+                DiagnosticSeverity::Warning
+            };
+            diagnostics.push(ThemeDiagnostic::new(
+                severity,
+                DIAG_L1_WIDGET_HIT_TARGET,
+                format!("{prefix}.height"),
+                format!(
+                    "{name} height {height:.1}px is below minimum interactive hit target {L1_MIN_WIDGET_HIT_TARGET_PX:.0}px"
+                ),
+                Some(format!(
+                    "increase {prefix}.height to at least {L1_MIN_WIDGET_HIT_TARGET_PX:.0}px"
+                )),
+            ));
+        }
+
+        if let Some(size) = patch.size {
+            let (min_px, critical_px) = if widget_uses_indicator_size(kind) {
+                (L1_MIN_INDICATOR_SIZE_PX, L1_CRITICAL_INDICATOR_SIZE_PX)
+            } else {
+                (
+                    L1_MIN_WIDGET_HIT_TARGET_PX,
+                    L1_CRITICAL_WIDGET_HIT_TARGET_PX,
+                )
+            };
+            if size + EPSILON < min_px {
+                let severity = if size + EPSILON < critical_px {
+                    DiagnosticSeverity::Error
+                } else {
+                    DiagnosticSeverity::Warning
+                };
+                diagnostics.push(ThemeDiagnostic::new(
+                    severity,
+                    DIAG_L1_WIDGET_HIT_TARGET,
+                    format!("{prefix}.size"),
+                    format!(
+                        "{name} size {size:.1}px is below minimum interactive target {min_px:.0}px"
+                    ),
+                    Some(format!("increase {prefix}.size to at least {min_px:.0}px")),
+                ));
+            }
+        }
+    }
+}
+
+pub fn validate_widget_styles_l1(
+    widgets: &ResolvedWidgetStyles,
+    surfaces: &ResolvedSurfaces,
+    palette: &Palette,
+    diagnostics: &mut ThemeDiagnostics,
+) {
+    for (kind, patch) in widgets.iter() {
+        if patch.is_empty() {
+            continue;
+        }
+        validate_single_widget_l1(kind, patch, surfaces, palette, diagnostics);
+    }
+}
+
+pub fn validate_density_l1(density: &ResolvedDensity, diagnostics: &mut ThemeDiagnostics) {
+    if density.control_height + EPSILON < L1_MIN_WIDGET_HIT_TARGET_PX {
+        let severity = if density.control_height + EPSILON < L1_CRITICAL_WIDGET_HIT_TARGET_PX {
+            DiagnosticSeverity::Error
+        } else {
+            DiagnosticSeverity::Warning
+        };
+        diagnostics.push(ThemeDiagnostic::new(
+            severity,
+            DIAG_L1_WIDGET_HIT_TARGET,
+            "density.control_height",
+            format!(
+                "density.control_height {:.1}px is below minimum interactive hit target {L1_MIN_WIDGET_HIT_TARGET_PX:.0}px",
+                density.control_height
+            ),
+            Some(format!(
+                "increase density.control_height to at least {L1_MIN_WIDGET_HIT_TARGET_PX:.0}px"
+            )),
+        ));
+    }
+}
+
+pub fn validate_resolved_theme_generalized(
+    surfaces: &mut ResolvedSurfaces,
+    widgets: &mut ResolvedWidgetStyles,
+    density: &mut ResolvedDensity,
+    palette: &Palette,
+    a11y: AccessibilityContext,
+    diagnostics: &mut ThemeDiagnostics,
+) {
+    surfaces.card = clamp_resolved_surface_l0(surfaces.card, diagnostics);
+    surfaces.panel = clamp_resolved_surface_l0(surfaces.panel, diagnostics);
+    surfaces.overlay = clamp_resolved_surface_l0(surfaces.overlay, diagnostics);
+    surfaces.dialog = clamp_resolved_surface_l0(surfaces.dialog, diagnostics);
+    *widgets = clamp_widget_styles_l0(*widgets, diagnostics);
+    *density = clamp_density_l0(*density, diagnostics);
+
+    *surfaces = apply_l2_accessibility_degradation_surfaces(*surfaces, a11y, diagnostics);
+
+    validate_surfaces_l1(surfaces, palette, diagnostics);
+    validate_widget_styles_l1(widgets, surfaces, palette, diagnostics);
+    validate_density_l1(density, diagnostics);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1360,5 +2179,286 @@ mod tests {
         let back: ThemeDiagnostics =
             serde_json::from_str(&json).expect("deserialize ThemeDiagnostics");
         assert_eq!(back, diagnostics);
+    }
+
+    #[test]
+    fn generalized_l0_clamps_surface_widget_and_density_extremes() {
+        let mut diag = ThemeDiagnostics::new();
+        let mut broken_surface = ResolvedSurface::resolve(
+            ThemeKind::Dark,
+            SurfaceStyle::Acrylic,
+            SurfaceRole::Card,
+            true,
+        );
+        broken_surface.blur_radius = 200.0;
+        broken_surface.saturation = f32::NAN;
+        broken_surface.border_width = 9.0;
+        broken_surface.shadow_scale = -2.0;
+
+        let clamped_surface = clamp_resolved_surface_l0(broken_surface, &mut diag);
+        assert_eq!(clamped_surface.blur_radius, FLOATING_BLUR_MAX);
+        assert_eq!(clamped_surface.saturation, 1.0);
+        assert_eq!(clamped_surface.border_width, FLOATING_BORDER_WIDTH_MAX);
+        assert_eq!(clamped_surface.shadow_scale, 0.0);
+
+        let mut widgets = ResolvedWidgetStyles::EMPTY;
+        let mut btn = ResolvedWidgetStylePatch::EMPTY;
+        btn.radius = Some(-10.0);
+        btn.border_width = Some(50.0);
+        btn.height = Some(f32::INFINITY);
+        widgets.set(ThemeWidgetKind::Button, btn);
+        let clamped_widgets = clamp_widget_styles_l0(widgets, &mut diag);
+        let clamped_btn = clamped_widgets.get(ThemeWidgetKind::Button);
+        assert_eq!(clamped_btn.radius, Some(0.0));
+        assert_eq!(clamped_btn.border_width, Some(L0_WIDGET_BORDER_WIDTH_MAX));
+        assert_eq!(clamped_btn.height, Some(0.0));
+
+        let density = ResolvedDensity {
+            control_height: 4.0,
+            section_gap: 999.0,
+            ..Default::default()
+        };
+        let clamped_density = clamp_density_l0(density, &mut diag);
+        assert_eq!(clamped_density.control_height, FLOATING_MIN_CTRL_HEIGHT);
+        assert_eq!(clamped_density.section_gap, FLOATING_MAX_SPACING);
+        assert!(diag.items.iter().all(|d| d.code == DIAG_L0_CLAMPED));
+        assert!(diag.warning_count() >= 9);
+    }
+
+    #[test]
+    fn generalized_l1_validates_all_four_surfaces_wcag_and_translucent_floors() {
+        let set = ThemeSet::default_set();
+        let dark_palette = set.palette(ThemeKind::Dark);
+
+        let default_surfaces = ResolvedSurfaces {
+            card: ResolvedSurface::resolve(
+                ThemeKind::Dark,
+                SurfaceStyle::Acrylic,
+                SurfaceRole::Card,
+                true,
+            ),
+            panel: ResolvedSurface::resolve_floating(
+                ThemeKind::Dark,
+                SurfaceStyle::Acrylic,
+                SurfaceRole::Panel,
+                true,
+                FloatingTintPreset::Obsidian,
+                FloatingTintPreset::Obsidian.recipe(ThemeKind::Dark),
+            ),
+            overlay: ResolvedSurface::resolve_floating(
+                ThemeKind::Dark,
+                SurfaceStyle::Acrylic,
+                SurfaceRole::Overlay,
+                true,
+                FloatingTintPreset::Obsidian,
+                FloatingTintPreset::Obsidian.recipe(ThemeKind::Dark),
+            ),
+            dialog: ResolvedSurface::resolve(
+                ThemeKind::Dark,
+                SurfaceStyle::Acrylic,
+                SurfaceRole::Dialog,
+                true,
+            ),
+        };
+        let mut clean_diag = ThemeDiagnostics::new();
+        validate_surfaces_l1(&default_surfaces, dark_palette, &mut clean_diag);
+        assert!(
+            clean_diag.is_empty(),
+            "default 4 surfaces must pass with 0 diagnostics: {:?}",
+            clean_diag.items
+        );
+
+        let mut bad_palette = dark_palette.clone();
+        bad_palette.set_color(Token::CARD_BG, Color::from_srgb8(230, 232, 236, 255));
+        let mut bad_surfaces = default_surfaces;
+        bad_surfaces.dialog.effective_style = SurfaceStyle::Acrylic;
+        bad_surfaces.dialog.fill_opacity = 0.25;
+        bad_surfaces.dialog.blur_radius = 6.0;
+        bad_surfaces.dialog.luminosity_opacity = 0.0;
+
+        let mut bad_diag = ThemeDiagnostics::new();
+        validate_surfaces_l1(&bad_surfaces, &bad_palette, &mut bad_diag);
+        assert!(bad_diag.items.iter().any(|d| {
+            d.code == DIAG_L1_SURFACE_TEXT_CONTRAST
+                && d.path == "surfaces.card.fill_token"
+                && d.severity == DiagnosticSeverity::Error
+        }));
+        assert!(bad_diag.items.iter().any(|d| {
+            d.code == DIAG_L1_TRANSLUCENT_VISIBILITY
+                && d.path == "surfaces.dialog.surface_opacity"
+                && d.severity == DiagnosticSeverity::Error
+        }));
+        assert!(bad_diag.items.iter().any(|d| {
+            d.code == DIAG_L1_LOW_OPACITY_LOW_BLUR
+                && d.path == "surfaces.dialog.blur_radius"
+                && d.severity == DiagnosticSeverity::Error
+        }));
+    }
+
+    #[test]
+    fn generalized_l1_validates_widget_wcag_contrast_and_hit_targets() {
+        let set = ThemeSet::default_set();
+        let dark_palette = set.palette(ThemeKind::Dark);
+        let surfaces = ResolvedSurfaces {
+            card: ResolvedSurface::resolve(
+                ThemeKind::Dark,
+                SurfaceStyle::Solid,
+                SurfaceRole::Card,
+                true,
+            ),
+            panel: ResolvedSurface::resolve(
+                ThemeKind::Dark,
+                SurfaceStyle::Solid,
+                SurfaceRole::Panel,
+                true,
+            ),
+            overlay: ResolvedSurface::resolve(
+                ThemeKind::Dark,
+                SurfaceStyle::Solid,
+                SurfaceRole::Overlay,
+                true,
+            ),
+            dialog: ResolvedSurface::resolve(
+                ThemeKind::Dark,
+                SurfaceStyle::Solid,
+                SurfaceRole::Dialog,
+                true,
+            ),
+        };
+
+        let mut widgets = ResolvedWidgetStyles::EMPTY;
+        let mut bad_btn = ResolvedWidgetStylePatch::EMPTY;
+        bad_btn.bg = Some(Token::SURFACE);
+        bad_btn.fg = Some(Token::SURFACE_RAISED);
+        bad_btn.focus_ring = Some(Token::SURFACE_RAISED);
+        bad_btn.height = Some(14.0);
+        widgets.set(ThemeWidgetKind::Button, bad_btn);
+
+        let mut tight_dropdown = ResolvedWidgetStylePatch::EMPTY;
+        tight_dropdown.height = Some(20.0);
+        widgets.set(ThemeWidgetKind::Dropdown, tight_dropdown);
+
+        let mut ok_checkbox = ResolvedWidgetStylePatch::EMPTY;
+        ok_checkbox.size = Some(16.0);
+        widgets.set(ThemeWidgetKind::Checkbox, ok_checkbox);
+
+        let mut tiny_radio = ResolvedWidgetStylePatch::EMPTY;
+        tiny_radio.size = Some(10.0);
+        widgets.set(ThemeWidgetKind::Radio, tiny_radio);
+
+        let mut diag = ThemeDiagnostics::new();
+        validate_widget_styles_l1(&widgets, &surfaces, dark_palette, &mut diag);
+
+        assert!(diag.items.iter().any(|d| {
+            d.code == DIAG_L1_WIDGET_CONTRAST
+                && d.path == "widgets.button.fg"
+                && d.severity == DiagnosticSeverity::Error
+        }));
+        assert!(diag.items.iter().any(|d| {
+            d.code == DIAG_L1_WIDGET_CONTRAST
+                && d.path == "widgets.button.focus_ring"
+                && d.severity == DiagnosticSeverity::Warning
+        }));
+        assert!(diag.items.iter().any(|d| {
+            d.code == DIAG_L1_WIDGET_HIT_TARGET
+                && d.path == "widgets.button.height"
+                && d.severity == DiagnosticSeverity::Error
+        }));
+        assert!(diag.items.iter().any(|d| {
+            d.code == DIAG_L1_WIDGET_HIT_TARGET
+                && d.path == "widgets.dropdown.height"
+                && d.severity == DiagnosticSeverity::Warning
+        }));
+        assert!(!diag.items.iter().any(|d| d.path == "widgets.checkbox.size"));
+        assert!(diag.items.iter().any(|d| {
+            d.code == DIAG_L1_WIDGET_HIT_TARGET
+                && d.path == "widgets.radio.size"
+                && d.severity == DiagnosticSeverity::Error
+        }));
+
+        let low_density = ResolvedDensity {
+            control_height: 20.0,
+            ..Default::default()
+        };
+        let mut density_diag = ThemeDiagnostics::new();
+        validate_density_l1(&low_density, &mut density_diag);
+        assert!(density_diag.items.iter().any(|d| {
+            d.code == DIAG_L1_WIDGET_HIT_TARGET
+                && d.path == "density.control_height"
+                && d.severity == DiagnosticSeverity::Warning
+        }));
+    }
+
+    #[test]
+    fn generalized_l2_hard_degrades_all_four_surface_roles_to_solid() {
+        let recipe = FloatingTintPreset::Obsidian.recipe(ThemeKind::Dark);
+        let acrylic_surfaces = ResolvedSurfaces {
+            card: ResolvedSurface {
+                effective_style: SurfaceStyle::Acrylic,
+                fill_opacity: 0.65,
+                blur_radius: 18.0,
+                ..ResolvedSurface::resolve(
+                    ThemeKind::Dark,
+                    SurfaceStyle::Acrylic,
+                    SurfaceRole::Card,
+                    true,
+                )
+            },
+            panel: ResolvedSurface::resolve_floating(
+                ThemeKind::Dark,
+                SurfaceStyle::Acrylic,
+                SurfaceRole::Panel,
+                true,
+                FloatingTintPreset::Obsidian,
+                recipe,
+            ),
+            overlay: ResolvedSurface::resolve_floating(
+                ThemeKind::Dark,
+                SurfaceStyle::Acrylic,
+                SurfaceRole::Overlay,
+                true,
+                FloatingTintPreset::Obsidian,
+                recipe,
+            ),
+            dialog: ResolvedSurface {
+                effective_style: SurfaceStyle::Acrylic,
+                fill_opacity: 0.72,
+                blur_radius: 20.0,
+                ..ResolvedSurface::resolve(
+                    ThemeKind::Dark,
+                    SurfaceStyle::Acrylic,
+                    SurfaceRole::Dialog,
+                    true,
+                )
+            },
+        };
+
+        for a11y in [
+            AccessibilityContext::new(ThemeKind::HighContrast, true),
+            AccessibilityContext::new(ThemeKind::Dark, false),
+        ] {
+            let mut diag = ThemeDiagnostics::new();
+            let degraded =
+                apply_l2_accessibility_degradation_surfaces(acrylic_surfaces, a11y, &mut diag);
+            for role in SurfaceRole::ALL {
+                let s = degraded.get(role);
+                assert_eq!(s.effective_style, SurfaceStyle::Solid);
+                assert_eq!(s.blur_radius, 0.0);
+                assert_eq!(s.fill_opacity, 1.0);
+                assert_eq!(s.acrylic_preset, None);
+                assert_eq!(s.luminosity_opacity, 0.0);
+                assert_eq!(s.noise_opacity, 0.0);
+                if matches!(a11y.theme_kind, ThemeKind::HighContrast) {
+                    assert_eq!(s.border_opacity, 1.0);
+                    assert!(s.border_width >= 1.0);
+                }
+                let expected_path = format!("surfaces.{}.effective_style", role.name());
+                assert!(diag.items.iter().any(|d| {
+                    d.code == DIAG_L2_A11Y_DEGRADED
+                        && d.path == expected_path
+                        && d.severity == DiagnosticSeverity::Info
+                }));
+            }
+        }
     }
 }

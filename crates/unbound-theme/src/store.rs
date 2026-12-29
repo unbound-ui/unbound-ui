@@ -820,4 +820,72 @@ mod tests {
             ThemeRevision::new(60)
         );
     }
+
+    #[test]
+    fn store_emits_precise_dirty_flags_and_generalized_diagnostics_for_widgets_surfaces_and_density()
+     {
+        let store = ThemeStore::safe_default(ThemeKind::Dark);
+
+        let visual = store
+            .update_file(Some(ThemeRevision::new(0)), |f| {
+                f.widgets.insert(
+                    "button".to_owned(),
+                    crate::ThemeWidgetStylePatch {
+                        bg: Some("PRIMARY".to_owned()),
+                        fg: Some("ON_PRIMARY".to_owned()),
+                        ..Default::default()
+                    },
+                );
+            })
+            .expect("widget color update");
+        assert_eq!(visual.dirty_flags, ThemeDirtyFlags::VISUAL_UNIFORM);
+        assert!(visual.diagnostics.passed());
+
+        let geometry = store
+            .update_file(Some(visual.revision), |f| {
+                f.widgets.get_mut("button").expect("button patch").radius = Some(8.0);
+            })
+            .expect("widget radius update");
+        assert_eq!(geometry.dirty_flags, ThemeDirtyFlags::GEOMETRY_PAINT);
+        assert!(!geometry.dirty_flags.needs_layout_metrics());
+
+        let pipeline = store
+            .update_file(Some(geometry.revision), |f| {
+                f.surfaces.dialog = Some(crate::ThemeSurfacePatch {
+                    surface_style: Some(SurfaceStyle::Flat),
+                    ..Default::default()
+                });
+            })
+            .expect("dialog surface style switch");
+        assert!(pipeline.dirty_flags.needs_pipeline_material());
+        assert!(!pipeline.dirty_flags.needs_layout_metrics());
+
+        let layout = store
+            .update_file(Some(pipeline.revision), |f| {
+                f.density.control_height = Some(36.0);
+            })
+            .expect("density height update");
+        assert_eq!(layout.dirty_flags, ThemeDirtyFlags::LAYOUT_METRICS);
+
+        let bad_widget = store
+            .update_file(Some(layout.revision), |f| {
+                f.widgets.insert(
+                    "dropdown".to_owned(),
+                    crate::ThemeWidgetStylePatch {
+                        bg: Some("SURFACE".to_owned()),
+                        fg: Some("SURFACE_RAISED".to_owned()),
+                        height: Some(14.0),
+                        ..Default::default()
+                    },
+                );
+            })
+            .expect("bad widget update");
+        assert!(bad_widget.diagnostics.has_errors());
+        assert!(bad_widget.diagnostics.items.iter().any(|d| {
+            d.code == crate::DIAG_L1_WIDGET_CONTRAST && d.path == "widgets.dropdown.fg"
+        }));
+        assert!(bad_widget.diagnostics.items.iter().any(|d| {
+            d.code == crate::DIAG_L1_WIDGET_HIT_TARGET && d.path == "widgets.dropdown.height"
+        }));
+    }
 }
