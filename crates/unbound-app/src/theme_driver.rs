@@ -1410,4 +1410,111 @@ mod tests {
         assert!(ctx.widget_style_defaults().is_none());
         assert!(!ctx.clear_widget_style_defaults());
     }
+
+    #[test]
+    fn app_context_resolved_theme_set_clear_and_fallbacks() {
+        let mut ctx = crate::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+        assert!(ctx.resolved_theme().is_none());
+        assert!(!ctx.clear_resolved_theme());
+        assert_eq!(
+            ctx.widget_style(unbound_widgets::WidgetStyleKind::Button),
+            unbound_widgets::StylePatch::EMPTY
+        );
+        assert_eq!(
+            ctx.tab_active_style(),
+            unbound_theme::TabActiveStyle::default()
+        );
+        assert_eq!(
+            ctx.density_metrics(),
+            unbound_theme::SectionDensity::Balanced
+        );
+
+        let expected_fallback_metrics = unbound_theme::FloatingMetrics::resolve(
+            unbound_theme::FloatingMetricsInput::default(),
+            ctx.corner_context(),
+            ctx.effective_scale(),
+        );
+        assert_eq!(ctx.floating_metrics(), expected_fallback_metrics);
+
+        ctx.set_widget_style_defaults(std::sync::Arc::new(
+            unbound_widgets::WidgetStyleDefaults::new()
+                .with_tab_active_style(unbound_theme::TabActiveStyle::TranslucentAccentBorder),
+        ));
+        assert_eq!(
+            ctx.tab_active_style(),
+            unbound_theme::TabActiveStyle::TranslucentAccentBorder
+        );
+
+        let _ = ctx.take_pending_dirty_flags();
+        let (resolved, _) = unbound_theme::resolve_theme_file(
+            &unbound_theme::ThemeFile::new(unbound_theme::ThemeMeta::default()),
+            &ThemeSet::default_set(),
+            unbound_theme::ThemeResolveContext::new(
+                unbound_theme::AccessibilityContext::new(ThemeKind::Dark, true),
+                unbound_theme::CornerContext::default(),
+                1.0,
+            ),
+        );
+        let resolved_arc = std::sync::Arc::new(resolved);
+        ctx.set_resolved_theme(std::sync::Arc::clone(&resolved_arc));
+        let dirty = ctx.take_pending_dirty_flags();
+        assert!(dirty.contains(crate::DirtyFlags::THEME_LUT));
+        assert!(dirty.contains(crate::DirtyFlags::CHROME_PAINT));
+        assert!(!dirty.contains(crate::DirtyFlags::LAYOUT));
+        assert!(ctx.resolved_theme().is_some());
+
+        ctx.set_theme(ThemeKind::HighContrast);
+        assert_eq!(
+            ctx.floating_surface().effective_style,
+            unbound_theme::SurfaceStyle::Solid
+        );
+        ctx.set_theme(ThemeKind::Dark);
+        ctx.set_transparency_enabled(false);
+        assert_eq!(
+            ctx.floating_surface().effective_style,
+            unbound_theme::SurfaceStyle::Solid
+        );
+
+        assert!(ctx.clear_resolved_theme());
+        assert!(ctx.resolved_theme().is_none());
+        assert!(!ctx.clear_resolved_theme());
+    }
+
+    #[test]
+    fn resolved_theme_sync_preserves_512_slot_lut_abi() {
+        assert_eq!(unbound_theme::MAX_TOKENS, 512);
+        assert_eq!(unbound_theme::LUT_BYTES, 4096);
+
+        let (mut resolved, _) = unbound_theme::resolve_theme_file(
+            &unbound_theme::ThemeFile::new(unbound_theme::ThemeMeta::default()),
+            &ThemeSet::default_set(),
+            unbound_theme::ThemeResolveContext::new(
+                unbound_theme::AccessibilityContext::new(ThemeKind::Dark, true),
+                unbound_theme::CornerContext::default(),
+                1.0,
+            ),
+        );
+        let custom_color = Color::from_srgb8(0x44, 0xAA, 0xFF, 0xFF);
+        resolved
+            .palette
+            .set_color(unbound_theme::Token::custom(3), custom_color);
+
+        let mut driver = ThemeTransitionDriver::new(ThemeSet::default_set(), ThemeKind::Dark);
+        let outcome = driver.sync_palette_at(
+            99,
+            &resolved.palette,
+            ThemeTransitionConfig::default(),
+            0.0,
+            MotionPolicy::normal(),
+            true,
+        );
+        assert!(outcome.lut_updated);
+        assert_eq!(driver.lut().bytes().len(), unbound_theme::LUT_BYTES);
+        assert_eq!(driver.lut(), &resolved.to_lut());
+        let lut_color = driver.lut().color(unbound_theme::Token::custom(3));
+        assert!((lut_color.r - custom_color.r).abs() < 1e-3);
+        assert!((lut_color.g - custom_color.g).abs() < 1e-3);
+        assert!((lut_color.b - custom_color.b).abs() < 1e-3);
+        assert!((lut_color.a - custom_color.a).abs() < 1e-3);
+    }
 }

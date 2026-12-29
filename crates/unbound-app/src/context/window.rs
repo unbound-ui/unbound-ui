@@ -309,6 +309,7 @@ impl AppContext {
             custom_palette_revision: 0,
             stashed_preset: None,
             stashed_accent: None,
+            resolved_theme: None,
             widget_style_defaults: None,
             system_accent: None,
             os_system_accent: unbound_platform::read_system_accent_color(),
