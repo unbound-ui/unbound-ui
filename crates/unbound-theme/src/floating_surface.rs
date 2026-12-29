@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use unbound_math::color::Color;
 
-use crate::{Palette, SurfaceStyle, ThemeKind, Token};
+use crate::{Palette, ResolvedSurface, SurfaceRole, SurfaceStyle, ThemeKind, Token};
 
 pub const FLOATING_BLUR_MIN: f32 = 4.0;
 pub const FLOATING_BLUR_MAX: f32 = 44.0;
@@ -366,6 +366,31 @@ impl FloatingSurfaceRecipe {
             shadow_scale,
             tab_active_style: self.tab_active_style,
         }
+    }
+
+    #[must_use]
+    pub fn resolve_for_role(
+        self,
+        role: SurfaceRole,
+        preset: FloatingTintPreset,
+        theme: ThemeKind,
+        style: SurfaceStyle,
+        system_transparency_enabled: bool,
+    ) -> ResolvedSurface {
+        let resolved = self.resolve(preset, theme, style, system_transparency_enabled);
+        resolved.to_resolved_surface(role, theme, system_transparency_enabled)
+    }
+}
+
+impl ResolvedFloatingSurface {
+    #[must_use]
+    pub const fn to_resolved_surface(
+        self,
+        role: SurfaceRole,
+        theme: ThemeKind,
+        system_transparency_enabled: bool,
+    ) -> ResolvedSurface {
+        ResolvedSurface::from_floating(role, self, theme, system_transparency_enabled)
     }
 }
 

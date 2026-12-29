@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{AcrylicPreset, FloatingSurfaceRecipe, FloatingTintPreset, ThemeKind, Token};
+use crate::{
+    AcrylicPreset, FloatingSurfaceRecipe, FloatingTintPreset, ResolvedFloatingSurface,
+    TabActiveStyle, ThemeKind, Token,
+};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SurfaceRole {
@@ -98,23 +101,26 @@ impl OverlayElevationTier {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
-pub struct SurfaceRecipe {
+pub struct ResolvedSurface {
+    pub role: SurfaceRole,
+    pub effective_style: SurfaceStyle,
     pub fill_token: Token,
     pub fill_opacity: f32,
+    pub tint_srgb: Option<[f32; 4]>,
     pub border_token: Token,
+    pub border_opacity: f32,
     pub border_width: f32,
     pub top_highlight_token: Token,
     pub shadow_scale: f32,
     pub acrylic_preset: Option<AcrylicPreset>,
-    pub blur_radius: Option<f32>,
+    pub blur_radius: f32,
+    pub saturation: f32,
+    pub luminosity_opacity: f32,
+    pub noise_opacity: f32,
+    pub tab_active_style: TabActiveStyle,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum SurfaceOverride {
-    Style(SurfaceStyle),
-}
-
-impl SurfaceRecipe {
+impl ResolvedSurface {
     #[must_use]
     pub const fn resolve(
         theme: ThemeKind,
@@ -130,150 +136,108 @@ impl SurfaceRecipe {
             };
         let is_light = matches!(theme, ThemeKind::Light);
 
-        match (effective_style, role) {
-            (SurfaceStyle::Acrylic, SurfaceRole::Overlay) => Self {
-                fill_token: Token::ACRYLIC_TINT_TRANSIENT,
-                fill_opacity: if is_light { 0.08 } else { 0.04 },
-                border_token: Token::FLYOUT_STROKE,
-                border_width: 1.0,
-                top_highlight_token: Token::NONE,
-                shadow_scale: 1.0,
-                acrylic_preset: Some(AcrylicPreset::Transient),
-                blur_radius: Some(AcrylicPreset::Transient.default_blur()),
-            },
-            (SurfaceStyle::Acrylic, SurfaceRole::Panel) => Self {
-                fill_token: Token::ACRYLIC_TINT_TRANSIENT,
-                fill_opacity: if is_light { 0.36 } else { 0.32 },
-                border_token: Token::FLYOUT_STROKE,
-                border_width: 1.0,
-                top_highlight_token: Token::NONE,
-                shadow_scale: 1.0,
-                acrylic_preset: Some(AcrylicPreset::Pane),
-                blur_radius: Some(AcrylicPreset::Pane.default_blur()),
-            },
-            (SurfaceStyle::Acrylic, SurfaceRole::Card) => Self {
-                fill_token: Token::CARD_BG,
-                fill_opacity: 1.0,
-                border_token: Token::CARD_BORDER,
-                border_width: 1.0,
-                top_highlight_token: Token::NONE,
-                shadow_scale: 1.0,
-                acrylic_preset: None,
-                blur_radius: None,
-            },
-            (SurfaceStyle::Solid, SurfaceRole::Overlay) => Self {
-                fill_token: Token::ACRYLIC_FALLBACK,
-                fill_opacity: 1.0,
-                border_token: Token::FLYOUT_STROKE,
-                border_width: 1.0,
-                top_highlight_token: Token::NONE,
-                shadow_scale: 1.0,
-                acrylic_preset: None,
-                blur_radius: None,
-            },
-            (SurfaceStyle::Solid, SurfaceRole::Panel) => Self {
-                fill_token: Token::SURFACE_RAISED,
-                fill_opacity: 1.0,
-                border_token: Token::CARD_BORDER,
-                border_width: 1.0,
-                top_highlight_token: Token::NONE,
-                shadow_scale: 1.0,
-                acrylic_preset: None,
-                blur_radius: None,
-            },
-            (SurfaceStyle::Solid, SurfaceRole::Card) => Self {
-                fill_token: Token::SURFACE_RAISED,
-                fill_opacity: 1.0,
-                border_token: Token::CARD_BORDER,
-                border_width: 1.0,
-                top_highlight_token: Token::NONE,
-                shadow_scale: 1.0,
-                acrylic_preset: None,
-                blur_radius: None,
-            },
-            (SurfaceStyle::Translucent, SurfaceRole::Overlay) => Self {
-                fill_token: Token::ACRYLIC_FALLBACK,
-                fill_opacity: if is_light { 0.84 } else { 0.82 },
-                border_token: Token::FLYOUT_STROKE,
-                border_width: 1.0,
-                top_highlight_token: Token::NONE,
-                shadow_scale: 1.0,
-                acrylic_preset: None,
-                blur_radius: None,
-            },
-            (SurfaceStyle::Translucent, SurfaceRole::Panel) => Self {
-                fill_token: Token::SURFACE_RAISED,
-                fill_opacity: if is_light { 0.80 } else { 0.76 },
-                border_token: Token::CARD_BORDER,
-                border_width: 1.0,
-                top_highlight_token: Token::NONE,
-                shadow_scale: 1.0,
-                acrylic_preset: None,
-                blur_radius: None,
-            },
-            (SurfaceStyle::Translucent, SurfaceRole::Card) => Self {
-                fill_token: Token::CARD_BG,
-                fill_opacity: 1.0,
-                border_token: Token::CARD_BORDER,
-                border_width: 1.0,
-                top_highlight_token: Token::NONE,
-                shadow_scale: 1.0,
-                acrylic_preset: None,
-                blur_radius: None,
-            },
-            (SurfaceStyle::Flat, SurfaceRole::Overlay) => Self {
-                fill_token: Token::ACRYLIC_FALLBACK,
-                fill_opacity: 1.0,
-                border_token: Token::CARD_BORDER,
-                border_width: 1.0,
-                top_highlight_token: Token::NONE,
-                shadow_scale: 0.0,
-                acrylic_preset: None,
-                blur_radius: None,
-            },
-            (SurfaceStyle::Flat, SurfaceRole::Panel) => Self {
-                fill_token: Token::SURFACE_RAISED,
-                fill_opacity: 1.0,
-                border_token: Token::CARD_BORDER,
-                border_width: 1.0,
-                top_highlight_token: Token::NONE,
-                shadow_scale: 0.0,
-                acrylic_preset: None,
-                blur_radius: None,
-            },
-            (SurfaceStyle::Flat, SurfaceRole::Card) => Self {
-                fill_token: Token::SURFACE_RAISED,
-                fill_opacity: 1.0,
-                border_token: Token::CARD_BORDER,
-                border_width: 1.0,
-                top_highlight_token: Token::NONE,
-                shadow_scale: 0.0,
-                acrylic_preset: None,
-                blur_radius: None,
-            },
-            (
-                SurfaceStyle::Acrylic | SurfaceStyle::Solid | SurfaceStyle::Translucent,
-                SurfaceRole::Dialog,
-            ) => Self {
-                fill_token: Token::ACRYLIC_FALLBACK,
-                fill_opacity: 1.0,
-                border_token: Token::FLYOUT_STROKE,
-                border_width: 1.0,
-                top_highlight_token: Token::NONE,
-                shadow_scale: 1.0,
-                acrylic_preset: None,
-                blur_radius: None,
-            },
-            (SurfaceStyle::Flat, SurfaceRole::Dialog) => Self {
-                fill_token: Token::ACRYLIC_FALLBACK,
-                fill_opacity: 1.0,
-                border_token: Token::CARD_BORDER,
-                border_width: 1.0,
-                top_highlight_token: Token::NONE,
-                shadow_scale: 0.0,
-                acrylic_preset: None,
-                blur_radius: None,
-            },
+        let (fill_token, fill_opacity, border_token, shadow_scale, acrylic_preset, blur_radius) =
+            match (effective_style, role) {
+                (SurfaceStyle::Acrylic, SurfaceRole::Overlay) => (
+                    Token::ACRYLIC_TINT_TRANSIENT,
+                    if is_light { 0.08 } else { 0.04 },
+                    Token::FLYOUT_STROKE,
+                    1.0,
+                    Some(AcrylicPreset::Transient),
+                    AcrylicPreset::Transient.default_blur(),
+                ),
+                (SurfaceStyle::Acrylic, SurfaceRole::Panel) => (
+                    Token::ACRYLIC_TINT_TRANSIENT,
+                    if is_light { 0.36 } else { 0.32 },
+                    Token::FLYOUT_STROKE,
+                    1.0,
+                    Some(AcrylicPreset::Pane),
+                    AcrylicPreset::Pane.default_blur(),
+                ),
+                (SurfaceStyle::Acrylic, SurfaceRole::Card) => {
+                    (Token::CARD_BG, 1.0, Token::CARD_BORDER, 1.0, None, 0.0)
+                }
+                (SurfaceStyle::Solid, SurfaceRole::Overlay) => (
+                    Token::ACRYLIC_FALLBACK,
+                    1.0,
+                    Token::FLYOUT_STROKE,
+                    1.0,
+                    None,
+                    0.0,
+                ),
+                (SurfaceStyle::Solid, SurfaceRole::Panel | SurfaceRole::Card) => (
+                    Token::SURFACE_RAISED,
+                    1.0,
+                    Token::CARD_BORDER,
+                    1.0,
+                    None,
+                    0.0,
+                ),
+                (SurfaceStyle::Translucent, SurfaceRole::Overlay) => (
+                    Token::ACRYLIC_FALLBACK,
+                    if is_light { 0.84 } else { 0.82 },
+                    Token::FLYOUT_STROKE,
+                    1.0,
+                    None,
+                    0.0,
+                ),
+                (SurfaceStyle::Translucent, SurfaceRole::Panel) => (
+                    Token::SURFACE_RAISED,
+                    if is_light { 0.80 } else { 0.76 },
+                    Token::CARD_BORDER,
+                    1.0,
+                    None,
+                    0.0,
+                ),
+                (SurfaceStyle::Translucent, SurfaceRole::Card) => {
+                    (Token::CARD_BG, 1.0, Token::CARD_BORDER, 1.0, None, 0.0)
+                }
+                (SurfaceStyle::Flat, SurfaceRole::Overlay | SurfaceRole::Dialog) => (
+                    Token::ACRYLIC_FALLBACK,
+                    1.0,
+                    Token::CARD_BORDER,
+                    0.0,
+                    None,
+                    0.0,
+                ),
+                (SurfaceStyle::Flat, SurfaceRole::Panel | SurfaceRole::Card) => (
+                    Token::SURFACE_RAISED,
+                    1.0,
+                    Token::CARD_BORDER,
+                    0.0,
+                    None,
+                    0.0,
+                ),
+                (
+                    SurfaceStyle::Acrylic | SurfaceStyle::Solid | SurfaceStyle::Translucent,
+                    SurfaceRole::Dialog,
+                ) => (
+                    Token::ACRYLIC_FALLBACK,
+                    1.0,
+                    Token::FLYOUT_STROKE,
+                    1.0,
+                    None,
+                    0.0,
+                ),
+            };
+
+        Self {
+            role,
+            effective_style,
+            fill_token,
+            fill_opacity,
+            tint_srgb: None,
+            border_token,
+            border_opacity: 1.0,
+            border_width: 1.0,
+            top_highlight_token: Token::NONE,
+            shadow_scale,
+            acrylic_preset,
+            blur_radius,
+            saturation: 1.0,
+            luminosity_opacity: 0.0,
+            noise_opacity: 0.0,
+            tab_active_style: TabActiveStyle::AdaptiveMonochrome,
         }
     }
 
@@ -294,6 +258,281 @@ impl SurfaceRecipe {
     }
 
     #[must_use]
+    pub const fn from_floating(
+        role: SurfaceRole,
+        resolved: ResolvedFloatingSurface,
+        theme: ThemeKind,
+        system_transparency_enabled: bool,
+    ) -> Self {
+        let force_solid = matches!(theme, ThemeKind::HighContrast) || !system_transparency_enabled;
+        if force_solid {
+            let mut degraded = Self::resolve(theme, SurfaceStyle::Solid, role, false);
+            degraded.tab_active_style = resolved.tab_active_style;
+            return degraded;
+        }
+
+        match (resolved.effective_style, role) {
+            (SurfaceStyle::Acrylic, SurfaceRole::Overlay) => Self {
+                role,
+                effective_style: SurfaceStyle::Acrylic,
+                fill_token: Token::FLOATING_GLASS_TINT,
+                fill_opacity: resolved.tint_srgb[3],
+                tint_srgb: Some(resolved.tint_srgb),
+                border_token: Token::FLOATING_GLASS_BORDER,
+                border_opacity: resolved.border_opacity,
+                border_width: resolved.border_width,
+                top_highlight_token: Token::NONE,
+                shadow_scale: resolved.shadow_scale,
+                acrylic_preset: Some(AcrylicPreset::Transient),
+                blur_radius: resolved.blur_radius,
+                saturation: resolved.saturation,
+                luminosity_opacity: resolved.luminosity_opacity,
+                noise_opacity: resolved.noise_opacity,
+                tab_active_style: resolved.tab_active_style,
+            },
+            (SurfaceStyle::Acrylic, SurfaceRole::Panel) => Self {
+                role,
+                effective_style: SurfaceStyle::Acrylic,
+                fill_token: Token::FLOATING_GLASS_PANEL_TINT,
+                fill_opacity: resolved.panel_tint_srgb[3],
+                tint_srgb: Some(resolved.panel_tint_srgb),
+                border_token: Token::FLOATING_GLASS_BORDER,
+                border_opacity: resolved.border_opacity,
+                border_width: resolved.border_width,
+                top_highlight_token: Token::NONE,
+                shadow_scale: resolved.shadow_scale,
+                acrylic_preset: Some(AcrylicPreset::Pane),
+                blur_radius: resolved.blur_radius,
+                saturation: resolved.saturation,
+                luminosity_opacity: resolved.luminosity_opacity,
+                noise_opacity: resolved.noise_opacity,
+                tab_active_style: resolved.tab_active_style,
+            },
+            (SurfaceStyle::Translucent, SurfaceRole::Overlay) => Self {
+                role,
+                effective_style: SurfaceStyle::Translucent,
+                fill_token: Token::FLOATING_GLASS_TINT,
+                fill_opacity: resolved.tint_srgb[3],
+                tint_srgb: Some(resolved.tint_srgb),
+                border_token: Token::FLOATING_GLASS_BORDER,
+                border_opacity: resolved.border_opacity,
+                border_width: resolved.border_width,
+                top_highlight_token: Token::NONE,
+                shadow_scale: resolved.shadow_scale,
+                acrylic_preset: None,
+                blur_radius: 0.0,
+                saturation: 1.0,
+                luminosity_opacity: 0.0,
+                noise_opacity: 0.0,
+                tab_active_style: resolved.tab_active_style,
+            },
+            (SurfaceStyle::Translucent, SurfaceRole::Panel) => Self {
+                role,
+                effective_style: SurfaceStyle::Translucent,
+                fill_token: Token::FLOATING_GLASS_PANEL_TINT,
+                fill_opacity: resolved.panel_tint_srgb[3],
+                tint_srgb: Some(resolved.panel_tint_srgb),
+                border_token: Token::FLOATING_GLASS_BORDER,
+                border_opacity: resolved.border_opacity,
+                border_width: resolved.border_width,
+                top_highlight_token: Token::NONE,
+                shadow_scale: resolved.shadow_scale,
+                acrylic_preset: None,
+                blur_radius: 0.0,
+                saturation: 1.0,
+                luminosity_opacity: 0.0,
+                noise_opacity: 0.0,
+                tab_active_style: resolved.tab_active_style,
+            },
+            (effective_style, _) => {
+                let mut base =
+                    Self::resolve(theme, effective_style, role, system_transparency_enabled);
+                base.tab_active_style = resolved.tab_active_style;
+                base
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn resolve_floating(
+        theme: ThemeKind,
+        style: SurfaceStyle,
+        role: SurfaceRole,
+        system_transparency_enabled: bool,
+        preset: FloatingTintPreset,
+        floating: FloatingSurfaceRecipe,
+    ) -> Self {
+        let resolved = floating.resolve(preset, theme, style, system_transparency_enabled);
+        Self::from_floating(role, resolved, theme, system_transparency_enabled)
+    }
+
+    #[must_use]
+    pub const fn apply_a11y_degradation(
+        mut self,
+        theme: ThemeKind,
+        system_transparency_enabled: bool,
+    ) -> Self {
+        let is_hc = matches!(theme, ThemeKind::HighContrast);
+        if !is_hc && system_transparency_enabled {
+            return self;
+        }
+        self.effective_style = SurfaceStyle::Solid;
+        self.fill_opacity = 1.0;
+        if let Some(mut tint) = self.tint_srgb {
+            tint[3] = 1.0;
+            self.tint_srgb = Some(tint);
+        }
+        self.acrylic_preset = None;
+        self.blur_radius = 0.0;
+        self.saturation = 1.0;
+        self.luminosity_opacity = 0.0;
+        self.noise_opacity = 0.0;
+        if is_hc {
+            self.border_opacity = 1.0;
+            if self.border_width < 1.0 {
+                self.border_width = 1.0;
+            }
+        }
+        self
+    }
+
+    #[must_use]
+    pub const fn effective_blur_radius(self) -> Option<f32> {
+        match self.acrylic_preset {
+            Some(_) if self.blur_radius > 0.0 => Some(self.blur_radius),
+            Some(preset) => Some(preset.default_blur()),
+            None => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn uses_backdrop(self) -> bool {
+        self.acrylic_preset.is_some() && self.blur_radius > 0.0
+    }
+
+    #[must_use]
+    pub const fn is_opaque(self) -> bool {
+        self.fill_opacity >= 1.0 && self.acrylic_preset.is_none()
+    }
+
+    #[must_use]
+    pub const fn to_recipe(self) -> SurfaceRecipe {
+        SurfaceRecipe {
+            fill_token: self.fill_token,
+            fill_opacity: self.fill_opacity,
+            border_token: self.border_token,
+            border_width: self.border_width,
+            top_highlight_token: self.top_highlight_token,
+            shadow_scale: self.shadow_scale,
+            acrylic_preset: self.acrylic_preset,
+            blur_radius: if self.acrylic_preset.is_some() {
+                Some(self.blur_radius)
+            } else {
+                None
+            },
+        }
+    }
+}
+
+impl From<ResolvedSurface> for SurfaceRecipe {
+    fn from(surface: ResolvedSurface) -> Self {
+        surface.to_recipe()
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct SurfaceRecipe {
+    pub fill_token: Token,
+    pub fill_opacity: f32,
+    pub border_token: Token,
+    pub border_width: f32,
+    pub top_highlight_token: Token,
+    pub shadow_scale: f32,
+    pub acrylic_preset: Option<AcrylicPreset>,
+    pub blur_radius: Option<f32>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SurfaceOverride {
+    Style(SurfaceStyle),
+}
+
+impl SurfaceRecipe {
+    #[must_use]
+    pub const fn resolve_surface(
+        theme: ThemeKind,
+        style: SurfaceStyle,
+        role: SurfaceRole,
+        system_transparency_enabled: bool,
+    ) -> ResolvedSurface {
+        ResolvedSurface::resolve(theme, style, role, system_transparency_enabled)
+    }
+
+    #[must_use]
+    pub const fn resolve_surface_with_override(
+        theme: ThemeKind,
+        global_style: SurfaceStyle,
+        role: SurfaceRole,
+        system_transparency_enabled: bool,
+        surface_override: Option<SurfaceOverride>,
+    ) -> ResolvedSurface {
+        ResolvedSurface::resolve_with_override(
+            theme,
+            global_style,
+            role,
+            system_transparency_enabled,
+            surface_override,
+        )
+    }
+
+    #[must_use]
+    pub fn resolve_floating_surface(
+        theme: ThemeKind,
+        style: SurfaceStyle,
+        role: SurfaceRole,
+        system_transparency_enabled: bool,
+        preset: FloatingTintPreset,
+        floating: FloatingSurfaceRecipe,
+    ) -> ResolvedSurface {
+        ResolvedSurface::resolve_floating(
+            theme,
+            style,
+            role,
+            system_transparency_enabled,
+            preset,
+            floating,
+        )
+    }
+
+    #[must_use]
+    pub const fn resolve(
+        theme: ThemeKind,
+        style: SurfaceStyle,
+        role: SurfaceRole,
+        system_transparency_enabled: bool,
+    ) -> Self {
+        ResolvedSurface::resolve(theme, style, role, system_transparency_enabled).to_recipe()
+    }
+
+    #[must_use]
+    pub const fn resolve_with_override(
+        theme: ThemeKind,
+        global_style: SurfaceStyle,
+        role: SurfaceRole,
+        system_transparency_enabled: bool,
+        surface_override: Option<SurfaceOverride>,
+    ) -> Self {
+        ResolvedSurface::resolve_with_override(
+            theme,
+            global_style,
+            role,
+            system_transparency_enabled,
+            surface_override,
+        )
+        .to_recipe()
+    }
+
+    #[must_use]
     pub const fn effective_blur_radius(self) -> Option<f32> {
         match (self.acrylic_preset, self.blur_radius) {
             (Some(_), Some(r)) => Some(r),
@@ -311,52 +550,15 @@ impl SurfaceRecipe {
         preset: FloatingTintPreset,
         floating: FloatingSurfaceRecipe,
     ) -> Self {
-        let resolved = floating.resolve(preset, theme, style, system_transparency_enabled);
-        match (resolved.effective_style, role) {
-            (SurfaceStyle::Acrylic, SurfaceRole::Overlay) => Self {
-                fill_token: Token::FLOATING_GLASS_TINT,
-                fill_opacity: resolved.tint_srgb[3],
-                border_token: Token::FLOATING_GLASS_BORDER,
-                border_width: resolved.border_width,
-                top_highlight_token: Token::NONE,
-                shadow_scale: resolved.shadow_scale,
-                acrylic_preset: Some(AcrylicPreset::Transient),
-                blur_radius: Some(resolved.blur_radius),
-            },
-            (SurfaceStyle::Acrylic, SurfaceRole::Panel) => Self {
-                fill_token: Token::FLOATING_GLASS_PANEL_TINT,
-                fill_opacity: resolved.panel_tint_srgb[3],
-                border_token: Token::FLOATING_GLASS_BORDER,
-                border_width: resolved.border_width,
-                top_highlight_token: Token::NONE,
-                shadow_scale: resolved.shadow_scale,
-                acrylic_preset: Some(AcrylicPreset::Pane),
-                blur_radius: Some(resolved.blur_radius),
-            },
-            (SurfaceStyle::Translucent, SurfaceRole::Overlay) => Self {
-                fill_token: Token::FLOATING_GLASS_TINT,
-                fill_opacity: resolved.tint_srgb[3],
-                border_token: Token::FLOATING_GLASS_BORDER,
-                border_width: resolved.border_width,
-                top_highlight_token: Token::NONE,
-                shadow_scale: resolved.shadow_scale,
-                acrylic_preset: None,
-                blur_radius: None,
-            },
-            (SurfaceStyle::Translucent, SurfaceRole::Panel) => Self {
-                fill_token: Token::FLOATING_GLASS_PANEL_TINT,
-                fill_opacity: resolved.panel_tint_srgb[3],
-                border_token: Token::FLOATING_GLASS_BORDER,
-                border_width: resolved.border_width,
-                top_highlight_token: Token::NONE,
-                shadow_scale: resolved.shadow_scale,
-                acrylic_preset: None,
-                blur_radius: None,
-            },
-            (effective_style, _) => {
-                Self::resolve(theme, effective_style, role, system_transparency_enabled)
-            }
-        }
+        ResolvedSurface::resolve_floating(
+            theme,
+            style,
+            role,
+            system_transparency_enabled,
+            preset,
+            floating,
+        )
+        .to_recipe()
     }
 }
 
@@ -738,5 +940,63 @@ mod tests {
                 false,
             )
         );
+    }
+
+    #[test]
+    fn unified_resolved_surface_converges_standard_and_floating_paths_for_all_four_roles() {
+        let dark_obsidian = FloatingTintPreset::Obsidian.recipe(ThemeKind::Dark);
+
+        for theme in ThemeKind::ALL {
+            for style in SurfaceStyle::ALL {
+                for role in SurfaceRole::ALL {
+                    for trans in [true, false] {
+                        let unified = ResolvedSurface::resolve(theme, style, role, trans);
+                        let recipe = SurfaceRecipe::resolve(theme, style, role, trans);
+                        assert_eq!(unified.role, role);
+                        assert_eq!(unified.to_recipe(), recipe);
+                        assert_eq!(
+                            SurfaceRecipe::resolve_surface(theme, style, role, trans),
+                            unified
+                        );
+
+                        let floating_unified = ResolvedSurface::resolve_floating(
+                            theme,
+                            style,
+                            role,
+                            trans,
+                            FloatingTintPreset::Obsidian,
+                            dark_obsidian,
+                        );
+                        let floating_recipe = SurfaceRecipe::resolve_floating(
+                            theme,
+                            style,
+                            role,
+                            trans,
+                            FloatingTintPreset::Obsidian,
+                            dark_obsidian,
+                        );
+                        assert_eq!(floating_unified.role, role);
+                        assert_eq!(floating_unified.to_recipe(), floating_recipe);
+                        assert_eq!(
+                            dark_obsidian.resolve_for_role(
+                                role,
+                                FloatingTintPreset::Obsidian,
+                                theme,
+                                style,
+                                trans,
+                            ),
+                            floating_unified
+                        );
+                        if matches!(theme, ThemeKind::HighContrast) || !trans {
+                            assert_eq!(floating_unified.effective_style, SurfaceStyle::Solid);
+                            assert_eq!(floating_unified.blur_radius, 0.0);
+                            assert_eq!(floating_unified.fill_opacity, 1.0);
+                            assert!(!floating_unified.uses_backdrop());
+                            assert!(floating_unified.is_opaque());
+                        }
+                    }
+                }
+            }
+        }
     }
 }
