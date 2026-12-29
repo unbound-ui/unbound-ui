@@ -11,6 +11,27 @@ use unbound_theme::ThemeStore;
 
 use crate::pixel::OffscreenPixelSource;
 
+pub const ENV_L3_REQUIRED: &str = "UNBOUND_L3_REQUIRED";
+pub const ENV_REQUIRE_VULKAN_VISUAL: &str = "UNBOUND_REQUIRE_VULKAN_VISUAL";
+
+#[must_use]
+pub fn parse_truthy_env(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+#[must_use]
+pub fn is_vulkan_visual_required() -> bool {
+    std::env::var(ENV_L3_REQUIRED)
+        .map(|v| parse_truthy_env(&v))
+        .unwrap_or(false)
+        || std::env::var(ENV_REQUIRE_VULKAN_VISUAL)
+            .map(|v| parse_truthy_env(&v))
+            .unwrap_or(false)
+}
+
 enum WorkerCommand {
     SetForceInstant {
         enabled: bool,
@@ -130,6 +151,27 @@ impl OffscreenThemeVerifyBackend {
         }
     }
 
+    pub fn spawn_or_skip<A, F>(
+        width: u32,
+        height: u32,
+        scale: f32,
+        build_runtime: F,
+    ) -> Option<Self>
+    where
+        A: Application + 'static,
+        F: FnOnce() -> AppRuntime<A> + Send + 'static,
+    {
+        match Self::spawn(width, height, scale, build_runtime) {
+            Ok(backend) => Some(backend),
+            Err(err) if is_vulkan_visual_required() => {
+                panic!(
+                    "{ENV_L3_REQUIRED}=1 or {ENV_REQUIRE_VULKAN_VISUAL}=1 is set, so OffscreenThemeVerifyBackend cannot skip silently: {err}"
+                );
+            }
+            Err(_) => None,
+        }
+    }
+
     fn send_cmd<T>(
         &self,
         make: impl FnOnce(mpsc::Sender<Result<T, String>>) -> WorkerCommand,
@@ -212,13 +254,14 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use unbound_app::capability::{InvocationActor, InvocationContext};
+    use unbound_app::capability::{CapabilityError, InvocationActor, InvocationContext};
     use unbound_app::control_plane::{
-        CAPABILITY_THEME_VERIFY_VISUAL, JobManager, JobState, ThemeVerifyVisualService,
+        CAPABILITY_THEME_VERIFY_VISUAL, ERR_CODE_THEME_VERIFY_L1_BLOCKED, JobManager, JobState,
+        ThemeVerifyVisualService,
     };
     use unbound_app::{AppContext, AppEvent, AppRuntime, Application, EventOutcome, ViewBuilder};
     use unbound_math::Vec2;
-    use unbound_theme::ThemeKind;
+    use unbound_theme::{SurfaceStyle, ThemeKind};
 
     use super::*;
 
@@ -241,11 +284,28 @@ mod tests {
         fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
     }
 
+    fn spawn_test_backend() -> Option<OffscreenThemeVerifyBackend> {
+        OffscreenThemeVerifyBackend::spawn_or_skip(64, 64, 1.0, || {
+            AppRuntime::new(EmptyVerifyApp, Vec2::new(64.0, 64.0))
+        })
+    }
+
+    #[test]
+    fn vulkan_visual_required_env_parsing() {
+        assert!(parse_truthy_env("1"));
+        assert!(parse_truthy_env("true"));
+        assert!(parse_truthy_env("TRUE"));
+        assert!(parse_truthy_env(" yes "));
+        assert!(parse_truthy_env("On"));
+        assert!(!parse_truthy_env("0"));
+        assert!(!parse_truthy_env("false"));
+        assert!(!parse_truthy_env(""));
+        assert!(!parse_truthy_env("off"));
+    }
+
     #[test]
     fn offscreen_theme_verify_backend_captures_golden_matrix_via_job_manager() {
-        let Ok(backend) = OffscreenThemeVerifyBackend::spawn(64, 64, 1.0, || {
-            AppRuntime::new(EmptyVerifyApp, Vec2::new(64.0, 64.0))
-        }) else {
+        let Some(backend) = spawn_test_backend() else {
             return;
         };
         let store = ThemeStore::safe_default(ThemeKind::Dark);
@@ -259,7 +319,7 @@ mod tests {
             })
             .expect("submit offscreen verify job");
         let snap = jm
-            .wait_for_completion(&handle.job_id, Duration::from_secs(10))
+            .wait_for_completion(&handle.job_id, Duration::from_secs(30))
             .expect("wait offscreen verify job");
         assert_eq!(snap.state, JobState::Succeeded);
         let result = snap.result.expect("result");
@@ -269,5 +329,108 @@ mod tests {
         assert_eq!(frames.len(), 3);
         assert_ne!(frames[0]["stats"]["sha256"], frames[1]["stats"]["sha256"]);
         assert_ne!(frames[1]["stats"]["sha256"], frames[2]["stats"]["sha256"]);
+    }
+
+    #[test]
+    fn offscreen_theme_verify_backend_blocks_negative_contrast_and_opacity_deterministically() {
+        let Some(backend) = spawn_test_backend() else {
+            return;
+        };
+        let store = ThemeStore::safe_default(ThemeKind::Light);
+        store
+            .update_file(None, |file| {
+                file.intents.surface_style = Some(SurfaceStyle::Acrylic);
+                file.overlays.surface_opacity = Some(0.35);
+                file.palette_overrides
+                    .insert("TEXT_PRIMARY".to_owned(), [0.95, 0.95, 0.95, 1.0]);
+            })
+            .expect("apply negative contrast and opacity patch");
+        assert!(store.validate_current().expect("validate").has_errors());
+
+        let service = ThemeVerifyVisualService::new(store, Arc::new(backend));
+        let handler = service.async_handler();
+        let jm = JobManager::with_defaults();
+        let ctx = InvocationContext::new(InvocationActor::Agent, "req-negative-l1-light");
+        let handle = jm
+            .submit(CAPABILITY_THEME_VERIFY_VISUAL, move |cancel, progress| {
+                handler(&ctx, Default::default(), cancel, progress)
+            })
+            .expect("submit negative verify job");
+        let snap = jm
+            .wait_for_completion(&handle.job_id, Duration::from_secs(30))
+            .expect("wait negative verify job");
+        assert_eq!(snap.state, JobState::Failed);
+        let err = snap.error.expect("expected l1 failure");
+        match err {
+            CapabilityError::InvalidInput { details, .. } => {
+                let details = details.expect("structured error details");
+                assert_eq!(details["code"], ERR_CODE_THEME_VERIFY_L1_BLOCKED);
+            }
+            other => panic!("expected InvalidInput with L1 block code, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn offscreen_theme_verify_backend_blocks_low_opacity_dark_surface_deterministically() {
+        let Some(backend) = spawn_test_backend() else {
+            return;
+        };
+        let store = ThemeStore::safe_default(ThemeKind::Dark);
+        store
+            .update_file(None, |file| {
+                file.intents.surface_style = Some(SurfaceStyle::Acrylic);
+                file.overlays.surface_opacity = Some(0.20);
+                file.palette_overrides
+                    .insert("TEXT_PRIMARY".to_owned(), [0.05, 0.05, 0.05, 1.0]);
+            })
+            .expect("apply low opacity dark surface patch");
+        assert!(store.validate_current().expect("validate").has_errors());
+
+        let service = ThemeVerifyVisualService::new(store, Arc::new(backend));
+        let handler = service.async_handler();
+        let jm = JobManager::with_defaults();
+        let ctx = InvocationContext::new(InvocationActor::Agent, "req-negative-l1-dark");
+        let handle = jm
+            .submit(CAPABILITY_THEME_VERIFY_VISUAL, move |cancel, progress| {
+                handler(&ctx, Default::default(), cancel, progress)
+            })
+            .expect("submit negative dark verify job");
+        let snap = jm
+            .wait_for_completion(&handle.job_id, Duration::from_secs(30))
+            .expect("wait negative dark verify job");
+        assert_eq!(snap.state, JobState::Failed);
+        let err = snap.error.expect("expected l1 failure");
+        match err {
+            CapabilityError::InvalidInput { details, .. } => {
+                let details = details.expect("structured error details");
+                assert_eq!(details["code"], ERR_CODE_THEME_VERIFY_L1_BLOCKED);
+            }
+            other => panic!("expected InvalidInput with L1 block code, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn offscreen_theme_verify_backend_captures_high_contrast_l2_solid_downgrade() {
+        let Some(backend) = spawn_test_backend() else {
+            return;
+        };
+        let store = ThemeStore::safe_default(ThemeKind::HighContrast);
+        let service = ThemeVerifyVisualService::new(store, Arc::new(backend));
+        let handler = service.async_handler();
+        let jm = JobManager::with_defaults();
+        let ctx = InvocationContext::new(InvocationActor::Agent, "req-hc-l2");
+        let handle = jm
+            .submit(CAPABILITY_THEME_VERIFY_VISUAL, move |cancel, progress| {
+                handler(&ctx, Default::default(), cancel, progress)
+            })
+            .expect("submit high contrast verify job");
+        let snap = jm
+            .wait_for_completion(&handle.job_id, Duration::from_secs(30))
+            .expect("wait high contrast verify job");
+        assert_eq!(snap.state, JobState::Succeeded);
+        let result = snap.result.expect("result");
+        assert_eq!(result["l1_passed"], true);
+        let frames = result["frames"].as_array().expect("frames array");
+        assert_eq!(frames.len(), 3);
     }
 }

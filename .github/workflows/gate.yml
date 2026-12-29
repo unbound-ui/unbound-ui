@@ -26,6 +26,8 @@ jobs:
     name: gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      visual_changed: ${{ steps.changes.outputs.visual_changed }}
     steps:
       # 使用最新主版本 Action（Node 24 运行时，无 Node 20 弃用警告）；项目扩展自有 CI 工作流时，建议统一采用 `actions/checkout@v7`、`actions/cache@v6`、`Swatinem/rust-cache@v2`、`taiki-e/install-action@v2` 并开启 `concurrency`。
       - uses: actions/checkout@v7
@@ -45,34 +47,41 @@ jobs:
           base="${GATE_BASE:-}"
           if printf '%s' "$base" | grep -qE '^0+$' || [ -z "$base" ] || ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null 2>&1; then
             echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            echo "visual_changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           changed=$(git diff --name-only "$base"..HEAD 2>/dev/null || true)
           if [ -z "$changed" ]; then
             echo "code_changed=false" >> "$GITHUB_OUTPUT"
+            echo "visual_changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           code_changed=false
+          visual_changed=false
           while IFS= read -r file; do
             [ -z "$file" ] && continue
+            case "$file" in
+              crates/unbound-theme/*|crates/unbound-agent/*|crates/unbound-app/*|crates/unbound-widgets/*|crates/unbound-gpu/*|apps/showcase/*|.github/visual-manifest.toml|.github/workflows/gate.yml|.github/workflows/ci.yml)
+                visual_changed=true
+                ;;
+            esac
             case "$file" in
               docs/*|.agents/*|prototypes/*|.github/pull_request_template.md|LICENSE*)
                 ;;
               */*)
                 code_changed=true
-                break
                 ;;
               *.md)
                 ;;
               *)
                 code_changed=true
-                break
                 ;;
             esac
           done <<EOF
           $changed
           EOF
           echo "code_changed=$code_changed" >> "$GITHUB_OUTPUT"
+          echo "visual_changed=$visual_changed" >> "$GITHUB_OUTPUT"
 
       - name: 安装 pengj-templates-cli
         run: |
@@ -507,3 +516,58 @@ jobs:
       - name: 检查代码格式
         if: steps.changes.outputs.code_changed == 'true'
         run: cargo fmt --all -- --check
+
+  visual-theme-gate:
+    name: Mesa Lavapipe 视觉硬门禁
+    needs: [gate]
+    if: needs.gate.outputs.visual_changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+      UNBOUND_TEST_GPU: cpu
+      UNBOUND_L3_REQUIRED: "1"
+      UNBOUND_REQUIRE_VULKAN_VISUAL: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: true
+
+      - name: 安装 Mesa Lavapipe 软光栅驱动并锁定 Vulkan ICD
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers vulkan-tools
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json" >> "$GITHUB_ENV"
+          elif [ -f /usr/share/vulkan/icd.d/lvp_icd.json ]; then
+            echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
+          else
+            echo "未找到 Mesa Lavapipe ICD 清单文件" >&2
+            exit 1
+          fi
+
+      - name: 校验 Lavapipe Vulkan 软光栅可用性
+        run: vulkaninfo --summary | head -n 40
+
+      - name: 配置 sccache 编译缓存
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: 准备 Rust 工具链
+        run: rustc -vV
+
+      - name: 复用 Cargo 与 target 缓存
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: unbound-ui-lavapipe-visual-gate
+          cache-on-failure: true
+
+      - name: 执行 OffscreenThemeVerifyBackend 与 theme.verify_visual 硬门禁
+        run: cargo test -p unbound-agent --lib theme_verify -- --nocapture --test-threads=1
+
+      - name: 输出 sccache 命中统计
+        if: always()
+        run: sccache --show-stats || true
