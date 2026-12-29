@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::floating_metrics::FloatingMetrics;
 use crate::floating_surface::ResolvedFloatingSurface;
+use crate::surface::{ResolvedSurface, SurfaceRole};
+use crate::theme_file::{
+    ResolvedDensity, ResolvedSurfaces, ResolvedWidgetStylePatch, ResolvedWidgetStyles,
+    ThemeWidgetKind,
+};
 use crate::{Palette, SwitchOutcome, ThemeKind};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -130,6 +135,9 @@ pub struct ResolvedThemeSnapshot {
     pub theme_kind: ThemeKind,
     pub palette: Palette,
     pub surface: ResolvedFloatingSurface,
+    pub surfaces: ResolvedSurfaces,
+    pub widgets: ResolvedWidgetStyles,
+    pub density: ResolvedDensity,
     pub metrics: FloatingMetrics,
 }
 
@@ -137,11 +145,97 @@ fn f32_changed(a: f32, b: f32) -> bool {
     a.to_bits() != b.to_bits()
 }
 
+fn opt_f32_changed(a: Option<f32>, b: Option<f32>) -> bool {
+    match (a, b) {
+        (None, None) => false,
+        (Some(x), Some(y)) => f32_changed(x, y),
+        _ => true,
+    }
+}
+
 fn f32_4_changed(a: [f32; 4], b: [f32; 4]) -> bool {
     f32_changed(a[0], b[0])
         || f32_changed(a[1], b[1])
         || f32_changed(a[2], b[2])
         || f32_changed(a[3], b[3])
+}
+
+fn opt_f32_4_changed(a: Option<[f32; 4]>, b: Option<[f32; 4]>) -> bool {
+    match (a, b) {
+        (None, None) => false,
+        (Some(x), Some(y)) => f32_4_changed(x, y),
+        _ => true,
+    }
+}
+
+fn surface_visual_changed(old: &ResolvedSurface, new: &ResolvedSurface) -> bool {
+    old.fill_token != new.fill_token
+        || old.border_token != new.border_token
+        || old.top_highlight_token != new.top_highlight_token
+        || f32_changed(old.fill_opacity, new.fill_opacity)
+        || opt_f32_4_changed(old.tint_srgb, new.tint_srgb)
+        || f32_changed(old.border_opacity, new.border_opacity)
+        || f32_changed(old.blur_radius, new.blur_radius)
+        || f32_changed(old.saturation, new.saturation)
+        || f32_changed(old.luminosity_opacity, new.luminosity_opacity)
+        || f32_changed(old.noise_opacity, new.noise_opacity)
+        || old.tab_active_style != new.tab_active_style
+}
+
+fn surface_geometry_changed(old: &ResolvedSurface, new: &ResolvedSurface) -> bool {
+    f32_changed(old.border_width, new.border_width)
+        || f32_changed(old.shadow_scale, new.shadow_scale)
+}
+
+fn surface_pipeline_changed(old: &ResolvedSurface, new: &ResolvedSurface) -> bool {
+    let old_blur_active = old.blur_radius > 0.0;
+    let new_blur_active = new.blur_radius > 0.0;
+    old.effective_style != new.effective_style
+        || old.acrylic_preset != new.acrylic_preset
+        || old_blur_active != new_blur_active
+}
+
+fn widget_visual_changed(old: &ResolvedWidgetStylePatch, new: &ResolvedWidgetStylePatch) -> bool {
+    old.bg != new.bg
+        || old.bg_hover != new.bg_hover
+        || old.bg_pressed != new.bg_pressed
+        || old.bg_disabled != new.bg_disabled
+        || old.bg_checked != new.bg_checked
+        || old.fg != new.fg
+        || old.fg_hover != new.fg_hover
+        || old.fg_disabled != new.fg_disabled
+        || old.border != new.border
+        || old.border_hover != new.border_hover
+        || old.border_disabled != new.border_disabled
+        || old.border_selected != new.border_selected
+        || old.accent != new.accent
+        || old.track != new.track
+        || old.thumb != new.thumb
+        || old.thumb_on != new.thumb_on
+        || old.thumb_disabled != new.thumb_disabled
+        || old.focus_ring != new.focus_ring
+}
+
+fn widget_geometry_changed(old: &ResolvedWidgetStylePatch, new: &ResolvedWidgetStylePatch) -> bool {
+    opt_f32_changed(old.radius, new.radius) || opt_f32_changed(old.border_width, new.border_width)
+}
+
+fn widget_layout_changed(old: &ResolvedWidgetStylePatch, new: &ResolvedWidgetStylePatch) -> bool {
+    opt_f32_changed(old.padding_x, new.padding_x)
+        || opt_f32_changed(old.padding_y, new.padding_y)
+        || opt_f32_changed(old.height, new.height)
+        || opt_f32_changed(old.size, new.size)
+}
+
+fn density_layout_changed(old: &ResolvedDensity, new: &ResolvedDensity) -> bool {
+    old.preset != new.preset
+        || old.spacing_preset != new.spacing_preset
+        || old.section_density != new.section_density
+        || f32_changed(old.control_height, new.control_height)
+        || f32_changed(old.control_padding_x, new.control_padding_x)
+        || f32_changed(old.item_gap, new.item_gap)
+        || f32_changed(old.section_gap, new.section_gap)
+        || f32_changed(old.card_padding, new.card_padding)
 }
 
 fn corner_geometry_changed(old: &FloatingMetrics, new: &FloatingMetrics) -> bool {
@@ -190,7 +284,7 @@ pub fn diff_resolved_theme(
 ) -> ThemeDirtyFlags {
     let mut flags = ThemeDirtyFlags::NONE;
 
-    let visual_changed = old.theme_kind != new.theme_kind
+    let mut visual_changed = old.theme_kind != new.theme_kind
         || old.palette != new.palette
         || f32_4_changed(old.surface.tint_srgb, new.surface.tint_srgb)
         || f32_4_changed(old.surface.panel_tint_srgb, new.surface.panel_tint_srgb)
@@ -203,26 +297,57 @@ pub fn diff_resolved_theme(
         || f32_changed(old.surface.noise_opacity, new.surface.noise_opacity)
         || f32_changed(old.surface.border_opacity, new.surface.border_opacity)
         || old.surface.tab_active_style != new.surface.tab_active_style;
-    if visual_changed {
-        flags.insert(ThemeDirtyFlags::VISUAL_UNIFORM);
-    }
 
-    let geometry_changed = f32_changed(old.surface.border_width, new.surface.border_width)
+    let mut geometry_changed = f32_changed(old.surface.border_width, new.surface.border_width)
         || f32_changed(old.surface.shadow_scale, new.surface.shadow_scale)
         || corner_geometry_changed(&old.metrics, &new.metrics);
-    if geometry_changed {
-        flags.insert(ThemeDirtyFlags::GEOMETRY_PAINT);
-    }
 
     let old_blur_active = old.surface.blur_radius > 0.0;
     let new_blur_active = new.surface.blur_radius > 0.0;
-    let pipeline_changed = old.surface.effective_style != new.surface.effective_style
+    let mut pipeline_changed = old.surface.effective_style != new.surface.effective_style
         || old_blur_active != new_blur_active;
+
+    let mut layout_changed = layout_metrics_changed(&old.metrics, &new.metrics)
+        || density_layout_changed(&old.density, &new.density);
+
+    for role in SurfaceRole::ALL {
+        let old_surface = old.surfaces.get(role);
+        let new_surface = new.surfaces.get(role);
+        if !visual_changed && surface_visual_changed(&old_surface, &new_surface) {
+            visual_changed = true;
+        }
+        if !geometry_changed && surface_geometry_changed(&old_surface, &new_surface) {
+            geometry_changed = true;
+        }
+        if !pipeline_changed && surface_pipeline_changed(&old_surface, &new_surface) {
+            pipeline_changed = true;
+        }
+    }
+
+    for kind in ThemeWidgetKind::ALL {
+        let old_widget = old.widgets.get(kind);
+        let new_widget = new.widgets.get(kind);
+        if !visual_changed && widget_visual_changed(&old_widget, &new_widget) {
+            visual_changed = true;
+        }
+        if !geometry_changed && widget_geometry_changed(&old_widget, &new_widget) {
+            geometry_changed = true;
+        }
+        if !layout_changed && widget_layout_changed(&old_widget, &new_widget) {
+            layout_changed = true;
+        }
+    }
+
+    if visual_changed {
+        flags.insert(ThemeDirtyFlags::VISUAL_UNIFORM);
+    }
+    if geometry_changed {
+        flags.insert(ThemeDirtyFlags::GEOMETRY_PAINT);
+    }
     if pipeline_changed {
         flags.insert(ThemeDirtyFlags::PIPELINE_MATERIAL);
     }
-
-    if layout_metrics_changed(&old.metrics, &new.metrics) {
+    if layout_changed {
         flags.insert(ThemeDirtyFlags::LAYOUT_METRICS);
     }
 
@@ -249,6 +374,27 @@ mod tests {
             SurfaceStyle::Acrylic,
             true,
         );
+        let surfaces = ResolvedSurfaces {
+            card: ResolvedSurface::resolve(
+                theme_kind,
+                SurfaceStyle::Acrylic,
+                SurfaceRole::Card,
+                true,
+            ),
+            panel: ResolvedSurface::from_floating(SurfaceRole::Panel, surface, theme_kind, true),
+            overlay: ResolvedSurface::from_floating(
+                SurfaceRole::Overlay,
+                surface,
+                theme_kind,
+                true,
+            ),
+            dialog: ResolvedSurface::resolve(
+                theme_kind,
+                SurfaceStyle::Acrylic,
+                SurfaceRole::Dialog,
+                true,
+            ),
+        };
         let metrics = FloatingMetrics::resolve(
             FloatingMetricsInput::from_preset(FloatingSpacingPreset::Standard),
             CornerContext::default(),
@@ -258,6 +404,9 @@ mod tests {
             theme_kind,
             palette,
             surface,
+            surfaces,
+            widgets: ResolvedWidgetStyles::EMPTY,
+            density: ResolvedDensity::default(),
             metrics,
         }
     }
@@ -429,6 +578,128 @@ mod tests {
         assert_eq!(
             ThemeDirtyFlags::from_switch_outcome(lut_only),
             ThemeDirtyFlags::VISUAL_UNIFORM
+        );
+    }
+
+    #[test]
+    fn all_four_surface_roles_map_visual_geometry_and_pipeline_without_layout_dirty() {
+        let old = baseline_snapshot();
+
+        for role in SurfaceRole::ALL {
+            let mut visual = old.clone();
+            let target = match role {
+                SurfaceRole::Card => &mut visual.surfaces.card,
+                SurfaceRole::Panel => &mut visual.surfaces.panel,
+                SurfaceRole::Overlay => &mut visual.surfaces.overlay,
+                SurfaceRole::Dialog => &mut visual.surfaces.dialog,
+            };
+            target.fill_token = Token::SURFACE_SUNKEN;
+            let visual_flags = diff_resolved_theme(&old, &visual);
+            assert_eq!(
+                visual_flags,
+                ThemeDirtyFlags::VISUAL_UNIFORM,
+                "{role:?} fill_token change must only set VISUAL_UNIFORM"
+            );
+
+            let mut geom = old.clone();
+            let target = match role {
+                SurfaceRole::Card => &mut geom.surfaces.card,
+                SurfaceRole::Panel => &mut geom.surfaces.panel,
+                SurfaceRole::Overlay => &mut geom.surfaces.overlay,
+                SurfaceRole::Dialog => &mut geom.surfaces.dialog,
+            };
+            target.border_width = 2.0;
+            let geom_flags = diff_resolved_theme(&old, &geom);
+            assert_eq!(
+                geom_flags,
+                ThemeDirtyFlags::GEOMETRY_PAINT,
+                "{role:?} border_width change must only set GEOMETRY_PAINT"
+            );
+
+            let mut pipe = old.clone();
+            let target = match role {
+                SurfaceRole::Card => &mut pipe.surfaces.card,
+                SurfaceRole::Panel => &mut pipe.surfaces.panel,
+                SurfaceRole::Overlay => &mut pipe.surfaces.overlay,
+                SurfaceRole::Dialog => &mut pipe.surfaces.dialog,
+            };
+            target.effective_style = SurfaceStyle::Flat;
+            let pipe_flags = diff_resolved_theme(&old, &pipe);
+            assert_eq!(
+                pipe_flags,
+                ThemeDirtyFlags::PIPELINE_MATERIAL,
+                "{role:?} style switch must only set PIPELINE_MATERIAL"
+            );
+            assert!(!pipe_flags.contains(ThemeDirtyFlags::LAYOUT_METRICS));
+        }
+    }
+
+    #[test]
+    fn native_widget_style_changes_map_precisely_to_visual_geometry_and_layout_bits() {
+        let old = baseline_snapshot();
+
+        for kind in ThemeWidgetKind::ALL {
+            let mut color_changed = old.clone();
+            let mut patch = ResolvedWidgetStylePatch::EMPTY;
+            patch.bg = Some(Token::PRIMARY);
+            patch.fg = Some(Token::ON_PRIMARY);
+            patch.focus_ring = Some(Token::FOCUS_RING);
+            color_changed.widgets.set(kind, patch);
+            assert_eq!(
+                diff_resolved_theme(&old, &color_changed),
+                ThemeDirtyFlags::VISUAL_UNIFORM,
+                "{kind:?} token color change must only set VISUAL_UNIFORM"
+            );
+
+            let mut radius_changed = old.clone();
+            let mut geom_patch = ResolvedWidgetStylePatch::EMPTY;
+            geom_patch.radius = Some(10.0);
+            geom_patch.border_width = Some(1.5);
+            radius_changed.widgets.set(kind, geom_patch);
+            assert_eq!(
+                diff_resolved_theme(&old, &radius_changed),
+                ThemeDirtyFlags::GEOMETRY_PAINT,
+                "{kind:?} radius/border_width change must only set GEOMETRY_PAINT"
+            );
+
+            let mut size_changed = old.clone();
+            let mut layout_patch = ResolvedWidgetStylePatch::EMPTY;
+            layout_patch.height = Some(36.0);
+            size_changed.widgets.set(kind, layout_patch);
+            assert_eq!(
+                diff_resolved_theme(&old, &size_changed),
+                ThemeDirtyFlags::LAYOUT_METRICS,
+                "{kind:?} height change must only set LAYOUT_METRICS"
+            );
+
+            let mut pad_changed = old.clone();
+            let mut pad_patch = ResolvedWidgetStylePatch::EMPTY;
+            pad_patch.padding_x = Some(14.0);
+            pad_changed.widgets.set(kind, pad_patch);
+            assert_eq!(
+                diff_resolved_theme(&old, &pad_changed),
+                ThemeDirtyFlags::LAYOUT_METRICS,
+                "{kind:?} padding_x change must only set LAYOUT_METRICS"
+            );
+        }
+    }
+
+    #[test]
+    fn density_changes_set_only_layout_metrics() {
+        let old = baseline_snapshot();
+
+        let mut preset_changed = old.clone();
+        preset_changed.density = crate::theme_file::ThemeDensityPreset::Compact.baseline();
+        assert_eq!(
+            diff_resolved_theme(&old, &preset_changed),
+            ThemeDirtyFlags::LAYOUT_METRICS
+        );
+
+        let mut gap_changed = old.clone();
+        gap_changed.density.section_gap = 20.0;
+        assert_eq!(
+            diff_resolved_theme(&old, &gap_changed),
+            ThemeDirtyFlags::LAYOUT_METRICS
         );
     }
 }

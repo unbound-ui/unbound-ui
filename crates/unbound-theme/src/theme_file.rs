@@ -21,7 +21,9 @@ use crate::surface::{ResolvedSurface, SurfaceRole};
 use crate::typography::SectionDensity;
 use crate::validation::{
     AccessibilityContext, DIAG_L0_CLAMPED, DiagnosticSeverity, ThemeDiagnostic, ThemeDiagnostics,
-    ThemeValidationInput, clamp_floating_surface_recipe_l0, resolve_and_validate,
+    ThemeValidationInput, apply_l2_accessibility_degradation_surfaces,
+    clamp_floating_surface_recipe_l0, resolve_and_validate, validate_density_l1,
+    validate_surface_l1, validate_widget_styles_l1,
 };
 use crate::{
     AcrylicPreset, FLOATING_GLASS_TOKENS, Palette, SurfaceStyle, TOKENS, ThemeKind, ThemeLut,
@@ -986,6 +988,9 @@ impl ResolvedTheme {
             theme_kind: self.theme_kind,
             palette: self.palette.clone(),
             surface: self.surface,
+            surfaces: self.surfaces,
+            widgets: self.widgets,
+            density: self.density,
             metrics: self.metrics,
         }
     }
@@ -1808,6 +1813,31 @@ pub fn resolve_theme_file(
 
     let resolved_widgets = resolve_widget_styles(&file.widgets, &mut diagnostics);
 
+    let resolved_surfaces = apply_l2_accessibility_degradation_surfaces(
+        ResolvedSurfaces {
+            card: resolved_card,
+            panel: resolved_panel,
+            overlay: resolved_overlay,
+            dialog: resolved_dialog,
+        },
+        effective_a11y,
+        &mut diagnostics,
+    );
+
+    validate_surface_l1(resolved_surfaces.card, &palette, &mut diagnostics);
+    validate_surface_l1(resolved_surfaces.panel, &palette, &mut diagnostics);
+    if file.surfaces.overlay.is_some() {
+        validate_surface_l1(resolved_surfaces.overlay, &palette, &mut diagnostics);
+    }
+    validate_surface_l1(resolved_surfaces.dialog, &palette, &mut diagnostics);
+    validate_widget_styles_l1(
+        &resolved_widgets,
+        &resolved_surfaces,
+        &palette,
+        &mut diagnostics,
+    );
+    validate_density_l1(&resolved_density, &mut diagnostics);
+
     let resolved = ResolvedTheme {
         schema_version: file.schema_version,
         theme_kind: effective_theme_kind,
@@ -1816,12 +1846,7 @@ pub fn resolve_theme_file(
         clamped_recipe: validated.clamped_recipe,
         palette,
         surface: validated.surface,
-        surfaces: ResolvedSurfaces {
-            card: resolved_card,
-            panel: resolved_panel,
-            overlay: resolved_overlay,
-            dialog: resolved_dialog,
-        },
+        surfaces: resolved_surfaces,
         widgets: resolved_widgets,
         density: resolved_density,
         metrics: validated.metrics,
