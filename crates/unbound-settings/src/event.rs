@@ -14,8 +14,9 @@ use unbound_settings_core::{
 use unbound_theme::{
     BackgroundSettings, CornerPreset, CornerRadiusScale, DEFAULT_LOADING_FEEDBACK_DELAY_MS,
     DEFAULT_OUTLINE_OUTSET_GAP, DEFAULT_OUTLINE_PRIMARY_WIDTH, DEFAULT_TAB_FIXED_WIDTH,
-    DateTimeFormatSettings, FontSettings, LoadingFeedbackSettings, MotionSettings, SurfaceStyle,
-    TabSizingSettings, TabWidthModePreference, ThemePreference,
+    DateTimeFormatSettings, FloatingTintPreset, FontSettings, LoadingFeedbackSettings,
+    MotionSettings, SurfaceStyle, TabSizingSettings, TabWidthModePreference, ThemeFile,
+    ThemePreference,
 };
 use unbound_widgets::{
     ContextClose, ContextMenuState, FocusPulseConfig, FocusPulseState, PageTransitionState,
@@ -61,6 +62,12 @@ use super::state::{
     store_set_title_bar_accent, store_set_ui_scale, store_set_update_settings,
     store_set_window_close_policy, store_surface_style, store_tab_sizing, store_theme_preference,
 };
+
+pub const SETTINGS_SELECT_FLOATING_THEME_PRESET_KEY: u64 =
+    const_fnv1a_hash("settings.appearance.floating_theme_preset", 0, 0);
+
+pub const SETTINGS_THEME_EDITOR_OPEN_KEY: u64 =
+    const_fnv1a_hash("settings.appearance.theme_editor_open", 0, 0);
 
 pub const NAV_SCROLL_PERSIST_KEY: &str = "settings_system.nav_scroll";
 
@@ -219,6 +226,11 @@ pub enum SettingsEvent {
     DevToolsPolicyChanged(DevToolsPolicy),
 
     DevToolsOpenRequested,
+    ThemeEditorOpenRequested,
+    FloatingThemePresetSelected(FloatingTintPreset),
+    FloatingThemeCommitted(Box<ThemeFile>),
+    FloatingThemeExportRequested,
+    FloatingThemeImportRequested,
 
     InstallArtifactRefresh,
     InstallArtifactSetEnabled {
@@ -462,6 +474,7 @@ pub struct SettingsViewState {
     pub bg_recent_picture_context_menu: ContextMenuState,
     pub bg_recent_picture_context_target: Option<(usize, String)>,
     pub recent_picture_thumbnails: crate::recent_picture_thumbs::RecentPictureThumbnailCache,
+    pub floating_theme_preset: FloatingTintPreset,
 }
 
 impl Default for SettingsViewState {
@@ -589,6 +602,7 @@ impl Default for SettingsViewState {
             bg_recent_picture_context_target: None,
             recent_picture_thumbnails:
                 crate::recent_picture_thumbs::RecentPictureThumbnailCache::new(),
+            floating_theme_preset: FloatingTintPreset::default(),
         }
     }
 }
@@ -690,6 +704,7 @@ impl PartialEq for SettingsViewState {
             && self.bg_recent_picture_context_menu.is_open()
                 == other.bg_recent_picture_context_menu.is_open()
             && self.bg_recent_picture_context_target == other.bg_recent_picture_context_target
+            && self.floating_theme_preset == other.floating_theme_preset
     }
 }
 
@@ -1506,7 +1521,20 @@ pub fn apply_event(
         | SettingsEvent::NetworkExportProfileRequested
         | SettingsEvent::NetworkImportRulesFromUrlRequested(_)
         | SettingsEvent::NetworkRestoreBuiltinMirrorsRequested
-        | SettingsEvent::DevToolsOpenRequested => {}
+        | SettingsEvent::DevToolsOpenRequested
+        | SettingsEvent::ThemeEditorOpenRequested
+        | SettingsEvent::FloatingThemeExportRequested
+        | SettingsEvent::FloatingThemeImportRequested => {}
+        SettingsEvent::FloatingThemePresetSelected(preset) => {
+            view_state.floating_theme_preset = *preset;
+        }
+        SettingsEvent::FloatingThemeCommitted(theme_file) => {
+            view_state.floating_theme_preset = theme_file
+                .overlays
+                .tint_preset
+                .or(theme_file.intents.tint_preset)
+                .unwrap_or_default();
+        }
         SettingsEvent::ModuleNavigated {
             module_id,
             subpage_id,

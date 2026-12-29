@@ -1,8 +1,10 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::json;
 use unbound_abi::{Align, Dim, Edges, Justify, Position, RawNodeDesc};
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
+use unbound_app::theme_editor_window::{ThemeEditorBridge, ThemeEditorHostEnv};
 use unbound_app::{AppContext, Locale, ViewBuilder, mix_key};
 use unbound_backdrop::MaterialKind;
 use unbound_icons::FluentColorIcon;
@@ -22,10 +24,14 @@ use unbound_settings::{
     store_theme_preference, sync_declarative_controls_from_store, sync_declarative_inputs_to_store,
 };
 use unbound_settings_core::SelectOption;
-use unbound_theme::{CornerRole, ThemeKind, ThemePreference, Token, typography};
+use unbound_theme::{
+    AccessibilityContext, CornerContext, CornerRole, ThemeKind, ThemePreference,
+    ThemeResolveContext, ThemeSet, Token, typography,
+};
 use unbound_ui::settings::{
-    InMemoryDiagnosticsBridge, InMemoryMcpSettingsBridge, InMemorySettingsPersistence,
-    InMemoryShortcutsBridge, InMemorySystemIntegrationBridge, SettingsController, WriteUrgency,
+    FloatingThemePersistence, InMemoryDiagnosticsBridge, InMemoryMcpSettingsBridge,
+    InMemorySettingsPersistence, InMemoryShortcutsBridge, InMemorySystemIntegrationBridge,
+    SettingsController, WriteUrgency,
 };
 use unbound_updater_ui::{BridgeEventOutcome, BridgeHostAction};
 use unbound_widgets::{ButtonDesc, ButtonSize, ButtonVariant, SwitchDesc};
@@ -605,6 +611,59 @@ pub fn render_settings_page(
             &mut hooks,
         );
     });
+}
+
+#[must_use]
+pub fn default_showcase_floating_theme_path() -> PathBuf {
+    if let Some(explicit) = std::env::var_os("UNBOUND_SHOWCASE_FLOATING_THEME_PATH") {
+        let path = PathBuf::from(explicit);
+        if !path.as_os_str().is_empty() {
+            return path;
+        }
+    }
+    let base = std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("unbound-showcase").join("floating_theme.json")
+}
+
+#[must_use]
+pub fn init_showcase_floating_theme(
+    controller: &mut SettingsController,
+    path: PathBuf,
+    host_title: impl Into<String>,
+    initial_theme: ThemeKind,
+    transparency_enabled: bool,
+) -> ThemeEditorBridge {
+    let persistence = Arc::new(FloatingThemePersistence::new(path));
+    controller.set_floating_theme_persistence(Some(persistence));
+    let resolve_ctx = ThemeResolveContext::new(
+        AccessibilityContext::new(initial_theme, transparency_enabled),
+        CornerContext::default(),
+        1.0,
+    );
+    let _ = controller.load_floating_theme_from_persistence(&ThemeSet::default_set(), resolve_ctx);
+    let bridge = ThemeEditorBridge::new(
+        controller.committed_floating_theme().clone(),
+        ThemeEditorHostEnv {
+            host_theme: initial_theme,
+            a11y: AccessibilityContext::new(initial_theme, transparency_enabled),
+            host_title: host_title.into(),
+            ..ThemeEditorHostEnv::default()
+        },
+    );
+    controller.set_theme_editor_bridge(Some(bridge.clone()));
+    bridge
+}
+
+pub fn sync_showcase_floating_theme(state: &mut GalleryState, ctx: &mut AppContext) -> bool {
+    let synced = state.settings_controller.sync_theme_editor_bridge(ctx);
+    if synced {
+        state.bump();
+    }
+    synced
 }
 
 pub fn sync_theme_from_preference(state: &mut GalleryState) {
@@ -1682,5 +1741,147 @@ mod tests {
                 .is_some_and(|s| !s.is_empty()),
             "expected Applied receipt banner summary to be populated"
         );
+    }
+
+    #[test]
+    fn showcase_floating_theme_end_to_end_preset_editor_preview_apply_discard_and_restart() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        use unbound_app::theme_editor_window::apply_resolved_theme_to_context;
+        use unbound_math::Vec2;
+        use unbound_theme::FloatingTintPreset;
+        use unbound_ui::theme_editor::{ThemeEditorAction, ThemeEditorController};
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "unbound_showcase_floating_theme_e2e_{}_{id}",
+            std::process::id()
+        ));
+        let path = dir.join("floating_theme.json");
+
+        let mut state = GalleryState::default();
+        let bridge = init_showcase_floating_theme(
+            &mut state.settings_controller,
+            path.clone(),
+            "Unbound UI Gallery",
+            ThemeKind::Dark,
+            true,
+        );
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        ctx.theme = ThemeKind::Dark;
+
+        apply_settings_event_to_showcase(
+            &mut state,
+            &SettingsEvent::FloatingThemePresetSelected(FloatingTintPreset::DeepClear),
+            &mut ctx,
+        );
+        assert_eq!(
+            state.settings_controller.view_state().floating_theme_preset,
+            FloatingTintPreset::DeepClear
+        );
+        assert!(bridge.take_host_update().is_some());
+
+        apply_settings_event_to_showcase(
+            &mut state,
+            &SettingsEvent::ThemeEditorOpenRequested,
+            &mut ctx,
+        );
+        assert!(bridge.take_open_request());
+        bridge.set_editor_open(true);
+        assert!(bridge.keep_host_active_preview());
+
+        let mut editor = ThemeEditorController::new(bridge.clone());
+        assert!(editor.handle_action(ThemeEditorAction::SetSurfaceOpacity(0.76)));
+        let preview_update = bridge
+            .take_host_update()
+            .expect("live preview update must be published");
+        assert!(preview_update.committed_file.is_none());
+        let _ = apply_resolved_theme_to_context(
+            &mut ctx,
+            &preview_update.resolved,
+            preview_update.dirty_flags,
+        );
+        assert!(!sync_showcase_floating_theme(&mut state, &mut ctx));
+
+        assert!(editor.handle_action(ThemeEditorAction::Discard));
+        let discard_update = bridge
+            .take_host_update()
+            .expect("discard must publish rollback preview");
+        assert!(discard_update.committed_file.is_none());
+        assert_eq!(
+            state
+                .settings_controller
+                .committed_floating_theme()
+                .overlays
+                .tint_preset,
+            Some(FloatingTintPreset::DeepClear)
+        );
+
+        assert!(editor.handle_action(ThemeEditorAction::SelectPreset(
+            FloatingTintPreset::CoolSlate
+        )));
+        assert!(editor.handle_action(ThemeEditorAction::SetSurfaceOpacity(0.82)));
+        assert!(editor.handle_action(ThemeEditorAction::Apply));
+        let committed_update = bridge
+            .take_host_update()
+            .expect("apply must publish committed update");
+        assert!(committed_update.committed_file.is_some());
+        bridge.set_editor_open(false);
+        assert!(sync_showcase_floating_theme(&mut state, &mut ctx));
+        assert_eq!(
+            state.settings_controller.view_state().floating_theme_preset,
+            FloatingTintPreset::CoolSlate
+        );
+
+        let mut restarted = GalleryState::default();
+        let _restarted_bridge = init_showcase_floating_theme(
+            &mut restarted.settings_controller,
+            path,
+            "Unbound UI Gallery",
+            ThemeKind::Dark,
+            true,
+        );
+        assert_eq!(
+            restarted
+                .settings_controller
+                .view_state()
+                .floating_theme_preset,
+            FloatingTintPreset::CoolSlate
+        );
+        assert_eq!(
+            restarted
+                .settings_controller
+                .committed_floating_theme()
+                .overlays
+                .surface_opacity,
+            Some(0.82)
+        );
+
+        let mut hc_ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        hc_ctx.theme = ThemeKind::HighContrast;
+        hc_ctx.set_transparency_enabled(false);
+        assert!(
+            restarted
+                .settings_controller
+                .apply_committed_floating_theme_to_context(&mut hc_ctx)
+        );
+        let (hc_resolved, _) = unbound_theme::resolve_theme_file(
+            restarted.settings_controller.committed_floating_theme(),
+            &ThemeSet::default_set(),
+            ThemeResolveContext::new(
+                AccessibilityContext::new(hc_ctx.theme, hc_ctx.transparency_enabled()),
+                hc_ctx.corner_context(),
+                hc_ctx.ui_scale(),
+            ),
+        );
+        assert_eq!(
+            hc_resolved.surface.effective_style,
+            unbound_theme::SurfaceStyle::Solid
+        );
+        assert_eq!(hc_ctx.theme, ThemeKind::HighContrast);
+        assert!(!hc_ctx.transparency_enabled());
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
