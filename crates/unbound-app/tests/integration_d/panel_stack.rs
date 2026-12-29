@@ -41,6 +41,7 @@ struct PanelStackTestApp {
     show_dividers: bool,
     sizing_mode: SizingMode,
     allow_reorder: bool,
+    resizable_panels: bool,
     overflow_policy: PanelStackOverflowPolicy,
 }
 
@@ -58,8 +59,14 @@ impl PanelStackTestApp {
             show_dividers: true,
             sizing_mode: SizingMode::Hybrid,
             allow_reorder: true,
+            resizable_panels: false,
             overflow_policy: PanelStackOverflowPolicy::ScrollOuter,
         }
+    }
+
+    fn with_resizable_panels(mut self, resizable_panels: bool) -> Self {
+        self.resizable_panels = resizable_panels;
+        self
     }
 
     fn with_overflow_policy(mut self, overflow_policy: PanelStackOverflowPolicy) -> Self {
@@ -140,6 +147,7 @@ impl Application for PanelStackTestApp {
         .with_dividers(self.show_dividers)
         .with_density(PanelStackDensity::Balanced)
         .with_allow_reorder(self.allow_reorder)
+        .with_resizable_panels(self.resizable_panels)
         .with_overflow_policy(self.overflow_policy)
         .with_on_context_menu_items(|_ctx| {
             vec![MenuItem::action("Export Panel").with_id(MenuItemId::new(HOST_MENU_ITEM_ID))]
@@ -2836,6 +2844,7 @@ fn compress_to_viewport_omits_outer_scroll_and_sidebar_borderless_emits_zero_idl
         )))
         .with_variant(PanelStackVariant::Sidebar)
         .with_dividers(false)
+        .with_resizable_panels(true)
         .with_sizing_mode(SizingMode::OverflowFlex)
         .with_overflow_policy(PanelStackOverflowPolicy::CompressToViewport),
         Vec2::new(320.0, 260.0),
@@ -2862,7 +2871,7 @@ fn compress_to_viewport_omits_outer_scroll_and_sidebar_borderless_emits_zero_idl
         "Sidebar + dividers(false) must have 0.0 gap between panels"
     );
 
-    let splitter_key = unbound_app::panel_stack_splitter_key(STACK_KEY, "alpha", "beta");
+    let splitter_key = unbound_app::panel_stack_splitter_key(STACK_KEY, "beta", "gamma");
     let idle_span = rt.scene().node_spans.get(&splitter_key).copied();
     let idle_prim_count = idle_span.map_or(0, |(s, e)| e.saturating_sub(s));
     assert_eq!(

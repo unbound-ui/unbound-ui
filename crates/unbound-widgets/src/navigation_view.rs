@@ -5064,104 +5064,23 @@ pub fn emit_navigation_view(
                 .iter()
                 .find(|r| r.reorder_key.as_deref() == Some(source_id));
             let ptr = state.drag_session.current_pointer();
-            let mut rendered_snapshot = false;
-            if let Some(row) = source_row {
-                let mut row_out = WidgetOutput::default();
-                emit_navigation_row(
-                    node,
-                    row,
-                    layout.is_top,
-                    1.0,
-                    None,
-                    None,
-                    effective_selected,
-                    None,
-                    None,
-                    None,
-                    desc.settings_label.as_deref().unwrap_or("Settings"),
-                    false,
-                    active_z + 10,
+            let rendered_snapshot = source_row.is_some_and(|row| {
+                emit_navigation_drag_snapshot(
+                    NavDragSnapshotArgs {
+                        node,
+                        row,
+                        is_top: layout.is_top,
+                        effective_selected,
+                        settings_label: desc.settings_label.as_deref().unwrap_or("Settings"),
+                        ptr,
+                        viewport: desc.rect,
+                        surface_override: desc.surface_override,
+                        z: active_z + 10,
+                    },
                     text_ctx,
-                    &mut row_out,
-                );
-                if !row_out.primitives.is_empty() || !row_out.icons.is_empty() {
-                    let source_bounds = row.rect;
-                    let origin = source_bounds.origin;
-                    let mut normalized_prims = row_out.primitives;
-                    for prim in &mut normalized_prims {
-                        prim.local_pos[0] -= origin.x;
-                        prim.local_pos[1] -= origin.y;
-                        prim.clip_idx = unbound_gpu::CLIP_NONE;
-                    }
-                    let snapshot = crate::snapshot::ElementPrimitiveSnapshot {
-                        primitives: normalized_prims,
-                        transforms: vec![unbound_gpu::GpuTransform::IDENTITY],
-                        clips: Vec::new(),
-                        payloads: row_out.payloads,
-                        size: source_bounds.size,
-                        source_bounds,
-                        root_key: node,
-                    };
-                    let config = crate::snapshot::DragSnapshotCompositeConfig::default();
-                    let composite =
-                        crate::snapshot::compose_drag_snapshot(&snapshot, &[], 1, &config);
-                    if !composite.primitives.is_empty() || !row_out.icons.is_empty() {
-                        let hud_spec = crate::drag_hud::DragFeedbackHudSpec::tab_drag("");
-                        let layout_cfg = crate::drag_hud::DragCompositeLayoutConfig::default();
-                        let composite_layout = crate::drag_hud::DragCompositeLayout::solve(
-                            ptr,
-                            desc.rect,
-                            composite.envelope_size,
-                            1,
-                            &hud_spec,
-                            &layout_cfg,
-                            active_z + 10,
-                        );
-                        let comp_out = crate::drag_hud::emit_drag_composite_with_surface_override(
-                            crate::drag_hud::DragPreviewSource::Snapshot(&composite),
-                            &hud_spec,
-                            &composite_layout,
-                            crate::drag_hud::DragHudTokens::default(),
-                            Some(text_ctx),
-                            desc.surface_override,
-                        );
-                        let payload_base = u32::try_from(out.payloads.len()).unwrap_or(0);
-                        let clip_base = u32::try_from(out.clips.len()).unwrap_or(0);
-                        let transform_base = u32::try_from(out.transforms.len()).unwrap_or(0);
-                        out.payloads.extend(comp_out.payloads);
-                        out.clips.extend(comp_out.clips);
-                        out.transforms.extend(comp_out.transforms);
-                        for mut prim in comp_out.primitives {
-                            if WidgetOutput::primitive_uses_payload(&prim) {
-                                prim.extra_payload_idx =
-                                    prim.extra_payload_idx.saturating_add(payload_base);
-                            }
-                            if prim.clip_idx != unbound_gpu::CLIP_NONE {
-                                prim.clip_idx = prim.clip_idx.saturating_add(clip_base);
-                            }
-                            let tf_idx = prim.transform_index();
-                            if tf_idx != 0 {
-                                let anim_bit =
-                                    prim.transform_idx & unbound_gpu::data::TRANSFORM_ANIMATED_BIT;
-                                prim.transform_idx = anim_bit
-                                    | (tf_idx.saturating_add(transform_base)
-                                        & unbound_gpu::data::TRANSFORM_INDEX_MASK);
-                            }
-                            out.primitives.push(prim);
-                        }
-                        out.surfaces.extend(comp_out.surfaces);
-                        let icon_dx = composite_layout.preview_rect.origin.x - origin.x;
-                        let icon_dy = composite_layout.preview_rect.origin.y - origin.y;
-                        for mut cmd in row_out.icons {
-                            cmd.rect.origin.x += icon_dx;
-                            cmd.rect.origin.y += icon_dy;
-                            cmd.options.z = composite_layout.preview_z.saturating_add(1);
-                            out.icons.push(cmd);
-                        }
-                        rendered_snapshot = true;
-                    }
-                }
-            }
+                    &mut out,
+                )
+            });
             if !rendered_snapshot {
                 let ghost_label = source_row
                     .map(|r| match &r.kind {
@@ -5497,6 +5416,120 @@ fn clip_quads_to_right_edge(quads: &[GlyphQuad], max_x: f32) -> Vec<GlyphQuad> {
         clipped.push(partial);
     }
     clipped
+}
+
+struct NavDragSnapshotArgs<'a> {
+    node: u64,
+    row: &'a NavigationViewRow,
+    is_top: bool,
+    effective_selected: Option<u64>,
+    settings_label: &'a str,
+    ptr: Vec2,
+    viewport: Rect,
+    surface_override: Option<crate::SurfaceOverride>,
+    z: u16,
+}
+
+#[inline(never)]
+fn emit_navigation_drag_snapshot(
+    args: NavDragSnapshotArgs<'_>,
+    text_ctx: &mut TextCtx<'_>,
+    out: &mut WidgetOutput,
+) -> bool {
+    let mut row_out = WidgetOutput::default();
+    emit_navigation_row(
+        args.node,
+        args.row,
+        args.is_top,
+        1.0,
+        None,
+        None,
+        args.effective_selected,
+        None,
+        None,
+        None,
+        args.settings_label,
+        false,
+        args.z,
+        text_ctx,
+        &mut row_out,
+    );
+    if row_out.primitives.is_empty() && row_out.icons.is_empty() {
+        return false;
+    }
+    let source_bounds = args.row.rect;
+    let origin = source_bounds.origin;
+    let mut normalized_prims = row_out.primitives;
+    for prim in &mut normalized_prims {
+        prim.local_pos[0] -= origin.x;
+        prim.local_pos[1] -= origin.y;
+        prim.clip_idx = unbound_gpu::CLIP_NONE;
+    }
+    let snapshot = crate::snapshot::ElementPrimitiveSnapshot {
+        primitives: normalized_prims,
+        transforms: vec![unbound_gpu::GpuTransform::IDENTITY],
+        clips: Vec::new(),
+        payloads: row_out.payloads,
+        size: source_bounds.size,
+        source_bounds,
+        root_key: args.node,
+    };
+    let config = crate::snapshot::DragSnapshotCompositeConfig::default();
+    let composite = crate::snapshot::compose_drag_snapshot(&snapshot, &[], 1, &config);
+    if composite.primitives.is_empty() && row_out.icons.is_empty() {
+        return false;
+    }
+    let hud_spec = crate::drag_hud::DragFeedbackHudSpec::tab_drag("");
+    let layout_cfg = crate::drag_hud::DragCompositeLayoutConfig::default();
+    let composite_layout = crate::drag_hud::DragCompositeLayout::solve(
+        args.ptr,
+        args.viewport,
+        composite.envelope_size,
+        1,
+        &hud_spec,
+        &layout_cfg,
+        args.z,
+    );
+    let comp_out = crate::drag_hud::emit_drag_composite_with_surface_override(
+        crate::drag_hud::DragPreviewSource::Snapshot(&composite),
+        &hud_spec,
+        &composite_layout,
+        crate::drag_hud::DragHudTokens::default(),
+        Some(text_ctx),
+        args.surface_override,
+    );
+    let payload_base = u32::try_from(out.payloads.len()).unwrap_or(0);
+    let clip_base = u32::try_from(out.clips.len()).unwrap_or(0);
+    let transform_base = u32::try_from(out.transforms.len()).unwrap_or(0);
+    out.payloads.extend(comp_out.payloads);
+    out.clips.extend(comp_out.clips);
+    out.transforms.extend(comp_out.transforms);
+    for mut prim in comp_out.primitives {
+        if WidgetOutput::primitive_uses_payload(&prim) {
+            prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
+        }
+        if prim.clip_idx != unbound_gpu::CLIP_NONE {
+            prim.clip_idx = prim.clip_idx.saturating_add(clip_base);
+        }
+        let tf_idx = prim.transform_index();
+        if tf_idx != 0 {
+            let anim_bit = prim.transform_idx & unbound_gpu::data::TRANSFORM_ANIMATED_BIT;
+            prim.transform_idx = anim_bit
+                | (tf_idx.saturating_add(transform_base)
+                    & unbound_gpu::data::TRANSFORM_INDEX_MASK);
+        }
+        out.primitives.push(prim);
+    }
+    out.surfaces.extend(comp_out.surfaces);
+    let icon_dx = composite_layout.preview_rect.origin.x - origin.x;
+    let icon_dy = composite_layout.preview_rect.origin.y - origin.y;
+    for mut cmd in row_out.icons {
+        cmd.rect.origin.x += icon_dx;
+        cmd.rect.origin.y += icon_dy;
+        cmd.options.z = composite_layout.preview_z.saturating_add(1);
+        out.icons.push(cmd);
+    }
+    true
 }
 
 #[allow(clippy::too_many_arguments)]

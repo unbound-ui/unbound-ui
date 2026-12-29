@@ -72,6 +72,7 @@ fn the_unused_slots_stay_transparent() {
     let lut = theme::lut(ThemeKind::Light);
     let highest = unbound_theme::TOKENS
         .iter()
+        .chain(unbound_theme::FLOATING_GLASS_TOKENS.iter())
         .map(|token| token.raw())
         .max()
         .unwrap_or(0);

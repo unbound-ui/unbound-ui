@@ -1356,25 +1356,14 @@ fn text_render_selected_option_contrast_in_dark_and_light_themes() {
                         && (prim.local_pos[1] - bounds.origin.y).abs() <= 1.5
                         && (prim.size[0] - bounds.size.x).abs() <= 1.5
                         && (prim.size[1] - bounds.size.y).abs() <= 1.5
-                        && prim.fill_token_or_uv == u32::from(Token::PRIMARY_SOFT.raw())
+                        && prim.fill_token_or_uv
+                            == u32::from(Token::TAB_ACTIVE_FILL_ADAPTIVE.raw())
                 })
                 .unwrap_or_else(|| {
                     panic!(
-                        "{theme_mode:?} selected option {name} must render Token::PRIMARY_SOFT pill background at {bounds:?}"
+                        "{theme_mode:?} selected option {name} must render Token::TAB_ACTIVE_FILL_ADAPTIVE pill background at {bounds:?}"
                     )
                 });
-            let has_indicator = app.scene.primitives.iter().any(|prim| {
-                prim.prim_type() == PrimType::RoundedRect
-                    && prim.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
-                    && prim.local_pos[0] >= bounds.origin.x - 1.5
-                    && prim.local_pos[0] + prim.size[0] <= bounds.max().x + 1.5
-                    && (prim.local_pos[1] + prim.size[1] - bounds.max().y).abs() <= 2.0
-                    && prim.size[1] <= 3.0
-            });
-            assert!(
-                has_indicator,
-                "{theme_mode:?} selected option {name} must render 2px Token::PRIMARY bottom indicator inside {bounds:?}"
-            );
 
             let glyph_tokens: Vec<u16> = app
                 .scene
@@ -1406,8 +1395,8 @@ fn text_render_selected_option_contrast_in_dark_and_light_themes() {
                 );
                 assert_eq!(
                     *token_raw,
-                    Token::TEXT_PRIMARY.raw(),
-                    "{theme_mode:?} selected option {name} must render selected label with Token::TEXT_PRIMARY"
+                    Token::TAB_ACTIVE_TEXT_ADAPTIVE.raw(),
+                    "{theme_mode:?} selected option {name} must render selected label with Token::TAB_ACTIVE_TEXT_ADAPTIVE"
                 );
             }
 
