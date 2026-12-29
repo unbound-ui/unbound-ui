@@ -7,10 +7,11 @@ use unbound_gpu::device::Gpu;
 use unbound_gpu::frame::{Camera, Renderer, SceneUpload};
 use unbound_gpu::surface::{AcquireOutcome, Surface, Swapchain};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
+use unbound_i18n::Locale;
 use unbound_math::Vec2;
 use unbound_platform::{
     ButtonState, ImeEvent, Modifiers as PlatformModifiers, NativeWindow, PlatformEvent,
-    WindowConfig, WindowId, WindowRole,
+    SystemClipboard, WindowConfig, WindowId, WindowRole,
 };
 use unbound_theme::{
     AccessibilityContext, CornerContext, CustomPaletteSet, Palette, ResolvedTheme, SurfaceStyle,
@@ -35,18 +36,32 @@ pub const fn theme_editor_window_host_capabilities() -> crate::host_capabilities
 }
 
 #[must_use]
-pub fn format_theme_editor_window_title(target_title: &str) -> String {
+pub fn format_theme_editor_window_title_for_locale(target_title: &str, locale: Locale) -> String {
+    let base = if locale.is_zh() {
+        "主题编辑器"
+    } else {
+        "Theme Editor"
+    };
     let trimmed = target_title.trim();
     if trimmed.is_empty() {
-        "主题编辑器".to_owned()
+        base.to_owned()
     } else {
-        format!("主题编辑器 - {trimmed}")
+        format!("{base} - {trimmed}")
     }
 }
 
 #[must_use]
-pub fn theme_editor_window_config(target_title: &str, owner: Option<WindowId>) -> WindowConfig {
-    let title = format_theme_editor_window_title(target_title);
+pub fn format_theme_editor_window_title(target_title: &str) -> String {
+    format_theme_editor_window_title_for_locale(target_title, Locale::ZhCn)
+}
+
+#[must_use]
+pub fn theme_editor_window_config_for_locale(
+    target_title: &str,
+    owner: Option<WindowId>,
+    locale: Locale,
+) -> WindowConfig {
+    let title = format_theme_editor_window_title_for_locale(target_title, locale);
     let config = WindowConfig {
         title,
         width: THEME_EDITOR_WINDOW_DEFAULT_WIDTH,
@@ -61,6 +76,11 @@ pub fn theme_editor_window_config(target_title: &str, owner: Option<WindowId>) -
         ..WindowConfig::default()
     };
     theme_editor_window_host_capabilities().apply_to_window_config(config)
+}
+
+#[must_use]
+pub fn theme_editor_window_config(target_title: &str, owner: Option<WindowId>) -> WindowConfig {
+    theme_editor_window_config_for_locale(target_title, owner, Locale::ZhCn)
 }
 
 #[must_use]
@@ -206,6 +226,7 @@ pub struct ThemeEditorHostEnv {
     pub corner_ctx: CornerContext,
     pub dpi_scale: f32,
     pub host_title: String,
+    pub locale: Locale,
 }
 
 impl Default for ThemeEditorHostEnv {
@@ -216,6 +237,7 @@ impl Default for ThemeEditorHostEnv {
             corner_ctx: CornerContext::default(),
             dpi_scale: 1.0,
             host_title: String::new(),
+            locale: Locale::default(),
         }
     }
 }
@@ -468,6 +490,7 @@ pub struct ThemeEditorWindowSurface {
     last_clock_sync: Instant,
     title: String,
     host_theme: ThemeKind,
+    locale: Locale,
     minimized: bool,
     scene_generation: u64,
     swapchain_dirty: bool,
@@ -536,7 +559,8 @@ impl ThemeEditorWindowSurface {
             return Err(format!("theme editor window atlas install failed: {err:?}"));
         }
 
-        let title = format_theme_editor_window_title(target_title);
+        let initial_locale = bridge.host_env().locale;
+        let title = format_theme_editor_window_title_for_locale(target_title, initial_locale);
         window.set_title(&title);
 
         let viewport = Vec2::new(
@@ -544,6 +568,8 @@ impl ThemeEditorWindowSurface {
             (height as f32 / scale).max(1.0),
         );
         let mut runtime = AppRuntime::new(app, viewport);
+        runtime.set_clipboard(Box::new(SystemClipboard::new()));
+        runtime.context_mut().set_locale_enum(initial_locale);
         let safe_theme = resolve_safe_editor_theme_kind(host_theme);
         enforce_safe_editor_theme_on_context(runtime.context_mut(), safe_theme);
         let _ = runtime.sync_physical_viewport(Vec2::new(width as f32, height as f32), scale);
@@ -567,6 +593,7 @@ impl ThemeEditorWindowSurface {
             last_clock_sync: Instant::now(),
             title,
             host_theme: safe_theme,
+            locale: initial_locale,
             minimized: false,
             scene_generation: 0,
             swapchain_dirty: false,
@@ -622,7 +649,7 @@ impl ThemeEditorWindowSurface {
     }
 
     pub fn set_title(&mut self, window: &NativeWindow, target_title: &str) {
-        let next = format_theme_editor_window_title(target_title);
+        let next = format_theme_editor_window_title_for_locale(target_title, self.locale);
         if self.title != next {
             self.title = next;
             window.set_title(&self.title);
@@ -844,6 +871,12 @@ impl ThemeEditorWindowSurface {
         enforce_safe_editor_theme_on_context(self.runtime.context_mut(), safe_theme);
         if prev_theme != safe_theme {
             let _ = self.runtime.set_theme(safe_theme);
+        }
+        let next_locale = self.bridge.host_env().locale;
+        if self.locale != next_locale || self.runtime.context().locale() != next_locale {
+            self.locale = next_locale;
+            self.runtime.context_mut().set_locale_enum(next_locale);
+            self.runtime.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
 
         let report = self.runtime.frame(1.0 / 60.0);
@@ -1208,5 +1241,50 @@ mod tests {
         assert_eq!(ctx.theme(), ThemeKind::Dark);
         assert_eq!(ctx.surface_style(), SurfaceStyle::Solid);
         assert_eq!(ctx.floating_surface().effective_style, SurfaceStyle::Solid);
+    }
+
+    #[test]
+    fn theme_editor_window_title_and_config_respect_locale() {
+        let owner = WindowId(99);
+        assert_eq!(
+            format_theme_editor_window_title_for_locale("   ", Locale::ZhCn),
+            "主题编辑器"
+        );
+        assert_eq!(
+            format_theme_editor_window_title_for_locale("Showcase", Locale::ZhCn),
+            "主题编辑器 - Showcase"
+        );
+        assert_eq!(
+            format_theme_editor_window_title_for_locale("   ", Locale::EnUs),
+            "Theme Editor"
+        );
+        assert_eq!(
+            format_theme_editor_window_title_for_locale("Showcase", Locale::EnUs),
+            "Theme Editor - Showcase"
+        );
+
+        let en_cfg =
+            theme_editor_window_config_for_locale("Main Window", Some(owner), Locale::EnUs);
+        assert_eq!(en_cfg.title, "Theme Editor - Main Window");
+        assert_eq!(en_cfg.owner, Some(owner));
+    }
+
+    #[test]
+    fn bridge_synchronizes_host_locale_and_increments_generation() {
+        let initial = ThemeFile::new(ThemeMeta::default());
+        let env = ThemeEditorHostEnv {
+            locale: Locale::ZhCn,
+            ..ThemeEditorHostEnv::default()
+        };
+        let bridge = ThemeEditorBridge::new(initial, env.clone());
+        let gen0 = bridge.host_env_generation();
+        assert_eq!(bridge.host_env().locale, Locale::ZhCn);
+
+        let mut next = env;
+        next.locale = Locale::EnUs;
+        assert!(bridge.sync_host_environment(next.clone()));
+        assert_eq!(bridge.host_env().locale, Locale::EnUs);
+        assert!(bridge.host_env_generation() > gen0);
+        assert!(!bridge.sync_host_environment(next));
     }
 }

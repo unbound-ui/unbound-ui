@@ -1700,6 +1700,7 @@ impl<A: Application> WindowedRunner<A> {
                 corner_ctx: self.runtime.context().corner_context(),
                 dpi_scale: self.os_scale,
                 host_title: self.control_title.clone(),
+                locale: self.runtime.context().locale(),
             };
             let _ = bridge.sync_host_environment(env);
         }
@@ -3553,9 +3554,10 @@ impl<A: Application> WindowHostDriver for WindowedRunner<A> {
         let token = WindowLaunchToken::next();
         self.theme_editor_window_pending = true;
         Some(
-            crate::theme_editor_window::theme_editor_window_config(
+            crate::theme_editor_window::theme_editor_window_config_for_locale(
                 &self.control_title,
                 self.primary_window_id,
+                self.runtime.context().locale(),
             )
             .with_launch_token(token),
         )
@@ -3713,6 +3715,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     corner_ctx: self.runtime.context().corner_context(),
                     dpi_scale: self.os_scale,
                     host_title: self.control_title.clone(),
+                    locale: self.runtime.context().locale(),
                 };
                 let _ = bridge.sync_host_environment(env);
                 let app = factory(bridge.clone());

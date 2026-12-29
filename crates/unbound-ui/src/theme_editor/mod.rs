@@ -1,6 +1,12 @@
+pub mod i18n;
 pub mod model;
 pub mod view;
 
+pub use i18n::{
+    ThemeEditorStrings, host_theme_label_for_locale, preset_label_for_locale,
+    section_title_for_locale, spacing_preset_label_for_locale, surface_style_label_for_locale,
+    tab_active_style_label_for_locale,
+};
 pub use model::{
     SLIDER_BLUR_RADIUS_MAX, SLIDER_BLUR_RADIUS_MIN, SLIDER_BORDER_OPACITY_MAX,
     SLIDER_BORDER_OPACITY_MIN, SLIDER_BORDER_WIDTH_MAX, SLIDER_BORDER_WIDTH_MIN,
@@ -548,5 +554,280 @@ mod tests {
         });
         assert!(!rt.app().controller().has_active_continuous_edit());
         assert!(rt.context().custom_palettes().is_none());
+    }
+
+    fn contains_cjk(text: &str) -> bool {
+        text.chars()
+            .any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch))
+    }
+
+    struct FailingClipboard;
+
+    impl unbound_platform::ClipboardProvider for FailingClipboard {
+        fn read_text(&mut self) -> Result<Option<String>, unbound_platform::ClipboardError> {
+            Err(unbound_platform::ClipboardError::Unavailable)
+        }
+
+        fn write_text(&mut self, _text: &str) -> Result<(), unbound_platform::ClipboardError> {
+            Err(unbound_platform::ClipboardError::Unavailable)
+        }
+
+        fn clear(&mut self) -> Result<(), unbound_platform::ClipboardError> {
+            Err(unbound_platform::ClipboardError::Unavailable)
+        }
+    }
+
+    #[test]
+    fn i18n_strings_cover_zh_cn_and_en_us_without_cjk_leak_in_en_us() {
+        use unbound_i18n::Locale;
+        use unbound_theme::{ThemeSafeFix, ThemeSafeFixAction};
+
+        let zh = ThemeEditorStrings::for_locale(Locale::ZhCn);
+        let en = ThemeEditorStrings::for_locale(Locale::EnUs);
+
+        let pairs = [
+            (zh.window_title, en.window_title),
+            (zh.minimize_accessible_name, en.minimize_accessible_name),
+            (zh.close_accessible_name, en.close_accessible_name),
+            (zh.undo, en.undo),
+            (zh.redo, en.redo),
+            (zh.keep_host_active_on, en.keep_host_active_on),
+            (zh.keep_host_active_off, en.keep_host_active_off),
+            (zh.diagnostics_passed, en.diagnostics_passed),
+            (zh.diagnostics_empty, en.diagnostics_empty),
+            (zh.diagnostics_fix_all, en.diagnostics_fix_all),
+            (zh.diagnostics_fix_single, en.diagnostics_fix_single),
+            (zh.close_confirm_prompt, en.close_confirm_prompt),
+            (zh.close_confirm_save, en.close_confirm_save),
+            (zh.close_confirm_discard, en.close_confirm_discard),
+            (zh.close_confirm_cancel, en.close_confirm_cancel),
+            (zh.slider_surface_opacity, en.slider_surface_opacity),
+            (zh.slider_blur_radius, en.slider_blur_radius),
+            (zh.slider_saturation, en.slider_saturation),
+            (zh.slider_panel_alpha_delta, en.slider_panel_alpha_delta),
+            (zh.slider_luminosity_opacity, en.slider_luminosity_opacity),
+            (zh.slider_noise_opacity, en.slider_noise_opacity),
+            (zh.slider_border_opacity, en.slider_border_opacity),
+            (zh.slider_border_width, en.slider_border_width),
+            (zh.slider_shadow_scale, en.slider_shadow_scale),
+            (zh.slider_edge_inset, en.slider_edge_inset),
+            (zh.slider_bar_pad, en.slider_bar_pad),
+            (zh.slider_ctrl_height, en.slider_ctrl_height),
+            (zh.slider_panel_pad, en.slider_panel_pad),
+            (zh.slider_section_gap, en.slider_section_gap),
+            (zh.btn_export, en.btn_export),
+            (zh.btn_copy_share, en.btn_copy_share),
+            (zh.btn_import, en.btn_import),
+            (zh.json_input_placeholder, en.json_input_placeholder),
+            (zh.btn_reset_default, en.btn_reset_default),
+            (zh.unsaved_changes_hint, en.unsaved_changes_hint),
+            (zh.btn_discard, en.btn_discard),
+            (zh.btn_apply, en.btn_apply),
+            (zh.notice_safe_fix_applied, en.notice_safe_fix_applied),
+            (
+                zh.notice_all_safe_fixes_applied,
+                en.notice_all_safe_fixes_applied,
+            ),
+            (zh.notice_exported, en.notice_exported),
+            (zh.notice_share_copied, en.notice_share_copied),
+            (zh.notice_share_ready, en.notice_share_ready),
+            (zh.notice_reset_default, en.notice_reset_default),
+            (zh.notice_discarded, en.notice_discarded),
+            (zh.notice_applied, en.notice_applied),
+            (zh.notice_imported, en.notice_imported),
+        ];
+
+        for (zh_text, en_text) in pairs {
+            assert!(!zh_text.is_empty());
+            assert!(!en_text.is_empty());
+            assert_ne!(zh_text, en_text);
+            assert!(
+                contains_cjk(zh_text),
+                "ZhCn copy should contain CJK: {zh_text}"
+            );
+            assert!(
+                !contains_cjk(en_text),
+                "EnUs copy must not contain CJK: {en_text}"
+            );
+        }
+
+        for section in ThemeEditorSection::ALL {
+            let z = zh.section_title(section);
+            let e = en.section_title(section);
+            assert!(contains_cjk(z));
+            assert!(!contains_cjk(e));
+        }
+        for preset in FloatingTintPreset::ALL {
+            assert!(contains_cjk(zh.preset_label(preset)));
+            assert!(!contains_cjk(en.preset_label(preset)));
+        }
+        for style in [
+            SurfaceStyle::Acrylic,
+            SurfaceStyle::Solid,
+            SurfaceStyle::Translucent,
+            SurfaceStyle::Flat,
+        ] {
+            assert!(contains_cjk(zh.surface_style_label(style)));
+            assert!(!contains_cjk(en.surface_style_label(style)));
+        }
+        for spacing in [
+            FloatingSpacingPreset::UltraCompact,
+            FloatingSpacingPreset::Compact,
+            FloatingSpacingPreset::Standard,
+            FloatingSpacingPreset::Relaxed,
+            FloatingSpacingPreset::Airy,
+            FloatingSpacingPreset::Spacious,
+        ] {
+            assert!(contains_cjk(zh.spacing_preset_label(spacing)));
+            assert!(!contains_cjk(en.spacing_preset_label(spacing)));
+        }
+        for tab in [
+            TabActiveStyle::AdaptiveMonochrome,
+            TabActiveStyle::TranslucentAccentBorder,
+            TabActiveStyle::SolidAccent,
+        ] {
+            assert!(contains_cjk(zh.tab_active_style_label(tab)));
+            assert!(!contains_cjk(en.tab_active_style_label(tab)));
+        }
+        for kind in [ThemeKind::Light, ThemeKind::Dark, ThemeKind::HighContrast] {
+            assert!(contains_cjk(zh.host_theme_label(kind)));
+            assert!(!contains_cjk(en.host_theme_label(kind)));
+        }
+        for idx in 0..3 {
+            assert!(contains_cjk(zh.preview_tabs[idx]));
+            assert!(!contains_cjk(en.preview_tabs[idx]));
+        }
+
+        let sample_fix = ThemeSafeFix {
+            diagnostic_code: "L1_LOW_OPACITY".to_owned(),
+            path: "overlays.surface_opacity".to_owned(),
+            summary: "raise surface_opacity".to_owned(),
+            action: ThemeSafeFixAction::SetSurfaceOpacity { value: 0.72 },
+        };
+        assert!(contains_cjk(&zh.safe_fix_summary(&sample_fix)));
+        assert!(!contains_cjk(&en.safe_fix_summary(&sample_fix)));
+        assert!(!contains_cjk(&en.diagnostics_badge_label(3)));
+        assert!(contains_cjk(&zh.diagnostics_badge_label(3)));
+        assert!(!contains_cjk(
+            &en.notice_preset_switched(FloatingTintPreset::Obsidian)
+        ));
+        assert!(!contains_cjk(&en.notice_share_clipboard_fallback("err")));
+        assert!(!contains_cjk(&en.notice_imported_with_warnings(2)));
+        assert!(!contains_cjk(&en.notice_import_invalid_json("bad")));
+        assert!(!contains_cjk(&en.notice_import_unsupported_version(9, 1)));
+    }
+
+    #[test]
+    fn model_and_view_contain_no_hardcoded_cjk_literals() {
+        assert!(
+            !contains_cjk(include_str!("model.rs")),
+            "model.rs must route all user-facing strings through i18n.rs"
+        );
+        assert!(
+            !contains_cjk(include_str!("view.rs")),
+            "view.rs must route all user-facing strings through i18n.rs"
+        );
+    }
+
+    #[test]
+    fn controller_and_app_sync_locale_from_host_bridge() {
+        use unbound_i18n::Locale;
+
+        let zh_env = ThemeEditorHostEnv {
+            host_theme: ThemeKind::Dark,
+            host_title: "Host".to_owned(),
+            locale: Locale::ZhCn,
+            ..ThemeEditorHostEnv::default()
+        };
+        let bridge = ThemeEditorBridge::new(ThemeFile::new(ThemeMeta::default()), zh_env.clone());
+        let mut rt = AppRuntime::new(ThemeEditorApp::new(bridge.clone()), Vec2::new(460.0, 760.0));
+        let _ = rt.frame(1.0 / 60.0);
+
+        assert_eq!(rt.app().controller().locale(), Locale::ZhCn);
+        assert_eq!(rt.context().locale(), Locale::ZhCn);
+        assert!(
+            rt.application_mut()
+                .controller_mut()
+                .handle_action(ThemeEditorAction::ExportJson)
+        );
+        assert_eq!(
+            rt.app().controller().notice().map(|n| n.message.as_str()),
+            Some(ThemeEditorStrings::ZH_CN.notice_exported)
+        );
+
+        let mut en_env = zh_env;
+        en_env.locale = Locale::EnUs;
+        assert!(bridge.sync_host_environment(en_env));
+        let _ = rt.dispatch(AppEvent::Tick { dt: 1.0 / 60.0 });
+        let _ = rt.frame(1.0 / 60.0);
+
+        assert_eq!(rt.app().controller().locale(), Locale::EnUs);
+        assert_eq!(rt.context().locale(), Locale::EnUs);
+        assert!(
+            rt.application_mut()
+                .controller_mut()
+                .handle_action(ThemeEditorAction::ExportJson)
+        );
+        assert_eq!(
+            rt.app().controller().notice().map(|n| n.message.as_str()),
+            Some(ThemeEditorStrings::EN_US.notice_exported)
+        );
+    }
+
+    #[test]
+    fn copy_share_json_writes_to_headless_clipboard_and_handles_fallback() {
+        use unbound_i18n::Locale;
+
+        let env = ThemeEditorHostEnv {
+            host_theme: ThemeKind::Dark,
+            host_title: "Host".to_owned(),
+            locale: Locale::EnUs,
+            ..ThemeEditorHostEnv::default()
+        };
+        let bridge = ThemeEditorBridge::new(ThemeFile::new(ThemeMeta::default()), env.clone());
+        let mut rt = AppRuntime::new(ThemeEditorApp::new(bridge.clone()), Vec2::new(460.0, 760.0));
+        let _ = rt.frame(1.0 / 60.0);
+
+        let _ = rt.dispatch(AppEvent::Click {
+            node: view::KEY_SHARE_BTN,
+            pos: Vec2::ZERO,
+            count: 1,
+        });
+        let expected_json = rt.app().controller().json_buffer().to_owned();
+        assert!(!expected_json.trim().is_empty());
+        assert_eq!(
+            rt.context().clipboard_get().as_deref(),
+            Some(expected_json.as_str())
+        );
+        assert_eq!(
+            rt.context()
+                .text_input_value(view::KEY_JSON_INPUT)
+                .as_deref(),
+            Some(expected_json.as_str())
+        );
+        let notice = rt.app().controller().notice().expect("clipboard notice");
+        assert_eq!(notice.tone, ThemeEditorNoticeTone::Success);
+        assert_eq!(
+            notice.message,
+            ThemeEditorStrings::EN_US.notice_share_copied
+        );
+
+        let mut zh_env = env;
+        zh_env.locale = Locale::ZhCn;
+        assert!(bridge.sync_host_environment(zh_env));
+        rt.set_clipboard(Box::new(FailingClipboard));
+        let _ = rt.dispatch(AppEvent::Click {
+            node: view::KEY_SHARE_BTN,
+            pos: Vec2::ZERO,
+            count: 1,
+        });
+        let fallback_notice = rt
+            .app()
+            .controller()
+            .notice()
+            .expect("clipboard fallback notice");
+        assert_eq!(fallback_notice.tone, ThemeEditorNoticeTone::Warning);
+        assert!(fallback_notice.message.contains("剪贴板写入失败"));
+        assert!(!rt.app().controller().json_buffer().trim().is_empty());
     }
 }
