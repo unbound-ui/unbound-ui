@@ -172,12 +172,13 @@ pub fn emit_card_with_defaults(
         divider: patch.border_disabled.unwrap_or(tokens.divider),
     };
     let radius = patch.radius.unwrap_or(desc.radius);
-    let border_width = patch.border_width.unwrap_or(CARD_BORDER_WIDTH);
     let mut chrome = SurfaceChrome::card(desc.rect, desc.z)
         .with_radius(radius)
         .with_shadow(desc.shadow())
-        .with_border_width(border_width)
         .with_override_opt(desc.surface_override);
+    if let Some(border_width) = patch.border_width {
+        chrome = chrome.with_border_width(border_width);
+    }
     if tokens.surface != Token::CARD_BG {
         chrome = chrome.with_fill_token(tokens.surface);
     }
@@ -434,6 +435,7 @@ mod tests {
             system_transparency_enabled: true,
             corner: unbound_theme::CornerContext::default(),
             supports_backdrop: true,
+            ..crate::SurfaceContext::default()
         });
         collector.push(1, output);
         assert_eq!(collector.primitives.len(), 5);

@@ -44,6 +44,7 @@ pub struct SelectDesc {
     pub scroll_offset_y: f32,
     pub viewport: Option<Rect>,
     pub z: u16,
+    pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl SelectDesc {
@@ -63,7 +64,14 @@ impl SelectDesc {
             scroll_offset_y: 0.0,
             viewport: None,
             z: 730,
+            style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
     }
 
     #[must_use]
@@ -762,26 +770,47 @@ pub fn emit_select_with_glyphs(
     control: ControlState,
     glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
+    emit_select_with_defaults(node, desc, state, control, glyphs, None)
+}
+
+#[must_use]
+pub fn emit_select_with_defaults(
+    node: u64,
+    desc: &SelectDesc,
+    state: &SelectState,
+    control: ControlState,
+    glyphs: &[GlyphQuad],
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> WidgetOutput {
+    let patch = crate::style_patch::resolve_patch_with_defaults(
+        desc.style_patch,
+        style_defaults,
+        crate::style_patch::WidgetStyleKind::Dropdown,
+    );
     let rect = desc.rect;
-    let radii = [desc.radius; 4];
+    let radius = patch.radius.unwrap_or(desc.radius);
+    let border_width = patch.border_width.unwrap_or(1.0);
+    let radii = [radius; 4];
     let fill = if control.disabled {
-        Token::CONTROL_DISABLED_BG
+        patch.bg_disabled.unwrap_or(Token::CONTROL_DISABLED_BG)
     } else if control.phase == crate::PointerPhase::Pressed {
-        Token::CONTROL_PRESSED
+        patch.bg_pressed.unwrap_or(Token::CONTROL_PRESSED)
     } else if state.open || control.phase == crate::PointerPhase::Hovered {
-        Token::CONTROL_HOVER
+        patch.bg_hover.unwrap_or(Token::CONTROL_HOVER)
     } else {
-        Token::CONTROL_FILL
+        patch.bg.unwrap_or(Token::CONTROL_FILL)
     };
     let border = if control.disabled {
-        Token::CONTROL_DISABLED_BORDER
+        patch.border_disabled.unwrap_or(Token::CONTROL_DISABLED_BORDER)
     } else if control.focus_visible {
-        Token::OUTLINE_STRONG
+        patch.focus_ring.unwrap_or(Token::OUTLINE_STRONG)
+    } else if state.open || control.phase == crate::PointerPhase::Hovered {
+        patch.border_hover.or(patch.border).unwrap_or(Token::CONTROL_STROKE)
     } else {
-        Token::CONTROL_STROKE
+        patch.border.unwrap_or(Token::CONTROL_STROKE)
     };
     let mut primitives: Vec<GpuPrimitiveInstance> =
-        vec![outlined(rect, desc.radius, fill, border, 1.0, 0.0, desc.z)];
+        vec![outlined(rect, radius, fill, border, border_width, 0.0, desc.z)];
     let accent = if control.disabled || control.focus_visible {
         Token::NONE
     } else {
@@ -794,13 +823,17 @@ pub fn emit_select_with_glyphs(
         CHEVRON_HALF_WIDTH,
         CHEVRON_HALF_HEIGHT,
         CHEVRON_STROKE,
-        Token::TEXT_SECONDARY,
+        patch.fg.unwrap_or(Token::TEXT_SECONDARY),
         desc.z,
         &mut primitives,
         &mut payloads,
     );
 
-    let ink = desc.text_token(state, control);
+    let ink = if control.disabled {
+        patch.fg_disabled.unwrap_or_else(|| desc.text_token(state, control))
+    } else {
+        patch.fg.unwrap_or_else(|| desc.text_token(state, control))
+    };
     for quad in glyphs {
         let payload_idx = payloads.len() as u32;
         payloads.push(GpuPayload {

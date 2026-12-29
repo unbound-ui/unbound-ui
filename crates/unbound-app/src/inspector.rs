@@ -3756,6 +3756,7 @@ mod tests {
                 system_transparency_enabled: true,
                 corner: unbound_theme::CornerContext::default(),
                 supports_backdrop: true,
+                ..SurfaceContext::default()
             },
         );
         let flat_scene = inspector.emit_with_surface_context(
@@ -3766,6 +3767,7 @@ mod tests {
                 system_transparency_enabled: true,
                 corner: unbound_theme::CornerContext::default(),
                 supports_backdrop: true,
+                ..SurfaceContext::default()
             },
         );
 

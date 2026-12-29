@@ -81,6 +81,7 @@ pub struct AlertDialogDesc {
     pub backdrop_blur: f32,
     pub z: u16,
     pub surface_override: Option<SurfaceOverride>,
+    pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl AlertDialogDesc {
@@ -97,7 +98,14 @@ impl AlertDialogDesc {
             backdrop_blur: 8.0,
             z: 960,
             surface_override: None,
+            style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
     }
 
     #[must_use]
@@ -281,8 +289,25 @@ pub fn emit_alert_dialog(
     glyphs: &[GlyphQuad],
     control: ControlState,
 ) -> AlertDialogOutput {
+    emit_alert_dialog_with_defaults(node, viewport, desc, glyphs, control, None)
+}
+
+#[must_use]
+pub fn emit_alert_dialog_with_defaults(
+    node: u64,
+    viewport: Rect,
+    desc: &AlertDialogDesc,
+    glyphs: &[GlyphQuad],
+    control: ControlState,
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> AlertDialogOutput {
+    let patch = crate::style_patch::resolve_patch_with_defaults(
+        desc.style_patch,
+        style_defaults,
+        crate::style_patch::WidgetStyleKind::Dialog,
+    );
     let layout = desc.layout();
-    let accent = desc.tone.accent();
+    let accent = patch.accent.unwrap_or_else(|| desc.tone.accent());
     let mut primitives: Vec<GpuPrimitiveInstance> = vec![
         surface(viewport, 0.0, Token::SCRIM, desc.z),
         surface(layout.icon, layout.icon.size.x * 0.5, accent, desc.z + 2),
@@ -424,12 +449,20 @@ pub fn emit_alert_dialog(
     let effective_override = desc.surface_override.or_else(|| {
         (desc.backdrop_blur <= 0.0).then_some(SurfaceOverride::Style(SurfaceStyle::Solid))
     });
-    let chrome = SurfaceChrome::dialog(desc.rect, 1)
+    let mut chrome = SurfaceChrome::dialog(desc.rect, 1)
         .with_node(node)
-        .with_radius(desc.radius)
+        .with_radius(patch.radius.unwrap_or(desc.radius))
         .with_elevation(OverlayElevationTier::Modal)
-        .with_border_width(DIALOG_BORDER_WIDTH)
         .with_override_opt(effective_override);
+    if let Some(bg) = patch.bg {
+        chrome = chrome.with_fill_token(bg);
+    }
+    if let Some(border) = patch.border {
+        chrome = chrome.with_border_token(border);
+    }
+    if let Some(border_width) = patch.border_width {
+        chrome = chrome.with_border_width(border_width);
+    }
     let overlay = crate::OverlaySurface::from_widget_output(
         node,
         crate::overlay::OverlayKind::Modal,

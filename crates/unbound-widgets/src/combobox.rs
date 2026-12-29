@@ -89,6 +89,7 @@ pub struct ComboboxDesc {
     pub z: u16,
     pub surface_override: Option<SurfaceOverride>,
     pub viewport: Option<Rect>,
+    pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl ComboboxDesc {
@@ -104,7 +105,14 @@ impl ComboboxDesc {
             z: 740,
             surface_override: None,
             viewport: None,
+            style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
     }
 
     #[must_use]
@@ -863,32 +871,53 @@ pub fn emit_combobox_trigger(
     control: ControlState,
     glyphs: &mut [GlyphQuad],
 ) -> WidgetOutput {
+    emit_combobox_trigger_with_defaults(node, desc, state, control, glyphs, None)
+}
+
+#[must_use]
+pub fn emit_combobox_trigger_with_defaults(
+    node: u64,
+    desc: &ComboboxDesc,
+    state: &ComboboxState,
+    control: ControlState,
+    glyphs: &mut [GlyphQuad],
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> WidgetOutput {
+    let patch = crate::style_patch::resolve_patch_with_defaults(
+        desc.style_patch,
+        style_defaults,
+        crate::style_patch::WidgetStyleKind::Dropdown,
+    );
     let rect = desc.rect;
+    let radius = patch.radius.unwrap_or(COMBO_RADIUS);
+    let border_width = patch.border_width.unwrap_or(1.0);
     let mut primitives = Vec::with_capacity(8 + glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len());
 
     let fill = if control.disabled {
-        Token::CONTROL_DISABLED_BG
+        patch.bg_disabled.unwrap_or(Token::CONTROL_DISABLED_BG)
     } else if control.phase == crate::PointerPhase::Pressed {
-        Token::CONTROL_PRESSED
+        patch.bg_pressed.unwrap_or(Token::CONTROL_PRESSED)
     } else if state.open || control.phase == crate::PointerPhase::Hovered {
-        Token::CONTROL_HOVER
+        patch.bg_hover.unwrap_or(Token::CONTROL_HOVER)
     } else {
-        Token::CONTROL_FILL
+        patch.bg.unwrap_or(Token::CONTROL_FILL)
     };
-    primitives.push(surface(rect, COMBO_RADIUS, fill, desc.z));
+    primitives.push(surface(rect, radius, fill, desc.z));
     primitives.push(outlined(
         rect,
-        COMBO_RADIUS,
+        radius,
         Token::NONE,
         if control.disabled {
-            Token::CONTROL_DISABLED_BORDER
+            patch.border_disabled.unwrap_or(Token::CONTROL_DISABLED_BORDER)
         } else if control.focus_visible {
-            Token::OUTLINE_STRONG
+            patch.focus_ring.unwrap_or(Token::OUTLINE_STRONG)
+        } else if state.open || control.phase == crate::PointerPhase::Hovered {
+            patch.border_hover.or(patch.border).unwrap_or(Token::CONTROL_STROKE)
         } else {
-            Token::CONTROL_STROKE
+            patch.border.unwrap_or(Token::CONTROL_STROKE)
         },
-        1.0,
+        border_width,
         0.0,
         desc.z,
     ));
@@ -899,7 +928,7 @@ pub fn emit_combobox_trigger(
         4.0,
         1.5,
         1.0,
-        Token::TEXT_SECONDARY,
+        patch.fg.unwrap_or(Token::TEXT_SECONDARY),
         desc.z,
         &mut primitives,
         &mut payloads,
