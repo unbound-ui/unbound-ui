@@ -1,20 +1,22 @@
 use unbound_a11y::A11yNode;
 use unbound_abi::{Align, Dim, Edges, FlexDirection, Justify, LayerTier, NodeFlags, RawNodeDesc};
-use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
-use unbound_theme::{OverlayElevationTier, SurfaceOverride, SurfaceStyle, Token};
+use unbound_theme::{
+    OverlayElevationTier, ResolvedFloatingSurface, SurfaceOverride, SurfaceStyle, TabActiveStyle,
+    Token,
+};
 use unbound_widgets::ergonomics::{
     UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome,
 };
 use unbound_widgets::overlay::{
     OverlayEntry, OverlayKind, OverlayMotionKind, OverlayPaddingPreset, ResolvedOverlayMotion,
 };
-use unbound_widgets::primitive::surface;
+use unbound_widgets::primitive::{outlined, surface};
 use unbound_widgets::shell::push_widget_icon_command;
 use unbound_widgets::{
-    ACRYLIC_OVERLAY_RADIUS, CONTROL_LAYER, ControlState, FocusVisualSpec, PointerPhase,
-    SurfaceChrome, TextCtx, WidgetIcon, WidgetOutput,
+    ACRYLIC_OVERLAY_RADIUS, CONTROL_LAYER, ControlState, FloatingSurfaceSpec, FocusVisualSpec,
+    PointerPhase, SurfaceChrome, TextCtx, WidgetIcon, WidgetOutput,
 };
 use unbound_world::{NodeDebugMeta, NodeId};
 
@@ -32,7 +34,6 @@ pub const COMPACT_TOOLBAR_BUTTON_RADIUS: f32 = 4.0;
 pub const COMPACT_TOOLBAR_GAP: f32 = 4.0;
 pub const COMPACT_TOOLBAR_DIVIDER_HEIGHT: f32 = 16.0;
 pub const COMPACT_TOOLBAR_ACTIVE_INDICATOR_HEIGHT: f32 = 2.0;
-const COMPACT_TOOLBAR_ACTIVE_INDICATOR_INSET_X: f32 = 6.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompactToolbarButtonDesc {
@@ -42,6 +43,7 @@ pub struct CompactToolbarButtonDesc {
     pub disabled: bool,
     pub size: f32,
     pub radius: f32,
+    pub active_style: Option<TabActiveStyle>,
     pub z: u16,
 }
 
@@ -55,6 +57,7 @@ impl CompactToolbarButtonDesc {
             disabled: false,
             size: COMPACT_TOOLBAR_BUTTON_SIZE,
             radius: COMPACT_TOOLBAR_BUTTON_RADIUS,
+            active_style: None,
             z: 702,
         }
     }
@@ -68,6 +71,12 @@ impl CompactToolbarButtonDesc {
     #[must_use]
     pub const fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_active_style(mut self, active_style: TabActiveStyle) -> Self {
+        self.active_style = Some(active_style);
         self
     }
 }
@@ -106,44 +115,41 @@ impl UiWidget for CompactToolbarButtonDesc {
     ) -> WidgetOutput {
         let disabled = self.disabled || control.disabled;
         let active = !disabled && (self.active || control.selected);
+        let active_tokens = self.active_style.unwrap_or_default().tokens();
 
-        let mut primitives = Vec::with_capacity(2);
-        let fill = if disabled {
-            Token::NONE
-        } else if active {
-            Token::PRIMARY_SOFT
+        let mut primitives = Vec::with_capacity(1);
+        if active {
+            let border_w = if active_tokens.border_token == Token::NONE {
+                0.0
+            } else {
+                1.0
+            };
+            primitives.push(outlined(
+                rect,
+                self.radius,
+                active_tokens.fill_token,
+                active_tokens.border_token,
+                border_w,
+                0.0,
+                self.z,
+            ));
         } else {
-            match control.phase {
-                PointerPhase::Hovered => Token::CONTROL_HOVER,
-                PointerPhase::Pressed => Token::NAV_SELECTED,
-                PointerPhase::Idle => Token::NONE,
-            }
-        };
-        primitives.push(surface(rect, self.radius, fill, self.z));
-
-        let bar_w = (rect.width() - COMPACT_TOOLBAR_ACTIVE_INDICATOR_INSET_X * 2.0).max(4.0);
-        let bar_rect = Rect::new(
-            rect.origin.x + (rect.width() - bar_w) * 0.5,
-            rect.max().y - COMPACT_TOOLBAR_ACTIVE_INDICATOR_HEIGHT,
-            bar_w,
-            COMPACT_TOOLBAR_ACTIVE_INDICATOR_HEIGHT,
-        );
-        let mut indicator = surface(
-            bar_rect,
-            COMPACT_TOOLBAR_ACTIVE_INDICATOR_HEIGHT * 0.5,
-            Token::PRIMARY,
-            self.z.saturating_add(1),
-        );
-        indicator.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
-            indicator.depth_u16(),
-            if active { 1.0 } else { 0.0 },
-        );
-        primitives.push(indicator);
+            let fill = if disabled {
+                Token::NONE
+            } else {
+                match control.phase {
+                    PointerPhase::Hovered => Token::CONTROL_HOVER,
+                    PointerPhase::Pressed => Token::NAV_SELECTED,
+                    PointerPhase::Idle => Token::NONE,
+                }
+            };
+            primitives.push(surface(rect, self.radius, fill, self.z));
+        }
 
         let fg = if disabled {
             Token::TEXT_DISABLED
         } else if active {
-            Token::PRIMARY
+            active_tokens.text_token
         } else {
             Token::TEXT_PRIMARY
         };
@@ -192,9 +198,11 @@ pub struct FloatingSurfaceDesc {
     pub padding: OverlayPaddingPreset,
     pub gap: f32,
     radius: f32,
+    radius_locked: bool,
     elevation: OverlayElevationTier,
     pub z_band: LayerTier,
     pub surface_override: Option<SurfaceOverride>,
+    pub floating_surface: Option<FloatingSurfaceSpec>,
     pub avoidance: Option<FlyoutAvoidanceConfig>,
     pub safe_margin: f32,
     pub motion: OverlayMotionKind,
@@ -223,9 +231,11 @@ impl FloatingSurfaceDesc {
             padding: OverlayPaddingPreset::Compact,
             gap: DEFAULT_FLOATING_SURFACE_GAP,
             radius: ACRYLIC_OVERLAY_RADIUS,
+            radius_locked: false,
             elevation: OverlayElevationTier::Island,
             z_band: LayerTier::GlobalIsland,
             surface_override: None,
+            floating_surface: None,
             avoidance: None,
             safe_margin: DEFAULT_FLYOUT_SAFE_MARGIN,
             motion: OverlayMotionKind::Fade,
@@ -249,9 +259,11 @@ impl FloatingSurfaceDesc {
             padding: OverlayPaddingPreset::Compact,
             gap: COMPACT_TOOLBAR_GAP,
             radius: ACRYLIC_OVERLAY_RADIUS,
+            radius_locked: false,
             elevation: OverlayElevationTier::Island,
             z_band: LayerTier::GlobalIsland,
             surface_override: None,
+            floating_surface: None,
             avoidance: None,
             safe_margin: DEFAULT_FLYOUT_SAFE_MARGIN,
             motion: OverlayMotionKind::Fade,
@@ -273,6 +285,7 @@ impl FloatingSurfaceDesc {
         let mut desc = Self::row(origin);
         desc.sizing.height = FlyoutExtent::Fixed(h);
         desc.radius = h * 0.5;
+        desc.radius_locked = true;
         desc
     }
 
@@ -351,6 +364,18 @@ impl FloatingSurfaceDesc {
     }
 
     #[must_use]
+    pub const fn with_floating_surface(mut self, surface: ResolvedFloatingSurface) -> Self {
+        self.floating_surface = Some(FloatingSurfaceSpec::Resolved(surface));
+        self
+    }
+
+    #[must_use]
+    pub const fn with_floating_spec(mut self, spec: FloatingSurfaceSpec) -> Self {
+        self.floating_surface = Some(spec);
+        self
+    }
+
+    #[must_use]
     pub fn with_avoidance(mut self, avoidance: FlyoutAvoidanceConfig) -> Self {
         self.avoidance = Some(avoidance);
         self
@@ -425,7 +450,19 @@ impl FloatingSurfaceDesc {
 
 impl ViewBuilder<'_> {
     #[track_caller]
-    pub fn compact_toolbar_button(&mut self, key: u64, desc: CompactToolbarButtonDesc) -> NodeId {
+    pub fn compact_toolbar_button(
+        &mut self,
+        key: u64,
+        mut desc: CompactToolbarButtonDesc,
+    ) -> NodeId {
+        if desc.active_style.is_none() {
+            desc.active_style = Some(self.ctx.tab_active_style);
+        }
+        if self.ctx.has_resolved_theme
+            && (desc.radius - COMPACT_TOOLBAR_BUTTON_RADIUS).abs() < f32::EPSILON
+        {
+            desc.radius = self.ctx.floating_metrics.cluster_radius;
+        }
         let node = self.add(key, desc);
         self.world.set_debug_meta_if_absent(
             node,
@@ -436,10 +473,15 @@ impl ViewBuilder<'_> {
 
     #[track_caller]
     pub fn compact_toolbar_divider(&mut self, key: u64) -> NodeId {
+        let divider_token = if self.ctx.has_resolved_theme {
+            Token::FLOATING_GLASS_SUBTLE_DIVIDER
+        } else {
+            Token::DIVIDER
+        };
         let mut div_desc = RawNodeDesc::container()
             .width(Dim::px(1.0))
             .height(Dim::px(COMPACT_TOOLBAR_DIVIDER_HEIGHT))
-            .fill_token(u32::from(Token::DIVIDER.raw()));
+            .fill_token(u32::from(divider_token.raw()));
         div_desc.flex_shrink = 0.0;
         let node = self.container(key, div_desc, |_| {});
         self.world.set_debug_meta_if_absent(
@@ -490,9 +532,19 @@ impl ViewBuilder<'_> {
         );
 
         let opacity = desc.idle_opacity.clamp(0.0, 1.0);
+        let style_patch = self.ctx.canvas_toolbar_style;
+        let effective_radius = if desc.radius_locked {
+            desc.radius
+        } else if self.ctx.has_resolved_theme {
+            style_patch
+                .radius
+                .unwrap_or(self.ctx.floating_metrics.bar_outer_radius)
+        } else {
+            desc.radius
+        };
         let mut container_desc = RawNodeDesc::container()
             .absolute()
-            .radius(desc.radius)
+            .radius(effective_radius)
             .padding(desc.padding.to_edges())
             .gap(desc.gap.max(0.0))
             .align(desc.align)
@@ -542,12 +594,19 @@ impl ViewBuilder<'_> {
 
         let pending_start = self.pending.len();
         let initial_override = desc.resolve_initial_surface_override();
-        let chrome = SurfaceChrome::overlay(Rect::ZERO, initial_z)
+        let floating_spec = desc.floating_surface.or(Some(FloatingSurfaceSpec::Resolved(
+            self.ctx.floating_surface,
+        )));
+        let mut chrome = SurfaceChrome::overlay(Rect::ZERO, initial_z)
             .with_node(effective_key)
-            .with_radius(desc.radius)
+            .with_radius(effective_radius)
             .with_elevation(desc.elevation)
             .with_opacity(opacity)
-            .with_override_opt(initial_override);
+            .with_override_opt(initial_override)
+            .with_floating_spec(floating_spec);
+        if let Some(border_width) = style_patch.border_width {
+            chrome = chrome.with_border_width(border_width);
+        }
         self.pending.push(PendingWidget {
             key: effective_key,
             node: overlay_node,
@@ -639,6 +698,45 @@ mod tests {
                 FlyoutExtent::Fixed(COMPACT_TOOLBAR_HEIGHT)
             );
             assert_eq!(fallback.radius(), COMPACT_TOOLBAR_HEIGHT * 0.5);
+        }
+    }
+
+    #[test]
+    fn compact_toolbar_button_respects_all_tab_active_styles_without_bottom_bar() {
+        let rect = Rect::new(
+            10.0,
+            10.0,
+            COMPACT_TOOLBAR_BUTTON_SIZE,
+            COMPACT_TOOLBAR_BUTTON_SIZE,
+        );
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        for style in TabActiveStyle::ALL {
+            let desc = CompactToolbarButtonDesc::new(unbound_icons::FluentIcon::Edit, "Edit")
+                .active(true)
+                .with_active_style(style);
+            let out = desc.emit_laid_out(1, rect, ControlState::default(), &(), &mut text_ctx);
+            let expected = style.tokens();
+
+            assert_eq!(out.primitives.len(), 1);
+            assert_eq!(
+                out.primitives[0].fill_token_or_uv,
+                u32::from(expected.fill_token.raw())
+            );
+            assert_eq!(
+                out.primitives[0].border_token_or_tex,
+                u32::from(expected.border_token.raw())
+            );
+            assert_eq!(out.icons.len(), 1);
+            assert_eq!(out.icons[0].options.color, expected.text_token);
         }
     }
 }

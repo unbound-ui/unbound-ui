@@ -6,6 +6,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::{CornerContext, FloatingMetrics, FloatingSpacingPreset, SurfaceStyle, Token};
 
 use crate::WidgetOutput;
+use crate::badge::{BADGE_FONT_SIZE, BADGE_MAX_HEIGHT, BadgeDesc, emit_badge};
 use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::primitive::{glyphs, outlined};
 use crate::style_patch::{
@@ -647,11 +648,14 @@ pub fn emit_floating_panel_frame_with_defaults(
     let mut sub_hits = Vec::with_capacity(2);
     let mut sub_a11y = Vec::with_capacity(2);
 
-    let panel_chrome = SurfaceChrome::overlay(panel_rect, desc.z)
+    let mut panel_chrome = SurfaceChrome::panel(panel_rect, desc.z)
         .with_radius(panel_radius)
         .with_elevation(OverlayElevationTier::Flyout)
         .with_override_opt(state.effective_surface_override(desc))
         .with_floating_spec(desc.floating_surface);
+    if let Some(border_width) = resolved_patch.border_width {
+        panel_chrome = panel_chrome.with_border_width(border_width);
+    }
 
     let header_rect = desc.header_rect(panel_rect);
     let close_rect = desc.close_button_rect(panel_rect);
@@ -666,7 +670,7 @@ pub fn emit_floating_panel_frame_with_defaults(
             1.0,
         ),
         0.0,
-        Token::OUTLINE,
+        Token::FLOATING_GLASS_SUBTLE_DIVIDER,
         Token::NONE,
         0.0,
         0.0,
@@ -674,10 +678,49 @@ pub fn emit_floating_panel_frame_with_defaults(
     ));
 
     let title_left = drag_rect.origin.x + desc.metrics.panel_pad;
-    let title_max_w = (drag_rect.max().x - title_left - desc.metrics.bar_pad).max(0.0);
+    let header_right = drag_rect.max().x - desc.metrics.bar_pad;
+    let avail_w = (header_right - title_left).max(0.0);
+    let badge_gap = desc.metrics.btn_gap.max(4.0);
+    let badge_pad_x = 6.0;
+    let badge_text = desc
+        .badge
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+
+    let badge_layout = badge_text.and_then(|raw_badge| {
+        let max_badge_w = if desc.title.is_empty() {
+            avail_w
+        } else {
+            (avail_w * 0.4).min(avail_w)
+        };
+        let max_text_w = (max_badge_w - badge_pad_x * 2.0).max(0.0);
+        if max_text_w <= 0.0 || header_rect.size.y <= 4.0 {
+            return None;
+        }
+        let fitted = text_ctx.ellipsize_line(raw_badge, BADGE_FONT_SIZE, 500, max_text_w);
+        if fitted.is_empty() {
+            return None;
+        }
+        let measured = text_ctx.measure_line(&fitted, BADGE_FONT_SIZE, 500);
+        let badge_w = (measured.x + badge_pad_x * 2.0)
+            .min(max_badge_w)
+            .max(badge_pad_x * 2.0);
+        let badge_h = BADGE_MAX_HEIGHT.min((header_rect.size.y - 4.0).max(1.0));
+        Some((fitted, badge_w, badge_h))
+    });
+
+    let title_max_w = match &badge_layout {
+        Some((_, badge_w, _)) => (avail_w - *badge_w - badge_gap).max(0.0),
+        None => avail_w,
+    };
+
+    let mut title_end_x = title_left;
     if title_max_w > 0.0 && !desc.title.is_empty() {
         let fitted = text_ctx.ellipsize_line(&desc.title, 13.0, 600, title_max_w);
         if !fitted.is_empty() {
+            let measured = text_ctx.measure_line(&fitted, 13.0, 600);
+            title_end_x = (title_left + measured.x.min(title_max_w)).min(header_right);
             let quads = text_ctx.shape_line(
                 &fitted,
                 Rect::new(
@@ -699,6 +742,33 @@ pub fn emit_floating_panel_frame_with_defaults(
                 &mut payloads,
             );
         }
+    }
+
+    if let Some((fitted_badge, badge_w, badge_h)) = badge_layout {
+        let badge_x = if title_end_x > title_left {
+            (title_end_x + badge_gap).min((header_right - badge_w).max(title_left))
+        } else {
+            title_left
+        };
+        let badge_rect = Rect::new(
+            badge_x,
+            header_rect.origin.y + (header_rect.size.y - badge_h) * 0.5,
+            badge_w,
+            badge_h,
+        );
+        let badge_quads = text_ctx.shape_line(
+            &fitted_badge,
+            badge_rect,
+            BADGE_FONT_SIZE,
+            500,
+            AlignX::Center,
+            AlignY::Middle,
+        );
+        let mut badge_desc = BadgeDesc::new(badge_rect, fitted_badge).subtle_rect();
+        badge_desc.z = content_z;
+        let badge_out = emit_badge(&badge_desc, &badge_quads);
+        primitives.extend(badge_out.primitives);
+        payloads.extend(badge_out.payloads);
     }
 
     let drag_node = floating_panel_drag_handle_node(panel_key);
@@ -982,5 +1052,90 @@ mod tests {
         });
         no_trans_collector.push(0x5678, out);
         assert!(no_trans_collector.backdrops.is_empty());
+    }
+
+    #[test]
+    fn floating_panel_uses_panel_role_subtle_divider_and_renders_badge() {
+        use crate::SceneCollector;
+        use crate::surface_chrome::{SurfaceContext, SurfaceRole};
+        use unbound_theme::{FloatingTintPreset, ThemeKind};
+
+        let mut recipe = FloatingTintPreset::Obsidian.recipe(ThemeKind::Dark);
+        recipe.panel_alpha_delta = 0.08;
+        let resolved = recipe.resolve(
+            FloatingTintPreset::Obsidian,
+            ThemeKind::Dark,
+            SurfaceStyle::Acrylic,
+            true,
+        );
+        assert!((resolved.panel_tint_srgb[3] - resolved.tint_srgb[3]).abs() > 0.01);
+
+        let desc_without_badge =
+            FloatingPanelFrameDesc::new("Inspector").with_floating_surface(resolved);
+        let desc_with_badge = desc_without_badge.clone().with_badge("BETA");
+
+        let cfg = FloatingPlacementConfig::default();
+        let mut st = FloatingPanelFrameState::new();
+        st.open(None);
+        let panel_rect = st.panel_rect(&cfg);
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        let out_plain =
+            emit_floating_panel_frame(0x7777, panel_rect, &desc_without_badge, &st, &mut text_ctx);
+        let out_badge =
+            emit_floating_panel_frame(0x7778, panel_rect, &desc_with_badge, &st, &mut text_ctx);
+
+        assert_eq!(out_badge.surfaces.len(), 1);
+        assert_eq!(out_badge.surfaces[0].role, SurfaceRole::Panel);
+        assert!(
+            out_badge.primitives.iter().any(|p| {
+                (p.size[1] - 1.0).abs() < 0.05
+                    && p.fill_token_or_uv == u32::from(Token::FLOATING_GLASS_SUBTLE_DIVIDER.raw())
+            }),
+            "header divider must use Token::FLOATING_GLASS_SUBTLE_DIVIDER"
+        );
+        assert!(
+            !out_badge.primitives.iter().any(|p| {
+                (p.size[1] - 1.0).abs() < 0.05
+                    && p.fill_token_or_uv == u32::from(Token::OUTLINE.raw())
+            }),
+            "header divider must not use Token::OUTLINE"
+        );
+
+        assert!(
+            out_badge.primitives.len() > out_plain.primitives.len(),
+            "with_badge must emit badge background and glyph primitives"
+        );
+        let close_rect = desc_with_badge.close_button_rect(panel_rect);
+        let badge_bg = out_badge
+            .primitives
+            .iter()
+            .find(|p| p.fill_token_or_uv == u32::from(Token::SURFACE_SUNKEN.raw()))
+            .expect("badge background primitive");
+        assert!(badge_bg.local_pos[0] + badge_bg.size[0] <= close_rect.origin.x + 0.5);
+
+        let mut collector = SceneCollector::default();
+        collector.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            supports_backdrop: true,
+            ..SurfaceContext::default()
+        });
+        collector.push(0x7778, out_badge);
+        let panel_bg = collector
+            .primitives
+            .iter()
+            .find(|p| p.fill_token_or_uv == u32::from(Token::FLOATING_GLASS_PANEL_TINT.raw()))
+            .expect("panel surface must resolve to Token::FLOATING_GLASS_PANEL_TINT");
+        assert!((panel_bg.opacity() - resolved.panel_tint_srgb[3]).abs() < 0.02);
     }
 }

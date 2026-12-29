@@ -521,17 +521,17 @@ fn compact_toolbar_floating_surface_preset_emits_36dp_island_with_ghost_buttons_
         active_prims.iter().any(|p| {
             (p.size[0] - COMPACT_TOOLBAR_BUTTON_SIZE).abs() < 0.5
                 && (p.size[1] - COMPACT_TOOLBAR_BUTTON_SIZE).abs() < 0.5
-                && p.fill_token_or_uv == u32::from(Token::PRIMARY_SOFT.raw())
+                && p.fill_token_or_uv == u32::from(Token::TAB_ACTIVE_FILL_ADAPTIVE.raw())
         }),
-        "active compact toolbar button must use Token::PRIMARY_SOFT soft fill"
+        "active compact toolbar button must use TabActiveStyle::AdaptiveMonochrome fill token"
     );
     assert!(
-        active_prims.iter().any(|p| {
+        !active_prims.iter().any(|p| {
             (p.size[1] - COMPACT_TOOLBAR_ACTIVE_INDICATOR_HEIGHT).abs() < 0.1
                 && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
-                && p.opacity() > 0.95
+                && p.opacity() > 0.01
         }),
-        "active compact toolbar button must emit visible 2px bottom Token::PRIMARY indicator"
+        "active compact toolbar button must not draw hardcoded 2px bottom Token::PRIMARY bar"
     );
 
     let div_rect = rt
@@ -572,6 +572,94 @@ fn compact_toolbar_floating_surface_preset_emits_36dp_island_with_ghost_buttons_
             .all(|p| p.opacity() < 0.01),
         "idle compact toolbar button must hide bottom Accent indicator"
     );
+}
+
+#[test]
+fn floating_surface_and_compact_toolbar_button_consume_app_context_resolved_theme() {
+    use std::sync::Arc;
+    use unbound_theme::{
+        AccessibilityContext, CornerContext, FloatingSpacingPreset, FloatingTintPreset,
+        TabActiveStyle, ThemeFile, ThemeMeta, ThemeResolveContext, ThemeSet, resolve_theme_file,
+    };
+
+    const BAR_KEY: u64 = 0x2002_9901;
+    const BTN_KEY: u64 = 0x2002_9902;
+
+    struct ResolvedFloatingApp;
+    impl Application for ResolvedFloatingApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut unbound_app::AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut unbound_app::AppContext,
+        ) -> EventOutcome {
+            EventOutcome::default()
+        }
+        fn view(&mut self, _state: &Self::State, view: &mut unbound_app::ViewBuilder) {
+            let desc = FloatingSurfaceDesc::compact_toolbar(Vec2::new(40.0, 40.0));
+            let _ = view.floating_surface(BAR_KEY, desc, |bar| {
+                bar.compact_toolbar_button(
+                    BTN_KEY,
+                    CompactToolbarButtonDesc::new(FluentIcon::Edit, "Edit").active(true),
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ResolvedFloatingApp, Vec2::new(800.0, 600.0));
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    rt.context_mut().set_transparency_enabled(true);
+
+    let mut file = ThemeFile::new(ThemeMeta::default());
+    file.intents.tint_preset = Some(FloatingTintPreset::Obsidian);
+    file.intents.spacing_preset = Some(FloatingSpacingPreset::Compact);
+    file.intents.tab_active_style = Some(TabActiveStyle::TranslucentAccentBorder);
+    let (mut resolved, _) = resolve_theme_file(
+        &file,
+        &ThemeSet::default_set(),
+        ThemeResolveContext::new(
+            AccessibilityContext::new(ThemeKind::Dark, true),
+            CornerContext::default(),
+            1.0,
+        ),
+    );
+    resolved.surface.blur_radius = 19.0;
+    resolved.surface.border_width = 2.0;
+    let expected_radius = resolved.metrics.bar_outer_radius;
+    rt.context_mut().set_resolved_theme(Arc::new(resolved));
+
+    rt.frame(0.016);
+
+    assert_eq!(rt.scene().backdrops.len(), 1);
+    assert!((rt.scene().backdrops[0].blur - 19.0).abs() < 0.05);
+
+    let bar_span = rt
+        .scene()
+        .node_spans
+        .get(&BAR_KEY)
+        .copied()
+        .expect("floating surface span");
+    let bar_prims = &rt.scene().primitives[bar_span.0 as usize..bar_span.1 as usize];
+    let bg = bar_prims
+        .iter()
+        .find(|p| p.fill_token_or_uv == u32::from(Token::FLOATING_GLASS_TINT.raw()))
+        .expect("floating surface must resolve to FLOATING_GLASS_TINT");
+    assert!((bg.radii()[0] - expected_radius).abs() < 0.1);
+    assert!((bg.border_width() - 2.0).abs() < 0.05);
+
+    let btn_span = rt
+        .scene()
+        .node_spans
+        .get(&BTN_KEY)
+        .copied()
+        .expect("compact toolbar button span");
+    let btn_prims = &rt.scene().primitives[btn_span.0 as usize..btn_span.1 as usize];
+    assert!(btn_prims.iter().any(|p| {
+        p.fill_token_or_uv == u32::from(Token::TAB_ACTIVE_FILL_ACCENT_SOFT.raw())
+            && p.border_token_or_tex == u32::from(Token::TAB_ACTIVE_BORDER_ACCENT_SOFT.raw())
+    }));
 }
 
 #[test]
