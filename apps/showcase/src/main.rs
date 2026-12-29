@@ -1819,69 +1819,171 @@ fn run_gallery(options: GalleryOptions) {
             other => Err(format!("unknown showcase extension `{other}`")),
         });
     let preview_snapshot_pool = unbound_app::SnapshotCachePool::with_defaults();
-    let mw_config = MultiWindowConfig::with_host(HostProfile::DesktopApp, primary_config)
-        .with_control_plane_config(
-            unbound_app::control_plane::ControlPlaneConfig::default().with_app_name("showcase"),
-        )
-        .with_control_extension(control_ext)
-        .with_on_before_render(
-            move |window_id, runtime: &mut AppRuntime<ShowcaseWindowApp>| {
-                if initialized_windows.insert(window_id) {
-                    runtime.set_glyph_base_layer(8);
-                    runtime.attach_snapshot_cache_pool(preview_snapshot_pool.clone());
-                    let backend_name = runtime.tray_host().backend_name().to_owned();
-                    if let ShowcaseWindowApp::Gallery(app) = runtime.application_mut() {
-                        app.state.tray.backend_name = backend_name;
-                    }
+    let floating_theme_path = showcase::pages::settings::default_showcase_floating_theme_path();
+    let initial_host_theme = initial_theme
+        .map(|pref| match pref {
+            unbound_theme::ThemePreference::Light => ThemeKind::Light,
+            unbound_theme::ThemePreference::Dark => ThemeKind::Dark,
+            unbound_theme::ThemePreference::HighContrast => ThemeKind::HighContrast,
+            unbound_theme::ThemePreference::System => {
+                if unbound_platform::system_prefers_dark_mode().unwrap_or(true) {
+                    ThemeKind::Dark
+                } else {
+                    ThemeKind::Light
                 }
-                GalleryApp::sync_tab_hover_preview_with_runtime(runtime)
-            },
-        );
+            }
+        })
+        .unwrap_or_else(|| {
+            if unbound_platform::system_prefers_dark_mode().unwrap_or(true) {
+                ThemeKind::Dark
+            } else {
+                ThemeKind::Light
+            }
+        });
+    let floating_theme_persistence = Arc::new(unbound_ui::settings::FloatingThemePersistence::new(
+        &floating_theme_path,
+    ));
+    let initial_floating_theme_file = floating_theme_persistence
+        .load(
+            &ThemeSet::default_set(),
+            unbound_theme::ThemeResolveContext::new(
+                unbound_theme::AccessibilityContext::new(initial_host_theme, true),
+                unbound_theme::CornerContext::default(),
+                1.0,
+            ),
+        )
+        .map(|res| res.theme_file)
+        .unwrap_or_else(|_| {
+            unbound_theme::ThemeFile::new(unbound_theme::ThemeMeta::new("default", "Default"))
+        });
+    let theme_editor_bridge = unbound_app::theme_editor_window::ThemeEditorBridge::new(
+        initial_floating_theme_file,
+        unbound_app::theme_editor_window::ThemeEditorHostEnv {
+            host_theme: initial_host_theme,
+            a11y: unbound_theme::AccessibilityContext::new(initial_host_theme, true),
+            host_title: TITLE.to_owned(),
+            ..unbound_app::theme_editor_window::ThemeEditorHostEnv::default()
+        },
+    );
+    let on_before_render = move |window_id, runtime: &mut AppRuntime<ShowcaseWindowApp>| {
+        let mut dirty = DirtyFlags::NONE;
+        if initialized_windows.insert(window_id) {
+            runtime.set_glyph_base_layer(8);
+            runtime.attach_snapshot_cache_pool(preview_snapshot_pool.clone());
+            let backend_name = runtime.tray_host().backend_name().to_owned();
+            let (app_part, _, ctx_part) = runtime.application_state_and_context_mut();
+            if let ShowcaseWindowApp::Gallery(app) = app_part {
+                app.state.tray.backend_name = backend_name;
+                if app
+                    .state
+                    .settings_controller
+                    .apply_committed_floating_theme_to_context(ctx_part)
+                {
+                    dirty |= DirtyFlags::THEME_LUT | DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                }
+            }
+        }
+        {
+            let (app_part, _, ctx_part) = runtime.application_state_and_context_mut();
+            if let ShowcaseWindowApp::Gallery(app) = app_part
+                && showcase::pages::settings::sync_showcase_floating_theme(&mut app.state, ctx_part)
+            {
+                dirty |= DirtyFlags::THEME_LUT | DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+            }
+        }
+        dirty | GalleryApp::sync_tab_hover_preview_with_runtime(runtime)
+    };
 
     let mut primary_created = false;
     let factory_hub = Arc::clone(&hub);
-    if let Err(error) = run_multi_window_with_host_config(
-        mw_config,
-        move |_id: unbound_platform::WindowId, _cfg: &WindowConfig| {
-            if !primary_created {
-                primary_created = true;
-                let mut app = GalleryRuntime::new();
-                if icon_motion_qa_demo {
+    let factory_persistence = Arc::clone(&floating_theme_persistence);
+    let factory_bridge = theme_editor_bridge.clone();
+    let window_factory = move |_id: unbound_platform::WindowId, _cfg: &WindowConfig| {
+        if !primary_created {
+            primary_created = true;
+            let mut app = GalleryRuntime::new();
+            app.state
+                .settings_controller
+                .set_floating_theme_persistence(Some(Arc::clone(&factory_persistence)));
+            let _ = app
+                .state
+                .settings_controller
+                .load_floating_theme_from_persistence(
+                    &ThemeSet::default_set(),
+                    unbound_theme::ThemeResolveContext::new(
+                        unbound_theme::AccessibilityContext::new(initial_host_theme, true),
+                        unbound_theme::CornerContext::default(),
+                        1.0,
+                    ),
+                );
+            app.state
+                .settings_controller
+                .set_theme_editor_bridge(Some(factory_bridge.clone()));
+            if icon_motion_qa_demo {
+                app.navigate_to_icon_motion_section();
+                app.state.demo.icon_motion.damage_overlay = true;
+            } else if let Some(page) = initial_page {
+                if page == showcase::pages::PageId::Icons && focus_icon_motion {
                     app.navigate_to_icon_motion_section();
-                    app.state.demo.icon_motion.damage_overlay = true;
-                } else if let Some(page) = initial_page {
-                    if page == showcase::pages::PageId::Icons && focus_icon_motion {
-                        app.navigate_to_icon_motion_section();
-                    } else {
-                        app.state.active_page = page;
-                    }
-                } else if focus_icon_motion {
-                    app.navigate_to_icon_motion_section();
+                } else {
+                    app.state.active_page = page;
                 }
-                if app.state.active_page == showcase::pages::PageId::TextRender {
-                    app.ensure_text_render_restored();
-                }
-                if let Some((preset, simulate_uac_cancel)) = install_artifacts_preview {
-                    app.apply_install_artifacts_preview(preset, simulate_uac_cancel);
-                }
-                if let Some(pref) = initial_theme {
-                    showcase::pages::settings::set_showcase_theme_preference(&mut app.state, pref);
-                }
-                app.set_external_diff(true);
-                app.arm_tray_rescue_force_exit(true);
-                app.set_demo_hub(Arc::clone(&factory_hub));
-                ShowcaseWindowApp::Gallery(Box::new(app))
-            } else {
-                let req = factory_hub.pop_launch().unwrap_or_else(|| {
-                    StandaloneDemoRequest::new(StandaloneDemoKind::MultiWindow, Locale::EnUs, false)
-                });
-                ShowcaseWindowApp::Standalone(Box::new(StandaloneDemoApp::from_request(
-                    req,
-                    Arc::clone(&factory_hub),
-                )))
+            } else if focus_icon_motion {
+                app.navigate_to_icon_motion_section();
             }
-        },
-    ) {
+            if app.state.active_page == showcase::pages::PageId::TextRender {
+                app.ensure_text_render_restored();
+            }
+            if let Some((preset, simulate_uac_cancel)) = install_artifacts_preview {
+                app.apply_install_artifacts_preview(preset, simulate_uac_cancel);
+            }
+            if let Some(pref) = initial_theme {
+                showcase::pages::settings::set_showcase_theme_preference(&mut app.state, pref);
+            }
+            app.set_external_diff(true);
+            app.arm_tray_rescue_force_exit(true);
+            app.set_demo_hub(Arc::clone(&factory_hub));
+            ShowcaseWindowApp::Gallery(Box::new(app))
+        } else {
+            let req = factory_hub.pop_launch().unwrap_or_else(|| {
+                StandaloneDemoRequest::new(StandaloneDemoKind::MultiWindow, Locale::EnUs, false)
+            });
+            ShowcaseWindowApp::Standalone(Box::new(StandaloneDemoApp::from_request(
+                req,
+                Arc::clone(&factory_hub),
+            )))
+        }
+    };
+
+    let host_capabilities = HostProfile::DesktopApp.capabilities();
+    let launch = unbound_app::launch_options();
+    let control_plane_cfg =
+        unbound_app::control_plane::ControlPlaneConfig::default().with_app_name("showcase");
+    let run_result = if host_capabilities.effective_headless_routing(launch) {
+        let mw_config = MultiWindowConfig::with_host(HostProfile::DesktopApp, primary_config)
+            .with_control_plane_config(control_plane_cfg)
+            .with_control_extension(control_ext)
+            .with_on_before_render(on_before_render);
+        run_multi_window_with_host_config(mw_config, window_factory)
+    } else {
+        let resolved_primary = host_capabilities.apply_to_window_config(primary_config);
+        let coordinator = unbound_app::MultiWindowCoordinator::new_with_host(
+            resolved_primary.clone(),
+            host_capabilities,
+            window_factory,
+        )
+        .with_control_plane_config(
+            control_plane_cfg.apply_launch_options_for_host(launch, &host_capabilities),
+        )
+        .with_control_extension(control_ext)
+        .with_on_before_render(on_before_render)
+        .with_theme_editor(
+            theme_editor_bridge,
+            unbound_ui::theme_editor::create_theme_editor_app_factory(),
+        );
+        PlatformWindow::new(&resolved_primary).and_then(|win| win.run(coordinator))
+    };
+    if let Err(error) = run_result {
         eprintln!("the multi-window event loop failed: {error}");
         std::process::exit(1);
     }

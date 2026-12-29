@@ -13,17 +13,24 @@ use unbound_settings_core::{
 };
 
 use unbound_app::AppContext;
+use unbound_app::theme_editor_window::{
+    ThemeEditorBridge, ThemeEditorHostUpdate, apply_resolved_theme_to_context,
+};
 use unbound_math::Color;
 use unbound_settings::{
     BuiltinSettingsModule, DiagnosticsBridge, McpSettingsBridge, SettingsActionDecoder,
     SettingsEvent, SettingsModuleId, SettingsRegistry, SettingsViewState, ShortcutsBridge,
     SystemIntegrationBridge, apply_event, apply_settings_to_context,
 };
+use unbound_theme::{
+    AccessibilityContext, FloatingTintPreset, ThemeDirtyFlags, ThemeFile, ThemeMeta,
+    ThemeResolveContext, ThemeSet, resolve_theme_file,
+};
 
 use crate::desktop::WakeHandle;
 use crate::settings::persistence::{
-    FileSettingsPersistence, PersistenceError, PersistenceLoadResult, PersistenceWriteReport,
-    SettingsPersistenceBackend, SettingsSnapshot,
+    FileSettingsPersistence, FloatingThemeLoadResult, FloatingThemePersistence, PersistenceError,
+    PersistenceLoadResult, PersistenceWriteReport, SettingsPersistenceBackend, SettingsSnapshot,
 };
 
 pub const DEFAULT_DISCRETE_DEBOUNCE_MS: u64 = 150;
@@ -134,6 +141,10 @@ pub struct SettingsController {
     diagnostics_bridge: Option<Arc<dyn DiagnosticsBridge>>,
     mcp_bridge: Option<Arc<dyn McpSettingsBridge>>,
     system_integration_bridge: Option<Arc<dyn SystemIntegrationBridge>>,
+    theme_editor_bridge: Option<ThemeEditorBridge>,
+    floating_theme_persistence: Option<Arc<FloatingThemePersistence>>,
+    committed_floating_theme: ThemeFile,
+    committed_floating_theme_rev: u64,
     bridge_revisions: [u64; 4],
     on_soft_restart: Option<SoftRestartHandler>,
     config: DebounceConfig,
@@ -200,6 +211,10 @@ impl SettingsController {
             diagnostics_bridge: None,
             mcp_bridge: None,
             system_integration_bridge: None,
+            theme_editor_bridge: None,
+            floating_theme_persistence: None,
+            committed_floating_theme: ThemeFile::new(ThemeMeta::new("default", "Default")),
+            committed_floating_theme_rev: 0,
             bridge_revisions: [0; 4],
             on_soft_restart: None,
             config,
@@ -403,6 +418,118 @@ impl SettingsController {
         }
     }
 
+    pub fn with_floating_theme_persistence(
+        mut self,
+        persistence: Arc<FloatingThemePersistence>,
+    ) -> Self {
+        self.set_floating_theme_persistence(Some(persistence));
+        self
+    }
+
+    pub fn set_floating_theme_persistence(
+        &mut self,
+        persistence: Option<Arc<FloatingThemePersistence>>,
+    ) {
+        self.floating_theme_persistence = persistence;
+    }
+
+    pub fn with_theme_editor_bridge(mut self, bridge: ThemeEditorBridge) -> Self {
+        self.set_theme_editor_bridge(Some(bridge));
+        self
+    }
+
+    pub fn set_theme_editor_bridge(&mut self, bridge: Option<ThemeEditorBridge>) {
+        self.theme_editor_bridge = bridge;
+    }
+
+    #[must_use]
+    pub fn theme_editor_bridge(&self) -> Option<&ThemeEditorBridge> {
+        self.theme_editor_bridge.as_ref()
+    }
+
+    #[must_use]
+    pub fn committed_floating_theme(&self) -> &ThemeFile {
+        &self.committed_floating_theme
+    }
+
+    #[must_use]
+    pub fn has_custom_floating_theme(&self) -> bool {
+        !self.committed_floating_theme.intents.is_empty()
+            || !self.committed_floating_theme.overlays.is_empty()
+            || !self.committed_floating_theme.metrics.is_empty()
+            || !self.committed_floating_theme.palette_overrides.is_empty()
+    }
+
+    pub fn load_floating_theme_from_persistence(
+        &mut self,
+        base: &ThemeSet,
+        resolve_ctx: ThemeResolveContext,
+    ) -> Result<FloatingThemeLoadResult, PersistenceError> {
+        let Some(persistence) = self.floating_theme_persistence.as_ref() else {
+            return Err(PersistenceError::Codec(
+                "floating_theme_persistence_unavailable".to_owned(),
+            ));
+        };
+        let loaded = persistence.load(base, resolve_ctx)?;
+        self.committed_floating_theme = loaded.theme_file.clone();
+        self.view_state.floating_theme_preset = loaded
+            .theme_file
+            .overlays
+            .tint_preset
+            .or(loaded.theme_file.intents.tint_preset)
+            .unwrap_or_default();
+        if let Some(bridge) = self.theme_editor_bridge.as_ref() {
+            let (resolved, _) = resolve_theme_file(&loaded.theme_file, base, resolve_ctx);
+            bridge.publish_host_update(ThemeEditorHostUpdate {
+                resolved,
+                dirty_flags: ThemeDirtyFlags::ALL,
+                committed_file: Some(loaded.theme_file.clone()),
+            });
+        }
+        Ok(loaded)
+    }
+
+    pub fn apply_committed_floating_theme_to_context(&self, ctx: &mut AppContext) -> bool {
+        if !self.has_custom_floating_theme() {
+            return false;
+        }
+        if self
+            .theme_editor_bridge
+            .as_ref()
+            .is_some_and(ThemeEditorBridge::is_editor_open)
+        {
+            return false;
+        }
+        let resolve_ctx = ThemeResolveContext::new(
+            AccessibilityContext::new(ctx.theme, ctx.transparency_enabled()),
+            ctx.corner_context(),
+            ctx.ui_scale(),
+        );
+        let (resolved, _) = resolve_theme_file(
+            &self.committed_floating_theme,
+            &ThemeSet::default_set(),
+            resolve_ctx,
+        );
+        let _ = apply_resolved_theme_to_context(ctx, &resolved, ThemeDirtyFlags::ALL);
+        true
+    }
+
+    pub fn sync_theme_editor_bridge(&mut self, ctx: &mut AppContext) -> bool {
+        let Some(bridge) = self.theme_editor_bridge.clone() else {
+            return false;
+        };
+        let bridge_committed = bridge.initial_file();
+        if bridge_committed == self.committed_floating_theme {
+            return false;
+        }
+        self.handle_settings_event(
+            &SettingsEvent::FloatingThemeCommitted(Box::new(bridge_committed)),
+            WriteUrgency::Discrete,
+        );
+        let _ = self.apply_committed_floating_theme_to_context(ctx);
+        true
+    }
+
     pub fn apply_to_context(
         &self,
         ctx: &mut AppContext,
@@ -410,6 +537,7 @@ impl SettingsController {
         system_accent: Option<Color>,
     ) {
         apply_settings_to_context(&self.store, ctx, system_dark, system_accent);
+        let _ = self.apply_committed_floating_theme_to_context(ctx);
     }
 
     pub fn handle_settings_event(&mut self, event: &SettingsEvent, urgency: WriteUrgency) {
@@ -652,6 +780,57 @@ impl SettingsController {
                     }
                 }
             }
+            SettingsEvent::ThemeEditorOpenRequested => {
+                if let Some(bridge) = &self.theme_editor_bridge {
+                    bridge.request_open();
+                }
+            }
+            SettingsEvent::FloatingThemePresetSelected(preset) => {
+                let mut next_file = self.committed_floating_theme.clone();
+                next_file.intents.tint_preset = Some(*preset);
+                next_file.overlays.tint_preset = Some(*preset);
+                self.committed_floating_theme = next_file.clone();
+                self.committed_floating_theme_rev =
+                    self.committed_floating_theme_rev.saturating_add(1);
+                if let Some(persistence) = &self.floating_theme_persistence {
+                    let _ =
+                        persistence.save_theme_file(&next_file, self.committed_floating_theme_rev);
+                }
+                if let Some(bridge) = &self.theme_editor_bridge {
+                    let env = bridge.host_env();
+                    let resolve_ctx =
+                        ThemeResolveContext::new(env.a11y, env.corner_ctx, env.dpi_scale);
+                    let (resolved, _) =
+                        resolve_theme_file(&next_file, &ThemeSet::default_set(), resolve_ctx);
+                    bridge.publish_host_update(ThemeEditorHostUpdate {
+                        resolved,
+                        dirty_flags: ThemeDirtyFlags::ALL,
+                        committed_file: Some(next_file),
+                    });
+                }
+            }
+            SettingsEvent::FloatingThemeCommitted(file) => {
+                self.committed_floating_theme = (**file).clone();
+                self.committed_floating_theme_rev =
+                    self.committed_floating_theme_rev.saturating_add(1);
+                if let Some(persistence) = &self.floating_theme_persistence {
+                    let _ = persistence
+                        .save_theme_file(file.as_ref(), self.committed_floating_theme_rev);
+                }
+            }
+            SettingsEvent::ResetRequested(None | Some(BuiltinSettingsModule::Appearance)) => {
+                self.view_state.floating_theme_preset = FloatingTintPreset::default();
+                self.committed_floating_theme =
+                    ThemeFile::new(ThemeMeta::new("default", "Default"));
+                self.committed_floating_theme_rev =
+                    self.committed_floating_theme_rev.saturating_add(1);
+                if let Some(persistence) = &self.floating_theme_persistence {
+                    let _ = persistence.save_theme_file(
+                        &self.committed_floating_theme,
+                        self.committed_floating_theme_rev,
+                    );
+                }
+            }
             SettingsEvent::SoftRestartRequested => {
                 let _ = self.flush();
                 if let Some(handler) = self.on_soft_restart.clone() {
@@ -687,7 +866,8 @@ impl SettingsController {
             &mut self.view_state,
             &self.registry,
             ctx.locale(),
-        )?;
+        )
+        .or_else(|| ctx.take_action::<SettingsEvent>(action_key))?;
         let urgency = if SettingsActionDecoder::is_draggable_control_key(action_key) {
             WriteUrgency::Continuous
         } else {
@@ -1063,5 +1243,114 @@ mod tests {
         );
         assert!(controller.view_state().current_subpage().is_none());
         assert!(!controller.view_state().nav_drawer_open);
+    }
+
+    #[test]
+    fn floating_theme_preset_and_editor_bridge_persist_and_reload() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        use unbound_app::AppContext;
+        use unbound_app::theme_editor_window::{
+            ThemeEditorBridge, ThemeEditorHostEnv, ThemeEditorHostUpdate,
+        };
+        use unbound_math::Vec2;
+        use unbound_settings::SettingsEvent;
+        use unbound_theme::{
+            AccessibilityContext, CornerContext, FloatingTintPreset, ThemeDirtyFlags, ThemeFile,
+            ThemeKind, ThemeMeta, ThemeResolveContext, ThemeSet, resolve_theme_file,
+        };
+
+        use crate::settings::controller::WriteUrgency;
+        use crate::settings::persistence::{FloatingThemeLoadStatus, FloatingThemePersistence};
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "unbound_ui_controller_floating_theme_{}_{id}",
+            std::process::id()
+        ));
+        let path = dir.join("floating_theme.json");
+        let persistence = Arc::new(FloatingThemePersistence::new(&path));
+        let bridge = ThemeEditorBridge::new(
+            ThemeFile::new(ThemeMeta::new("default", "Default")),
+            ThemeEditorHostEnv {
+                host_theme: ThemeKind::Dark,
+                host_title: "Test Host".to_owned(),
+                ..ThemeEditorHostEnv::default()
+            },
+        );
+
+        let mut controller = SettingsController::new(
+            SettingsStore::new(),
+            Arc::new(InMemorySettingsPersistence::new()),
+        )
+        .with_floating_theme_persistence(Arc::clone(&persistence))
+        .with_theme_editor_bridge(bridge.clone());
+
+        controller.handle_settings_event(
+            &SettingsEvent::ThemeEditorOpenRequested,
+            WriteUrgency::Discrete,
+        );
+        assert!(bridge.take_open_request());
+
+        controller.handle_settings_event(
+            &SettingsEvent::FloatingThemePresetSelected(FloatingTintPreset::DeepClear),
+            WriteUrgency::Discrete,
+        );
+        assert_eq!(
+            controller.view_state().floating_theme_preset,
+            FloatingTintPreset::DeepClear
+        );
+        assert_eq!(
+            controller.committed_floating_theme().overlays.tint_preset,
+            Some(FloatingTintPreset::DeepClear)
+        );
+        assert!(bridge.take_host_update().is_some());
+
+        let mut edited = controller.committed_floating_theme().clone();
+        edited.overlays.tint_preset = Some(FloatingTintPreset::WarmPaper);
+        edited.overlays.surface_opacity = Some(0.84);
+        let resolve_ctx = ThemeResolveContext::new(
+            AccessibilityContext::new(ThemeKind::Dark, true),
+            CornerContext::default(),
+            1.0,
+        );
+        let (resolved, _) = resolve_theme_file(&edited, &ThemeSet::default_set(), resolve_ctx);
+        bridge.publish_host_update(ThemeEditorHostUpdate {
+            resolved,
+            dirty_flags: ThemeDirtyFlags::ALL,
+            committed_file: Some(edited),
+        });
+
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        ctx.theme = ThemeKind::Dark;
+        assert!(controller.sync_theme_editor_bridge(&mut ctx));
+        assert_eq!(
+            controller.view_state().floating_theme_preset,
+            FloatingTintPreset::WarmPaper
+        );
+
+        let mut restarted = SettingsController::new(
+            SettingsStore::new(),
+            Arc::new(InMemorySettingsPersistence::new()),
+        )
+        .with_floating_theme_persistence(persistence);
+        let loaded = restarted
+            .load_floating_theme_from_persistence(&ThemeSet::default_set(), resolve_ctx)
+            .expect("reload committed theme after restart");
+        assert_eq!(loaded.status, FloatingThemeLoadStatus::Loaded);
+        assert_eq!(
+            restarted.view_state().floating_theme_preset,
+            FloatingTintPreset::WarmPaper
+        );
+        assert_eq!(
+            restarted
+                .committed_floating_theme()
+                .overlays
+                .surface_opacity,
+            Some(0.84)
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -35,7 +35,8 @@ pub use builder::{SettingsSystem, SettingsSystemBuilder};
 pub use event::{
     CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY,
     MODAL_ID_CONFIRM_RESET_ALL, MODAL_ID_CONFIRM_RESET_DOMAIN_PREFIX,
-    MODAL_ID_CONFIRM_RESET_TARGETS, NAV_SCROLL_PERSIST_KEY, SettingsEvent,
+    MODAL_ID_CONFIRM_RESET_TARGETS, NAV_SCROLL_PERSIST_KEY,
+    SETTINGS_SELECT_FLOATING_THEME_PRESET_KEY, SETTINGS_THEME_EDITOR_OPEN_KEY, SettingsEvent,
     SettingsNavigationIntent, SettingsViewState, SoftRestartBannerState,
     activate_recent_accent_context_menu_action, activate_recent_picture_context_menu_action,
     apply_event, apply_settings_to_context, dismiss_recent_accent_context_menu,

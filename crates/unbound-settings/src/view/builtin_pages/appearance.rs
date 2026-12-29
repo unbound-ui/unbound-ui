@@ -1,4 +1,4 @@
-use unbound_abi::{Align, Dim, RawNodeDesc};
+use unbound_abi::{Align, Dim, Justify, RawNodeDesc};
 use unbound_app::mix_key;
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
@@ -7,10 +7,10 @@ use unbound_math::Rect;
 use unbound_settings_core::SettingsStore;
 use unbound_text::TextStyle;
 use unbound_theme::{
-    CornerPreset, CornerRadiusScale, MAX_OUTLINE_OUTSET_GAP, MAX_OUTLINE_PRIMARY_WIDTH,
-    MAX_TAB_FIXED_WIDTH, MIN_OUTLINE_OUTSET_GAP, MIN_OUTLINE_PRIMARY_WIDTH, MIN_TAB_FIXED_WIDTH,
-    MotionSettings, ReducedMotionMode, SurfaceStyle, TabWidthModePreference, WIN11_ACCENT_PALETTE,
-    typography,
+    CornerPreset, CornerRadiusScale, FloatingTintPreset, MAX_OUTLINE_OUTSET_GAP,
+    MAX_OUTLINE_PRIMARY_WIDTH, MAX_TAB_FIXED_WIDTH, MIN_OUTLINE_OUTSET_GAP,
+    MIN_OUTLINE_PRIMARY_WIDTH, MIN_TAB_FIXED_WIDTH, MotionSettings, ReducedMotionMode,
+    SurfaceStyle, TabWidthModePreference, WIN11_ACCENT_PALETTE, typography,
 };
 use unbound_widgets::text_input::ValidationState;
 use unbound_widgets::{
@@ -19,7 +19,10 @@ use unbound_widgets::{
     SliderDesc, SwitchDesc, TextInputDesc, TooltipDesc,
 };
 
-use crate::event::{SettingsEvent, SettingsViewState};
+use crate::event::{
+    SETTINGS_SELECT_FLOATING_THEME_PRESET_KEY, SETTINGS_THEME_EDITOR_OPEN_KEY, SettingsEvent,
+    SettingsViewState,
+};
 use crate::i18n::SettingsStrings;
 use crate::module::BuiltinSettingsModule;
 use crate::state::{
@@ -400,6 +403,87 @@ pub(super) fn render_appearance_module(
                             );
                         },
                     );
+                });
+            });
+        },
+    );
+
+    let is_zh = config.locale.is_zh();
+    page.section(
+        mix_key(mod_key, 0x057a_c408),
+        if is_zh {
+            "浮层主题"
+        } else {
+            "Floating theme"
+        },
+        |stack| {
+            stack.custom_row(mix_key(mod_key, 0x057a_c409), |col| {
+                col.settings_card_group(mix_key(mod_key, 0x18), |group| {
+                    group.card_highlighted(
+                        mix_key(mod_key, 0x181),
+                        SettingsIconSlot::fluent(FluentIcon::Layers),
+                        if is_zh {
+                            "浮层主题预设"
+                        } else {
+                            "Floating theme preset"
+                        },
+                        if is_zh {
+                            "快速切换悬浮层材质色调预设"
+                        } else {
+                            "Quickly switch the floating overlay tint preset"
+                        },
+                        hl("appearance.floating_theme_preset"),
+                        |right, _| {
+                            let options: Vec<String> = FloatingTintPreset::ALL
+                                .iter()
+                                .map(|preset| floating_tint_preset_label(*preset, is_zh).to_owned())
+                                .collect();
+                            let selected = FloatingTintPreset::ALL
+                                .iter()
+                                .position(|preset| *preset == view_state.floating_theme_preset)
+                                .unwrap_or(0);
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(selected);
+                            right.unscoped(|ui| {
+                                ui.select_action(
+                                    SETTINGS_SELECT_FLOATING_THEME_PRESET_KEY,
+                                    desc,
+                                    |idx| {
+                                        let preset = FloatingTintPreset::ALL
+                                            .get(idx)
+                                            .copied()
+                                            .unwrap_or_default();
+                                        SettingsEvent::FloatingThemePresetSelected(preset)
+                                    },
+                                );
+                            });
+                        },
+                    );
+                });
+            });
+
+            stack.custom_row(mix_key(mod_key, 0x057a_c40a), |col| {
+                let mut row_desc = RawNodeDesc::container()
+                    .row()
+                    .width(Dim::percent(100.0))
+                    .align(Align::Center)
+                    .justify(Justify::FlexEnd);
+                row_desc.flex_shrink = 0.0;
+                col.container(mix_key(mod_key, 0x19), row_desc, |row| {
+                    row.unscoped(|ui| {
+                        ui.button_action(
+                            SETTINGS_THEME_EDITOR_OPEN_KEY,
+                            ButtonDesc::label(if is_zh {
+                                "高级浮层主题编辑器..."
+                            } else {
+                                "Advanced Floating Theme Editor..."
+                            })
+                            .variant(ButtonVariant::Subtle)
+                            .size(ButtonSize::Sm)
+                            .shell_icon(FluentIcon::Palette),
+                            SettingsEvent::ThemeEditorOpenRequested,
+                        );
+                    });
                 });
             });
         },
@@ -1359,6 +1443,28 @@ fn format_animation_speed_label(speed: f32) -> String {
     }
 }
 
+fn floating_tint_preset_label(preset: FloatingTintPreset, is_zh: bool) -> &'static str {
+    if is_zh {
+        match preset {
+            FloatingTintPreset::Obsidian => "曜石",
+            FloatingTintPreset::DeepClear => "深透",
+            FloatingTintPreset::UltraClear => "极透",
+            FloatingTintPreset::HighContrastGlass => "高对比玻璃",
+            FloatingTintPreset::CoolSlate => "冷灰",
+            FloatingTintPreset::WarmPaper => "暖纸",
+        }
+    } else {
+        match preset {
+            FloatingTintPreset::Obsidian => "Obsidian",
+            FloatingTintPreset::DeepClear => "Deep Clear",
+            FloatingTintPreset::UltraClear => "Ultra Clear",
+            FloatingTintPreset::HighContrastGlass => "High Contrast Glass",
+            FloatingTintPreset::CoolSlate => "Cool Slate",
+            FloatingTintPreset::WarmPaper => "Warm Paper",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1623,5 +1729,85 @@ mod tests {
     fn format_animation_speed_label_formats_cleanly() {
         assert_eq!(format_animation_speed_label(1.0), "1.0x");
         assert_eq!(format_animation_speed_label(0.75), "0.75x");
+    }
+
+    #[test]
+    fn appearance_renders_floating_preset_and_subtle_theme_editor_entry() {
+        use unbound_app::settings::select_option_key;
+        use unbound_app::{
+            AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, Locale,
+            ViewBuilder,
+        };
+        use unbound_math::Vec2;
+        use unbound_settings_core::SettingsStore;
+
+        use crate::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
+        use crate::view::{NoopSettingsHooks, SettingsViewConfig, render_settings_view};
+
+        struct AppearanceThemeEntryApp;
+
+        impl Application for AppearanceThemeEntryApp {
+            type State = (SettingsStore, SettingsViewState, SettingsRegistry);
+
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                let store = SettingsStore::default();
+                let view_state = SettingsViewState {
+                    active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+                    ..SettingsViewState::default()
+                };
+                let registry = SettingsRegistry::with_default_modules();
+                (store, view_state, registry)
+            }
+
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let mut vs = state.1.clone();
+                let mut hooks = NoopSettingsHooks;
+                let config = SettingsViewConfig::new(Locale::ZhCn);
+                render_settings_view(
+                    ui,
+                    0x5E77_A101,
+                    &config,
+                    &state.0,
+                    &mut vs,
+                    &state.2,
+                    &mut hooks,
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(AppearanceThemeEntryApp, Vec2::new(1280.0, 1000.0));
+        rt.frame(0.016);
+        assert!(
+            rt.widget_rect(SETTINGS_SELECT_FLOATING_THEME_PRESET_KEY)
+                .is_some(),
+            "floating theme preset select must render on appearance page"
+        );
+        assert!(
+            rt.widget_rect(SETTINGS_THEME_EDITOR_OPEN_KEY).is_some(),
+            "subtle theme editor entry button must render on appearance page"
+        );
+        assert_eq!(
+            rt.context()
+                .take_action::<SettingsEvent>(SETTINGS_THEME_EDITOR_OPEN_KEY),
+            Some(SettingsEvent::ThemeEditorOpenRequested)
+        );
+        assert_eq!(
+            rt.context().take_action::<SettingsEvent>(select_option_key(
+                SETTINGS_SELECT_FLOATING_THEME_PRESET_KEY,
+                1
+            )),
+            Some(SettingsEvent::FloatingThemePresetSelected(
+                FloatingTintPreset::DeepClear
+            ))
+        );
     }
 }
