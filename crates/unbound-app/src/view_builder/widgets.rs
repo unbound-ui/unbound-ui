@@ -5329,11 +5329,23 @@ impl<'a> ViewBuilder<'a> {
                             !is_card && show_dividers && slot_idx + 1 < total_panels;
                         let rendered_body_h = match body_height {
                             PanelBodySlotHeight::Skipped => 0.0,
-                            PanelBodySlotHeight::Auto { .. } => measured_heights
-                                .iter()
-                                .find(|(id, _)| id == &panel_id)
-                                .map(|(_, h)| *h)
-                                .unwrap_or(0.0),
+                            PanelBodySlotHeight::Auto {
+                                min_height,
+                                max_height,
+                            } => {
+                                let mut h = measured_heights
+                                    .iter()
+                                    .find(|(id, _)| id == &panel_id)
+                                    .map(|(_, h)| *h)
+                                    .unwrap_or(0.0);
+                                if let Some(min_h) = min_height {
+                                    h = h.max(min_h);
+                                }
+                                if let Some(max_h) = max_height {
+                                    h = h.min(max_h);
+                                }
+                                h
+                            }
                             PanelBodySlotHeight::Fixed { slot_height, .. } => slot_height,
                         };
                         let panel_est_h = (if hide_header { 0.0 } else { header_height })

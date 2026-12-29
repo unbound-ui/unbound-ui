@@ -1752,16 +1752,20 @@ impl ScrollState {
         let max_offset = desc.max_offset();
         if (clamped.x - raw.x).abs() > f32::EPSILON {
             self.spring.x.value = clamped.x;
-            if (clamped.x <= 0.0 && self.spring.x.velocity < 0.0)
-                || (clamped.x >= max_offset.x && self.spring.x.velocity > 0.0)
+            if (clamped.x <= 0.0
+                && (self.spring.x.velocity < 0.0 || self.spring.x.target <= 0.0))
+                || (clamped.x >= max_offset.x
+                    && (self.spring.x.velocity > 0.0 || self.spring.x.target >= max_offset.x))
             {
                 self.spring.x.velocity = 0.0;
             }
         }
         if (clamped.y - raw.y).abs() > f32::EPSILON {
             self.spring.y.value = clamped.y;
-            if (clamped.y <= 0.0 && self.spring.y.velocity < 0.0)
-                || (clamped.y >= max_offset.y && self.spring.y.velocity > 0.0)
+            if (clamped.y <= 0.0
+                && (self.spring.y.velocity < 0.0 || self.spring.y.target <= 0.0))
+                || (clamped.y >= max_offset.y
+                    && (self.spring.y.velocity > 0.0 || self.spring.y.target >= max_offset.y))
             {
                 self.spring.y.velocity = 0.0;
             }

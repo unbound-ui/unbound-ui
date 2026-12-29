@@ -7280,7 +7280,11 @@ impl<A: Application> AppRuntime<A> {
             return self.apply_deferred_scene_sync(report);
         }
 
-        if dirty.is_theme_lut_only() && !self.force_rebuild && self.layout_initialized {
+        if dirty.is_theme_lut_only()
+            && !self.force_rebuild
+            && self.layout_initialized
+            && !self.inspector.enabled()
+        {
             self.only_builtin_anim_dirty = false;
             self.last_frame_cpu_timing.view_ms = 0.0;
             self.last_frame_cpu_timing.layout_ms = 0.0;

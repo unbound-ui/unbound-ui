@@ -317,7 +317,10 @@ pub fn emit_splitter_bar(
     };
 
     let mut primitives = Vec::with_capacity(4);
-    if (desc.show_divider || active) && divider.width() > 0.0 && divider.height() > 0.0 {
+    if (desc.show_divider || (!desc.idle_visible && active))
+        && divider.width() > 0.0
+        && divider.height() > 0.0
+    {
         primitives.push(surface(divider, 0.0, track, desc.z));
     }
 

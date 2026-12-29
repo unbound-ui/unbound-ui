@@ -11109,7 +11109,7 @@ mod tests {
 
         let backdrops = [BackdropRequest {
             rect: [0.0, 0.0, 128.0, 128.0],
-            radius: 0.0,
+            radius: 6.0,
             corner_radii: [0.0; 4],
             layer_key_prefix: (PassLayer::Overlay as u64) << 56,
             split_z: 0,
