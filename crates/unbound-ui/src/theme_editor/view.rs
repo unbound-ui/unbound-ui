@@ -21,9 +21,15 @@ use unbound_widgets::{
 };
 
 use crate::theme_editor::model::{
-    ThemeEditorAction, ThemeEditorController, ThemeEditorNoticeTone, ThemeEditorSection,
-    host_theme_label, preset_label, spacing_preset_label, surface_style_label,
-    tab_active_style_label,
+    SLIDER_BLUR_RADIUS_MAX, SLIDER_BLUR_RADIUS_MIN, SLIDER_BORDER_OPACITY_MAX,
+    SLIDER_BORDER_OPACITY_MIN, SLIDER_BORDER_WIDTH_MAX, SLIDER_BORDER_WIDTH_MIN,
+    SLIDER_CTRL_HEIGHT_MAX, SLIDER_CTRL_HEIGHT_MIN, SLIDER_LUMINOSITY_OPACITY_MAX,
+    SLIDER_LUMINOSITY_OPACITY_MIN, SLIDER_NOISE_OPACITY_MAX, SLIDER_NOISE_OPACITY_MIN,
+    SLIDER_PANEL_ALPHA_DELTA_MIN, SLIDER_SATURATION_MAX, SLIDER_SATURATION_MIN,
+    SLIDER_SHADOW_SCALE_MAX, SLIDER_SHADOW_SCALE_MIN, SLIDER_SPACING_MAX, SLIDER_SPACING_MIN,
+    SLIDER_SURFACE_OPACITY_MAX, SLIDER_SURFACE_OPACITY_MIN, ThemeEditorAction,
+    ThemeEditorController, ThemeEditorNoticeTone, ThemeEditorSection, host_theme_label,
+    preset_label, spacing_preset_label, surface_style_label, tab_active_style_label,
 };
 
 const KEY_ROOT: u64 = 0x5445_0001;
@@ -249,6 +255,11 @@ impl Application for ThemeEditorApp {
             } => {
                 ctx.push_window_command(WindowCommand::StartDrag);
                 return EventOutcome::stopping(DirtyFlags::NONE);
+            }
+            AppEvent::PointerUp { .. } | AppEvent::PointerCancel { .. } => {
+                if self.controller.commit_continuous_edit() {
+                    dirty |= DirtyFlags::PAINT;
+                }
             }
             AppEvent::CloseRequested => {
                 let _ = self
@@ -600,14 +611,15 @@ impl Application for ThemeEditorApp {
                                 )
                             },
                         );
+                        let panel_delta_max = self.controller.panel_alpha_delta_max();
                         slider_row(
                             sec,
                             KEY_SLIDER_SURFACE_OPACITY,
                             "表面透明度",
                             format!("{:.0}%", recipe.surface_opacity * 100.0),
                             recipe.surface_opacity,
-                            0.05,
-                            1.0,
+                            SLIDER_SURFACE_OPACITY_MIN,
+                            SLIDER_SURFACE_OPACITY_MAX,
                             ThemeEditorAction::SetSurfaceOpacity,
                         );
                         slider_row(
@@ -616,8 +628,8 @@ impl Application for ThemeEditorApp {
                             "背景模糊半径",
                             format!("{:.0} px", recipe.blur_radius),
                             recipe.blur_radius,
-                            0.0,
-                            64.0,
+                            SLIDER_BLUR_RADIUS_MIN,
+                            SLIDER_BLUR_RADIUS_MAX,
                             ThemeEditorAction::SetBlurRadius,
                         );
                         slider_row(
@@ -626,8 +638,8 @@ impl Application for ThemeEditorApp {
                             "色彩饱和度",
                             format!("{:.2}x", recipe.saturation),
                             recipe.saturation,
-                            0.5,
-                            2.5,
+                            SLIDER_SATURATION_MIN,
+                            SLIDER_SATURATION_MAX,
                             ThemeEditorAction::SetSaturation,
                         );
                         slider_row(
@@ -636,8 +648,8 @@ impl Application for ThemeEditorApp {
                             "面板层次差",
                             format!("{:+.2}", recipe.panel_alpha_delta),
                             recipe.panel_alpha_delta,
-                            -0.3,
-                            0.3,
+                            SLIDER_PANEL_ALPHA_DELTA_MIN,
+                            panel_delta_max,
                             ThemeEditorAction::SetPanelAlphaDelta,
                         );
                         slider_row(
@@ -646,8 +658,8 @@ impl Application for ThemeEditorApp {
                             "亮度混合",
                             format!("{:.0}%", recipe.luminosity_opacity * 100.0),
                             recipe.luminosity_opacity,
-                            0.0,
-                            1.0,
+                            SLIDER_LUMINOSITY_OPACITY_MIN,
+                            SLIDER_LUMINOSITY_OPACITY_MAX,
                             ThemeEditorAction::SetLuminosityOpacity,
                         );
                         slider_row(
@@ -656,8 +668,8 @@ impl Application for ThemeEditorApp {
                             "质感噪点",
                             format!("{:.1}%", recipe.noise_opacity * 100.0),
                             recipe.noise_opacity,
-                            0.0,
-                            0.2,
+                            SLIDER_NOISE_OPACITY_MIN,
+                            SLIDER_NOISE_OPACITY_MAX,
                             ThemeEditorAction::SetNoiseOpacity,
                         );
                     },
@@ -674,8 +686,8 @@ impl Application for ThemeEditorApp {
                             "描边透明度",
                             format!("{:.0}%", recipe.border_opacity * 100.0),
                             recipe.border_opacity,
-                            0.0,
-                            1.0,
+                            SLIDER_BORDER_OPACITY_MIN,
+                            SLIDER_BORDER_OPACITY_MAX,
                             ThemeEditorAction::SetBorderOpacity,
                         );
                         slider_row(
@@ -684,8 +696,8 @@ impl Application for ThemeEditorApp {
                             "描边宽度",
                             format!("{:.1} px", recipe.border_width),
                             recipe.border_width,
-                            0.0,
-                            4.0,
+                            SLIDER_BORDER_WIDTH_MIN,
+                            SLIDER_BORDER_WIDTH_MAX,
                             ThemeEditorAction::SetBorderWidth,
                         );
                         slider_row(
@@ -694,8 +706,8 @@ impl Application for ThemeEditorApp {
                             "阴影强度",
                             format!("{:.2}x", recipe.shadow_scale),
                             recipe.shadow_scale,
-                            0.0,
-                            2.0,
+                            SLIDER_SHADOW_SCALE_MIN,
+                            SLIDER_SHADOW_SCALE_MAX,
                             ThemeEditorAction::SetShadowScale,
                         );
                     },
@@ -738,8 +750,8 @@ impl Application for ThemeEditorApp {
                             "外边距",
                             format!("{:.0} px", metrics.edge_inset),
                             metrics.edge_inset,
-                            4.0,
-                            32.0,
+                            SLIDER_SPACING_MIN,
+                            SLIDER_SPACING_MAX,
                             ThemeEditorAction::SetEdgeInset,
                         );
                         slider_row(
@@ -748,8 +760,8 @@ impl Application for ThemeEditorApp {
                             "工具栏内边距",
                             format!("{:.0} px", metrics.bar_pad),
                             metrics.bar_pad,
-                            2.0,
-                            20.0,
+                            SLIDER_SPACING_MIN,
+                            SLIDER_SPACING_MAX,
                             ThemeEditorAction::SetBarPad,
                         );
                         slider_row(
@@ -758,8 +770,8 @@ impl Application for ThemeEditorApp {
                             "控件高度",
                             format!("{:.0} px", metrics.ctrl_h),
                             metrics.ctrl_h,
-                            24.0,
-                            48.0,
+                            SLIDER_CTRL_HEIGHT_MIN,
+                            SLIDER_CTRL_HEIGHT_MAX,
                             ThemeEditorAction::SetCtrlHeight,
                         );
                         slider_row(
@@ -768,8 +780,8 @@ impl Application for ThemeEditorApp {
                             "面板内边距",
                             format!("{:.0} px", metrics.panel_pad),
                             metrics.panel_pad,
-                            6.0,
-                            32.0,
+                            SLIDER_SPACING_MIN,
+                            SLIDER_SPACING_MAX,
                             ThemeEditorAction::SetPanelPad,
                         );
                         slider_row(
@@ -778,8 +790,8 @@ impl Application for ThemeEditorApp {
                             "分区间距",
                             format!("{:.0} px", metrics.section_gap),
                             metrics.section_gap,
-                            4.0,
-                            28.0,
+                            SLIDER_SPACING_MIN,
+                            SLIDER_SPACING_MAX,
                             ThemeEditorAction::SetSectionGap,
                         );
                     },
