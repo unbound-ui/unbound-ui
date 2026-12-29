@@ -1,11 +1,60 @@
+use std::time::Instant;
+
 use unbound_app::theme_editor_window::{
     ThemeEditorBridge, ThemeEditorHostEnv, ThemeEditorHostUpdate,
 };
 use unbound_theme::{
-    DiagnosticSeverity, FloatingMetrics, FloatingSpacingPreset, FloatingSurfaceRecipe,
-    FloatingTintPreset, SurfaceStyle, TabActiveStyle, ThemeDirtyFlags, ThemeEditorSession,
-    ThemeFile, ThemeImportError, ThemeKind, ThemeSafeFix, ThemeSet,
+    DiagnosticSeverity, FLOATING_BLUR_MAX, FLOATING_BLUR_MIN, FLOATING_BORDER_OPACITY_MAX,
+    FLOATING_BORDER_OPACITY_MIN, FLOATING_BORDER_WIDTH_MAX, FLOATING_BORDER_WIDTH_MIN,
+    FLOATING_LUMINOSITY_OPACITY_MAX, FLOATING_LUMINOSITY_OPACITY_MIN, FLOATING_MAX_CTRL_HEIGHT,
+    FLOATING_MAX_SPACING, FLOATING_MIN_CTRL_HEIGHT, FLOATING_NOISE_OPACITY_MAX,
+    FLOATING_NOISE_OPACITY_MIN, FLOATING_PANEL_ALPHA_MAX, FLOATING_SATURATION_MAX,
+    FLOATING_SATURATION_MIN, FLOATING_SURFACE_OPACITY_MAX, FLOATING_SURFACE_OPACITY_MIN,
+    FloatingMetrics, FloatingSpacingPreset, FloatingSurfaceRecipe, FloatingTintPreset,
+    SurfaceStyle, TabActiveStyle, ThemeDiagnostics, ThemeDirtyFlags, ThemeEditorSession, ThemeFile,
+    ThemeImportError, ThemeKind, ThemeSafeFix, ThemeSet,
 };
+
+pub const SLIDER_SURFACE_OPACITY_MIN: f32 = FLOATING_SURFACE_OPACITY_MIN;
+pub const SLIDER_SURFACE_OPACITY_MAX: f32 = FLOATING_SURFACE_OPACITY_MAX;
+pub const SLIDER_BLUR_RADIUS_MIN: f32 = FLOATING_BLUR_MIN;
+pub const SLIDER_BLUR_RADIUS_MAX: f32 = FLOATING_BLUR_MAX;
+pub const SLIDER_SATURATION_MIN: f32 = FLOATING_SATURATION_MIN;
+pub const SLIDER_SATURATION_MAX: f32 = FLOATING_SATURATION_MAX;
+pub const SLIDER_PANEL_ALPHA_DELTA_MIN: f32 = 0.0;
+pub const SLIDER_LUMINOSITY_OPACITY_MIN: f32 = FLOATING_LUMINOSITY_OPACITY_MIN;
+pub const SLIDER_LUMINOSITY_OPACITY_MAX: f32 = FLOATING_LUMINOSITY_OPACITY_MAX;
+pub const SLIDER_NOISE_OPACITY_MIN: f32 = FLOATING_NOISE_OPACITY_MIN;
+pub const SLIDER_NOISE_OPACITY_MAX: f32 = FLOATING_NOISE_OPACITY_MAX;
+pub const SLIDER_BORDER_OPACITY_MIN: f32 = FLOATING_BORDER_OPACITY_MIN;
+pub const SLIDER_BORDER_OPACITY_MAX: f32 = FLOATING_BORDER_OPACITY_MAX;
+pub const SLIDER_BORDER_WIDTH_MIN: f32 = FLOATING_BORDER_WIDTH_MIN;
+pub const SLIDER_BORDER_WIDTH_MAX: f32 = FLOATING_BORDER_WIDTH_MAX;
+pub const SLIDER_SHADOW_SCALE_MIN: f32 = 0.0;
+pub const SLIDER_SHADOW_SCALE_MAX: f32 = 2.0;
+pub const SLIDER_SPACING_MIN: f32 = 0.0;
+pub const SLIDER_SPACING_MAX: f32 = FLOATING_MAX_SPACING;
+pub const SLIDER_CTRL_HEIGHT_MIN: f32 = FLOATING_MIN_CTRL_HEIGHT;
+pub const SLIDER_CTRL_HEIGHT_MAX: f32 = FLOATING_MAX_CTRL_HEIGHT;
+
+#[must_use]
+pub fn panel_alpha_delta_max_for_opacity(surface_opacity: f32) -> f32 {
+    let clamped_opacity = clamp_slider_value(
+        surface_opacity,
+        SLIDER_SURFACE_OPACITY_MIN,
+        SLIDER_SURFACE_OPACITY_MAX,
+    );
+    (FLOATING_PANEL_ALPHA_MAX - clamped_opacity).max(0.0)
+}
+
+#[must_use]
+fn clamp_slider_value(value: f32, min: f32, max: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        min
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeEditorSection {
@@ -92,6 +141,29 @@ pub enum ThemeEditorAction {
     StartWindowDrag,
 }
 
+impl ThemeEditorAction {
+    #[must_use]
+    pub const fn is_slider(&self) -> bool {
+        matches!(
+            self,
+            Self::SetSurfaceOpacity(_)
+                | Self::SetBlurRadius(_)
+                | Self::SetSaturation(_)
+                | Self::SetPanelAlphaDelta(_)
+                | Self::SetLuminosityOpacity(_)
+                | Self::SetNoiseOpacity(_)
+                | Self::SetBorderOpacity(_)
+                | Self::SetBorderWidth(_)
+                | Self::SetShadowScale(_)
+                | Self::SetEdgeInset(_)
+                | Self::SetBarPad(_)
+                | Self::SetCtrlHeight(_)
+                | Self::SetPanelPad(_)
+                | Self::SetSectionGap(_)
+        )
+    }
+}
+
 #[must_use]
 pub const fn host_theme_label(kind: ThemeKind) -> &'static str {
     match kind {
@@ -153,6 +225,7 @@ pub struct ThemeEditorController {
     close_confirm_open: bool,
     json_buffer: String,
     notice: Option<ThemeEditorNotice>,
+    clock_origin: Instant,
 }
 
 impl ThemeEditorController {
@@ -176,6 +249,7 @@ impl ThemeEditorController {
             close_confirm_open: false,
             json_buffer,
             notice: None,
+            clock_origin: Instant::now(),
         }
     }
 
@@ -277,6 +351,39 @@ impl ThemeEditorController {
     }
 
     #[must_use]
+    pub fn undo_len(&self) -> usize {
+        self.session.undo_len()
+    }
+
+    #[must_use]
+    pub fn redo_len(&self) -> usize {
+        self.session.redo_len()
+    }
+
+    #[must_use]
+    pub const fn has_active_continuous_edit(&self) -> bool {
+        self.session.has_active_continuous_edit()
+    }
+
+    #[must_use]
+    pub fn panel_alpha_delta_max(&self) -> f32 {
+        panel_alpha_delta_max_for_opacity(self.clamped_recipe().surface_opacity)
+    }
+
+    #[must_use]
+    pub fn diagnostics(&self) -> &ThemeDiagnostics {
+        self.session.diagnostics()
+    }
+
+    pub fn commit_continuous_edit(&mut self) -> bool {
+        if !self.session.has_active_continuous_edit() {
+            return false;
+        }
+        self.session.commit_continuous_edit();
+        true
+    }
+
+    #[must_use]
     pub fn keep_host_active_preview(&self) -> bool {
         self.bridge.keep_host_active_preview()
     }
@@ -334,7 +441,39 @@ impl ThemeEditorController {
         });
     }
 
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.clock_origin.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn edit_slider_coalesced(
+        &mut self,
+        coalesce_key: &'static str,
+        now_ms: u64,
+        edit: impl FnOnce(&mut ThemeFile),
+    ) -> bool {
+        let outcome = self
+            .session
+            .edit_draft_coalesced(coalesce_key, now_ms, edit);
+        if outcome.changed {
+            self.publish_draft(outcome.dirty_flags, None);
+        }
+        outcome.changed
+    }
+
     pub fn handle_action(&mut self, action: ThemeEditorAction) -> bool {
+        let now_ms = self.now_ms();
+        self.handle_action_at(action, now_ms)
+    }
+
+    pub fn handle_action_at(&mut self, action: ThemeEditorAction, now_ms: u64) -> bool {
+        if !action.is_slider()
+            && !matches!(
+                action,
+                ThemeEditorAction::MinimizeWindow | ThemeEditorAction::StartWindowDrag
+            )
+        {
+            self.session.commit_continuous_edit();
+        }
         match action {
             ThemeEditorAction::SelectPreset(preset) => {
                 let outcome = self.session.reset_to_preset(preset);
@@ -398,67 +537,78 @@ impl ThemeEditorController {
                 outcome.changed
             }
             ThemeEditorAction::SetSurfaceOpacity(value) => {
-                let outcome = self.session.edit_draft(|f| {
-                    f.overlays.surface_opacity = Some(value.clamp(0.05, 1.0));
-                });
-                self.publish_draft(outcome.dirty_flags, None);
-                outcome.changed
+                let clamped = clamp_slider_value(
+                    value,
+                    SLIDER_SURFACE_OPACITY_MIN,
+                    SLIDER_SURFACE_OPACITY_MAX,
+                );
+                let max_delta = panel_alpha_delta_max_for_opacity(clamped);
+                let current_delta = self.clamped_recipe().panel_alpha_delta;
+                self.edit_slider_coalesced("overlays.surface_opacity", now_ms, |f| {
+                    f.overlays.surface_opacity = Some(clamped);
+                    if f.overlays.panel_alpha_delta.unwrap_or(current_delta) > max_delta {
+                        f.overlays.panel_alpha_delta = Some(max_delta);
+                    }
+                })
             }
             ThemeEditorAction::SetBlurRadius(value) => {
-                let outcome = self.session.edit_draft(|f| {
-                    f.overlays.blur_radius = Some(value.clamp(0.0, 64.0));
-                });
-                self.publish_draft(outcome.dirty_flags, None);
-                outcome.changed
+                let clamped =
+                    clamp_slider_value(value, SLIDER_BLUR_RADIUS_MIN, SLIDER_BLUR_RADIUS_MAX);
+                self.edit_slider_coalesced("overlays.blur_radius", now_ms, |f| {
+                    f.overlays.blur_radius = Some(clamped);
+                })
             }
             ThemeEditorAction::SetSaturation(value) => {
-                let outcome = self.session.edit_draft(|f| {
-                    f.overlays.saturation = Some(value.clamp(0.5, 2.5));
-                });
-                self.publish_draft(outcome.dirty_flags, None);
-                outcome.changed
+                let clamped =
+                    clamp_slider_value(value, SLIDER_SATURATION_MIN, SLIDER_SATURATION_MAX);
+                self.edit_slider_coalesced("overlays.saturation", now_ms, |f| {
+                    f.overlays.saturation = Some(clamped);
+                })
             }
             ThemeEditorAction::SetPanelAlphaDelta(value) => {
-                let outcome = self.session.edit_draft(|f| {
-                    f.overlays.panel_alpha_delta = Some(value.clamp(-0.3, 0.3));
-                });
-                self.publish_draft(outcome.dirty_flags, None);
-                outcome.changed
+                let max_delta = self.panel_alpha_delta_max();
+                let clamped = clamp_slider_value(value, SLIDER_PANEL_ALPHA_DELTA_MIN, max_delta);
+                self.edit_slider_coalesced("overlays.panel_alpha_delta", now_ms, |f| {
+                    f.overlays.panel_alpha_delta = Some(clamped);
+                })
             }
             ThemeEditorAction::SetLuminosityOpacity(value) => {
-                let outcome = self.session.edit_draft(|f| {
-                    f.overlays.luminosity_opacity = Some(value.clamp(0.0, 1.0));
-                });
-                self.publish_draft(outcome.dirty_flags, None);
-                outcome.changed
+                let clamped = clamp_slider_value(
+                    value,
+                    SLIDER_LUMINOSITY_OPACITY_MIN,
+                    SLIDER_LUMINOSITY_OPACITY_MAX,
+                );
+                self.edit_slider_coalesced("overlays.luminosity_opacity", now_ms, |f| {
+                    f.overlays.luminosity_opacity = Some(clamped);
+                })
             }
             ThemeEditorAction::SetNoiseOpacity(value) => {
-                let outcome = self.session.edit_draft(|f| {
-                    f.overlays.noise_opacity = Some(value.clamp(0.0, 0.2));
-                });
-                self.publish_draft(outcome.dirty_flags, None);
-                outcome.changed
+                let clamped =
+                    clamp_slider_value(value, SLIDER_NOISE_OPACITY_MIN, SLIDER_NOISE_OPACITY_MAX);
+                self.edit_slider_coalesced("overlays.noise_opacity", now_ms, |f| {
+                    f.overlays.noise_opacity = Some(clamped);
+                })
             }
             ThemeEditorAction::SetBorderOpacity(value) => {
-                let outcome = self.session.edit_draft(|f| {
-                    f.overlays.border_opacity = Some(value.clamp(0.0, 1.0));
-                });
-                self.publish_draft(outcome.dirty_flags, None);
-                outcome.changed
+                let clamped =
+                    clamp_slider_value(value, SLIDER_BORDER_OPACITY_MIN, SLIDER_BORDER_OPACITY_MAX);
+                self.edit_slider_coalesced("overlays.border_opacity", now_ms, |f| {
+                    f.overlays.border_opacity = Some(clamped);
+                })
             }
             ThemeEditorAction::SetBorderWidth(value) => {
-                let outcome = self.session.edit_draft(|f| {
-                    f.overlays.border_width = Some(value.clamp(0.0, 4.0));
-                });
-                self.publish_draft(outcome.dirty_flags, None);
-                outcome.changed
+                let clamped =
+                    clamp_slider_value(value, SLIDER_BORDER_WIDTH_MIN, SLIDER_BORDER_WIDTH_MAX);
+                self.edit_slider_coalesced("overlays.border_width", now_ms, |f| {
+                    f.overlays.border_width = Some(clamped);
+                })
             }
             ThemeEditorAction::SetShadowScale(value) => {
-                let outcome = self.session.edit_draft(|f| {
-                    f.overlays.shadow_scale = Some(value.clamp(0.0, 2.0));
-                });
-                self.publish_draft(outcome.dirty_flags, None);
-                outcome.changed
+                let clamped =
+                    clamp_slider_value(value, SLIDER_SHADOW_SCALE_MIN, SLIDER_SHADOW_SCALE_MAX);
+                self.edit_slider_coalesced("overlays.shadow_scale", now_ms, |f| {
+                    f.overlays.shadow_scale = Some(clamped);
+                })
             }
             ThemeEditorAction::SetSpacingPreset(preset) => {
                 let outcome = self.session.edit_draft(|f| {
@@ -469,39 +619,35 @@ impl ThemeEditorController {
                 outcome.changed
             }
             ThemeEditorAction::SetEdgeInset(value) => {
-                let outcome = self.session.edit_draft(|f| {
-                    f.metrics.edge_inset = Some(value.clamp(4.0, 32.0));
-                });
-                self.publish_draft(outcome.dirty_flags, None);
-                outcome.changed
+                let clamped = clamp_slider_value(value, SLIDER_SPACING_MIN, SLIDER_SPACING_MAX);
+                self.edit_slider_coalesced("metrics.edge_inset", now_ms, |f| {
+                    f.metrics.edge_inset = Some(clamped);
+                })
             }
             ThemeEditorAction::SetBarPad(value) => {
-                let outcome = self.session.edit_draft(|f| {
-                    f.metrics.bar_pad = Some(value.clamp(2.0, 20.0));
-                });
-                self.publish_draft(outcome.dirty_flags, None);
-                outcome.changed
+                let clamped = clamp_slider_value(value, SLIDER_SPACING_MIN, SLIDER_SPACING_MAX);
+                self.edit_slider_coalesced("metrics.bar_pad", now_ms, |f| {
+                    f.metrics.bar_pad = Some(clamped);
+                })
             }
             ThemeEditorAction::SetCtrlHeight(value) => {
-                let outcome = self.session.edit_draft(|f| {
-                    f.metrics.ctrl_h = Some(value.clamp(24.0, 48.0));
-                });
-                self.publish_draft(outcome.dirty_flags, None);
-                outcome.changed
+                let clamped =
+                    clamp_slider_value(value, SLIDER_CTRL_HEIGHT_MIN, SLIDER_CTRL_HEIGHT_MAX);
+                self.edit_slider_coalesced("metrics.ctrl_h", now_ms, |f| {
+                    f.metrics.ctrl_h = Some(clamped);
+                })
             }
             ThemeEditorAction::SetPanelPad(value) => {
-                let outcome = self.session.edit_draft(|f| {
-                    f.metrics.panel_pad = Some(value.clamp(6.0, 32.0));
-                });
-                self.publish_draft(outcome.dirty_flags, None);
-                outcome.changed
+                let clamped = clamp_slider_value(value, SLIDER_SPACING_MIN, SLIDER_SPACING_MAX);
+                self.edit_slider_coalesced("metrics.panel_pad", now_ms, |f| {
+                    f.metrics.panel_pad = Some(clamped);
+                })
             }
             ThemeEditorAction::SetSectionGap(value) => {
-                let outcome = self.session.edit_draft(|f| {
-                    f.metrics.section_gap = Some(value.clamp(4.0, 28.0));
-                });
-                self.publish_draft(outcome.dirty_flags, None);
-                outcome.changed
+                let clamped = clamp_slider_value(value, SLIDER_SPACING_MIN, SLIDER_SPACING_MAX);
+                self.edit_slider_coalesced("metrics.section_gap", now_ms, |f| {
+                    f.metrics.section_gap = Some(clamped);
+                })
             }
             ThemeEditorAction::SetTabActiveStyle(style) => {
                 let outcome = self.session.edit_draft(|f| {
@@ -609,6 +755,7 @@ impl ThemeEditorController {
     }
 
     pub fn import_json(&mut self, json: &str) -> bool {
+        self.session.commit_continuous_edit();
         match self.session.import_json_str(json) {
             Ok(imported) => {
                 self.publish_draft(imported.edit.dirty_flags, None);
