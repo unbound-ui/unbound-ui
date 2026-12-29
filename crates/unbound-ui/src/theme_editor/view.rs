@@ -21,14 +21,16 @@ use unbound_widgets::{
 };
 
 use crate::theme_editor::model::{
-    SLIDER_BLUR_RADIUS_MAX, SLIDER_BLUR_RADIUS_MIN, SLIDER_BORDER_OPACITY_MAX,
-    SLIDER_BORDER_OPACITY_MIN, SLIDER_BORDER_WIDTH_MAX, SLIDER_BORDER_WIDTH_MIN,
-    SLIDER_CTRL_HEIGHT_MAX, SLIDER_CTRL_HEIGHT_MIN, SLIDER_LUMINOSITY_OPACITY_MAX,
-    SLIDER_LUMINOSITY_OPACITY_MIN, SLIDER_NOISE_OPACITY_MAX, SLIDER_NOISE_OPACITY_MIN,
-    SLIDER_PANEL_ALPHA_DELTA_MIN, SLIDER_SATURATION_MAX, SLIDER_SATURATION_MIN,
-    SLIDER_SHADOW_SCALE_MAX, SLIDER_SHADOW_SCALE_MIN, SLIDER_SPACING_MAX, SLIDER_SPACING_MIN,
-    SLIDER_SURFACE_OPACITY_MAX, SLIDER_SURFACE_OPACITY_MIN, ThemeEditorAction,
-    ThemeEditorController, ThemeEditorNoticeTone, ThemeEditorSection,
+    AccentColorPreset, PaletteOverrideSlot, SLIDER_BLUR_RADIUS_MAX, SLIDER_BLUR_RADIUS_MIN,
+    SLIDER_BORDER_OPACITY_MAX, SLIDER_BORDER_OPACITY_MIN, SLIDER_BORDER_WIDTH_MAX,
+    SLIDER_BORDER_WIDTH_MIN, SLIDER_CTRL_HEIGHT_MAX, SLIDER_CTRL_HEIGHT_MIN, SLIDER_DOCK_WIDTH_MAX,
+    SLIDER_DOCK_WIDTH_MIN, SLIDER_LUMINOSITY_OPACITY_MAX, SLIDER_LUMINOSITY_OPACITY_MIN,
+    SLIDER_NOISE_OPACITY_MAX, SLIDER_NOISE_OPACITY_MIN, SLIDER_PANEL_ALPHA_DELTA_MIN,
+    SLIDER_PANEL_WIDTH_MAX, SLIDER_PANEL_WIDTH_MIN, SLIDER_SATURATION_MAX, SLIDER_SATURATION_MIN,
+    SLIDER_SEG_HEIGHT_MAX, SLIDER_SEG_HEIGHT_MIN, SLIDER_SHADOW_SCALE_MAX, SLIDER_SHADOW_SCALE_MIN,
+    SLIDER_SPACING_MAX, SLIDER_SPACING_MIN, SLIDER_SURFACE_OPACITY_MAX, SLIDER_SURFACE_OPACITY_MIN,
+    ThemeEditorAction, ThemeEditorController, ThemeEditorNoticeTone, ThemeEditorSection,
+    format_srgb_hex,
 };
 
 const KEY_ROOT: u64 = 0x5445_0001;
@@ -67,15 +69,32 @@ const KEY_SLIDER_BORDER_OPACITY: u64 = 0x5445_0201;
 const KEY_SLIDER_BORDER_WIDTH: u64 = 0x5445_0202;
 const KEY_SLIDER_SHADOW_SCALE: u64 = 0x5445_0203;
 
-const KEY_SPACING_PRESET_SEG: u64 = 0x5445_0300;
+const KEY_SPACING_PRESET_ROW: u64 = 0x5445_0300;
+pub(super) const KEY_SPACING_PRESET_BASE: u64 = 0x5445_0310;
 const KEY_SLIDER_EDGE_INSET: u64 = 0x5445_0301;
 const KEY_SLIDER_BAR_PAD: u64 = 0x5445_0302;
 const KEY_SLIDER_CTRL_H: u64 = 0x5445_0303;
 const KEY_SLIDER_PANEL_PAD: u64 = 0x5445_0304;
 const KEY_SLIDER_SECTION_GAP: u64 = 0x5445_0305;
+const KEY_SLIDER_PANEL_W: u64 = 0x5445_0306;
+const KEY_SLIDER_DOCK_W: u64 = 0x5445_0307;
+const KEY_SLIDER_SEG_H: u64 = 0x5445_0308;
+const KEY_SLIDER_BTN_GAP: u64 = 0x5445_0309;
+const KEY_SLIDER_CLUSTER_GAP: u64 = 0x5445_030A;
 
 const KEY_TAB_STYLE_SEG: u64 = 0x5445_0400;
 const KEY_TAB_PREVIEW_SEG: u64 = 0x5445_0401;
+
+pub(super) const KEY_ACCENT_HEX_INPUT: u64 = 0x5445_0450;
+pub(super) const KEY_ACCENT_APPLY_BTN: u64 = 0x5445_0451;
+pub(super) const KEY_ACCENT_RESET_BTN: u64 = 0x5445_0452;
+const KEY_ACCENT_PRESET_ROW: u64 = 0x5445_0453;
+const KEY_ACCENT_PRESET_BASE: u64 = 0x5445_0460;
+const KEY_PALETTE_RESET_ALL_BTN: u64 = 0x5445_0470;
+const KEY_PALETTE_ROW_BASE: u64 = 0x5445_0480;
+pub(super) const KEY_PALETTE_HEX_INPUT_BASE: u64 = 0x5445_04A0;
+pub(super) const KEY_PALETTE_APPLY_BASE: u64 = 0x5445_04B0;
+pub(super) const KEY_PALETTE_RESET_BASE: u64 = 0x5445_04C0;
 
 const KEY_EXPORT_BTN: u64 = 0x5445_0501;
 pub(super) const KEY_SHARE_BTN: u64 = 0x5445_0502;
@@ -200,6 +219,24 @@ impl Application for ThemeEditorApp {
                     .handle_action(ThemeEditorAction::UpdateJsonBuffer(text));
             }
             let sync_json_input = matches!(action, ThemeEditorAction::ExportJson);
+            let sync_color_inputs = matches!(
+                action,
+                ThemeEditorAction::SelectPreset(_)
+                    | ThemeEditorAction::Undo
+                    | ThemeEditorAction::Redo
+                    | ThemeEditorAction::ApplySafeFix { .. }
+                    | ThemeEditorAction::ApplyAllSafeFixes
+                    | ThemeEditorAction::SetAccentSrgb(_)
+                    | ThemeEditorAction::ApplyAccentHex(_)
+                    | ThemeEditorAction::ResetAccent
+                    | ThemeEditorAction::SetPaletteOverride { .. }
+                    | ThemeEditorAction::ApplyPaletteOverrideHex { .. }
+                    | ThemeEditorAction::ResetPaletteOverride(_)
+                    | ThemeEditorAction::ResetAllPaletteOverrides
+                    | ThemeEditorAction::ImportJsonFromBuffer
+                    | ThemeEditorAction::ResetToSafeDefault
+                    | ThemeEditorAction::Discard
+            );
             match action {
                 ThemeEditorAction::MinimizeWindow => {
                     ctx.push_window_command(WindowCommand::Minimize);
@@ -245,6 +282,31 @@ impl Application for ThemeEditorApp {
                     );
                     return EventOutcome::stopping(dirty);
                 }
+                ThemeEditorAction::ApplyAccentHexFromInput => {
+                    let hex = ctx
+                        .text_input_value(KEY_ACCENT_HEX_INPUT)
+                        .unwrap_or_else(|| self.controller.accent_hex_buffer().to_owned());
+                    if self
+                        .controller
+                        .handle_action(ThemeEditorAction::ApplyAccentHex(hex))
+                    {
+                        sync_color_inputs_to_ctx(ctx, &self.controller);
+                    }
+                    return EventOutcome::stopping(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                }
+                ThemeEditorAction::ApplyPaletteOverrideHexFromInput(slot) => {
+                    let input_key = KEY_PALETTE_HEX_INPUT_BASE + slot.index() as u64;
+                    let hex = ctx
+                        .text_input_value(input_key)
+                        .unwrap_or_else(|| self.controller.palette_hex_buffer(slot).to_owned());
+                    if self
+                        .controller
+                        .handle_action(ThemeEditorAction::ApplyPaletteOverrideHex { slot, hex })
+                    {
+                        sync_color_inputs_to_ctx(ctx, &self.controller);
+                    }
+                    return EventOutcome::stopping(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                }
                 other => {
                     if self.controller.handle_action(other) {
                         dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -254,6 +316,9 @@ impl Application for ThemeEditorApp {
                             KEY_JSON_INPUT,
                             self.controller.json_buffer().to_owned(),
                         );
+                    }
+                    if sync_color_inputs {
+                        sync_color_inputs_to_ctx(ctx, &self.controller);
                     }
                     return EventOutcome::stopping(dirty);
                 }
@@ -730,32 +795,27 @@ impl Application for ThemeEditorApp {
                     0x5445_3300,
                     strings.section_title(ThemeEditorSection::CornerAndMetrics),
                     |sec| {
-                        let presets = [
-                            FloatingSpacingPreset::Compact,
-                            FloatingSpacingPreset::Standard,
-                            FloatingSpacingPreset::Spacious,
-                        ];
-                        let labels: [&str; 3] = [
-                            strings.spacing_preset_label(presets[0]),
-                            strings.spacing_preset_label(presets[1]),
-                            strings.spacing_preset_label(presets[2]),
-                        ];
-                        let active_idx = presets
-                            .iter()
-                            .position(|p| *p == current_spacing)
-                            .unwrap_or(1);
-                        sec.segmented_action(
-                            KEY_SPACING_PRESET_SEG,
-                            SegmentedDesc::new(Rect::ZERO, &labels).with_selected(active_idx),
-                            move |idx| {
-                                ThemeEditorAction::SetSpacingPreset(
-                                    presets
-                                        .get(idx)
-                                        .copied()
-                                        .unwrap_or(FloatingSpacingPreset::Standard),
-                                )
-                            },
-                        );
+                        sec.row_wrap(KEY_SPACING_PRESET_ROW, 6.0, |row| {
+                            for (idx, preset) in
+                                FloatingSpacingPreset::ALL.iter().copied().enumerate()
+                            {
+                                let variant = if preset == current_spacing {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                };
+                                row.button_action(
+                                    KEY_SPACING_PRESET_BASE + idx as u64,
+                                    ButtonDesc::new(
+                                        Rect::ZERO,
+                                        strings.spacing_preset_label(preset),
+                                    )
+                                    .with_variant(variant)
+                                    .with_size(ButtonSize::Sm),
+                                    ThemeEditorAction::SetSpacingPreset(preset),
+                                );
+                            }
+                        });
                         slider_row(
                             sec,
                             KEY_SLIDER_EDGE_INSET,
@@ -806,6 +866,56 @@ impl Application for ThemeEditorApp {
                             SLIDER_SPACING_MAX,
                             ThemeEditorAction::SetSectionGap,
                         );
+                        slider_row(
+                            sec,
+                            KEY_SLIDER_PANEL_W,
+                            strings.slider_panel_width,
+                            format!("{:.0} px", metrics.panel_w),
+                            metrics.panel_w,
+                            SLIDER_PANEL_WIDTH_MIN,
+                            SLIDER_PANEL_WIDTH_MAX,
+                            ThemeEditorAction::SetPanelWidth,
+                        );
+                        slider_row(
+                            sec,
+                            KEY_SLIDER_DOCK_W,
+                            strings.slider_dock_width,
+                            format!("{:.0} px", metrics.dock_w),
+                            metrics.dock_w,
+                            SLIDER_DOCK_WIDTH_MIN,
+                            SLIDER_DOCK_WIDTH_MAX,
+                            ThemeEditorAction::SetDockWidth,
+                        );
+                        slider_row(
+                            sec,
+                            KEY_SLIDER_SEG_H,
+                            strings.slider_seg_height,
+                            format!("{:.0} px", metrics.seg_h),
+                            metrics.seg_h,
+                            SLIDER_SEG_HEIGHT_MIN,
+                            SLIDER_SEG_HEIGHT_MAX,
+                            ThemeEditorAction::SetSegHeight,
+                        );
+                        slider_row(
+                            sec,
+                            KEY_SLIDER_BTN_GAP,
+                            strings.slider_btn_gap,
+                            format!("{:.0} px", metrics.btn_gap),
+                            metrics.btn_gap,
+                            SLIDER_SPACING_MIN,
+                            SLIDER_SPACING_MAX,
+                            ThemeEditorAction::SetBtnGap,
+                        );
+                        slider_row(
+                            sec,
+                            KEY_SLIDER_CLUSTER_GAP,
+                            strings.slider_cluster_gap,
+                            format!("{:.0} px", metrics.cluster_gap),
+                            metrics.cluster_gap,
+                            SLIDER_SPACING_MIN,
+                            SLIDER_SPACING_MAX,
+                            ThemeEditorAction::SetClusterGap,
+                        );
                     },
                 );
 
@@ -846,6 +956,169 @@ impl Application for ThemeEditorApp {
                                 .with_selected(self.preview_tab_index)
                                 .with_active_style(current_tab_style),
                         );
+                    },
+                );
+
+                section_card(
+                    body,
+                    0x5445_3480,
+                    strings.section_title(ThemeEditorSection::AccentAndPalette),
+                    |sec| {
+                        let accent_overridden = self.controller.has_accent_override();
+                        let accent_hex = format_srgb_hex(self.controller.resolved_accent_srgb());
+                        sec.row_between(0x5445_3482, |hdr| {
+                            hdr.text(
+                                0x5445_3483,
+                                strings.accent_color_label,
+                                TextStyle::sized(12.5),
+                            );
+                            hdr.text(
+                                0x5445_3484,
+                                format!(
+                                    "{accent_hex} · {}",
+                                    if accent_overridden {
+                                        strings.color_status_custom
+                                    } else {
+                                        strings.color_status_default
+                                    }
+                                ),
+                                TextStyle::sized(12.0),
+                            );
+                        });
+                        sec.row_wrap(KEY_ACCENT_PRESET_ROW, 6.0, |row| {
+                            for (idx, preset) in AccentColorPreset::ALL.iter().copied().enumerate()
+                            {
+                                let preset_hex = format_srgb_hex(preset.srgb());
+                                let selected = accent_overridden && accent_hex == preset_hex;
+                                row.button_action(
+                                    KEY_ACCENT_PRESET_BASE + idx as u64,
+                                    ButtonDesc::new(
+                                        Rect::ZERO,
+                                        strings.accent_preset_label(preset),
+                                    )
+                                    .with_variant(if selected {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    })
+                                    .with_size(ButtonSize::Sm),
+                                    ThemeEditorAction::SetAccentSrgb(preset.srgb()),
+                                );
+                            }
+                        });
+                        sec.row_start(0x5445_3485, 6.0, |row| {
+                            row.text_input_fill(
+                                KEY_ACCENT_HEX_INPUT,
+                                TextInputDesc::text(self.controller.accent_hex_buffer())
+                                    .with_placeholder(strings.hex_color_placeholder),
+                            );
+                            row.button_action(
+                                KEY_ACCENT_APPLY_BTN,
+                                ButtonDesc::new(Rect::ZERO, strings.btn_apply_color)
+                                    .with_variant(ButtonVariant::Secondary)
+                                    .with_size(ButtonSize::Sm),
+                                ThemeEditorAction::ApplyAccentHexFromInput,
+                            );
+                            row.button_action(
+                                KEY_ACCENT_RESET_BTN,
+                                ButtonDesc::new(Rect::ZERO, strings.btn_reset_item)
+                                    .with_variant(if accent_overridden {
+                                        ButtonVariant::Secondary
+                                    } else {
+                                        ButtonVariant::Subtle
+                                    })
+                                    .with_size(ButtonSize::Sm),
+                                ThemeEditorAction::ResetAccent,
+                            );
+                        });
+
+                        sec.divider(0x5445_3486, DividerDesc::horizontal(Rect::ZERO));
+
+                        let any_palette_overrides = self.controller.has_any_palette_overrides();
+                        sec.row_between(0x5445_3487, |hdr| {
+                            hdr.text(
+                                0x5445_3488,
+                                strings.palette_overrides_heading,
+                                TextStyle {
+                                    font_size: 12.5,
+                                    weight: 600,
+                                    ..TextStyle::default()
+                                },
+                            );
+                            hdr.button_action(
+                                KEY_PALETTE_RESET_ALL_BTN,
+                                ButtonDesc::new(Rect::ZERO, strings.btn_reset_all_palette)
+                                    .with_variant(if any_palette_overrides {
+                                        ButtonVariant::Secondary
+                                    } else {
+                                        ButtonVariant::Subtle
+                                    })
+                                    .with_size(ButtonSize::Sm),
+                                ThemeEditorAction::ResetAllPaletteOverrides,
+                            );
+                        });
+
+                        for slot in PaletteOverrideSlot::ALL {
+                            let idx = slot.index() as u64;
+                            let is_overridden =
+                                self.controller.has_palette_override(slot.token_name());
+                            let resolved_hex =
+                                format_srgb_hex(self.controller.resolved_slot_srgb(slot));
+                            let row_col = RawNodeDesc::container()
+                                .column()
+                                .width(Dim::percent(100.0))
+                                .gap(4.0);
+                            sec.container(KEY_PALETTE_ROW_BASE + idx, row_col, |slot_col| {
+                                slot_col.row_between(0x5445_3490 + idx, |hdr| {
+                                    hdr.text(
+                                        0x5445_34A0 + idx,
+                                        strings.palette_slot_label(slot),
+                                        TextStyle::sized(12.0),
+                                    );
+                                    hdr.text(
+                                        0x5445_34B0 + idx,
+                                        format!(
+                                            "{resolved_hex} · {}",
+                                            if is_overridden {
+                                                strings.color_status_custom
+                                            } else {
+                                                strings.color_status_default
+                                            }
+                                        ),
+                                        TextStyle::sized(11.5),
+                                    );
+                                });
+                                slot_col.row_start(0x5445_34C0 + idx, 6.0, |row| {
+                                    row.text_input_fill(
+                                        KEY_PALETTE_HEX_INPUT_BASE + idx,
+                                        TextInputDesc::text(
+                                            self.controller.palette_hex_buffer(slot),
+                                        )
+                                        .with_placeholder(strings.hex_color_placeholder),
+                                    );
+                                    row.button_action(
+                                        KEY_PALETTE_APPLY_BASE + idx,
+                                        ButtonDesc::new(Rect::ZERO, strings.btn_apply_color)
+                                            .with_variant(ButtonVariant::Secondary)
+                                            .with_size(ButtonSize::Sm),
+                                        ThemeEditorAction::ApplyPaletteOverrideHexFromInput(slot),
+                                    );
+                                    row.button_action(
+                                        KEY_PALETTE_RESET_BASE + idx,
+                                        ButtonDesc::new(Rect::ZERO, strings.btn_reset_item)
+                                            .with_variant(if is_overridden {
+                                                ButtonVariant::Secondary
+                                            } else {
+                                                ButtonVariant::Subtle
+                                            })
+                                            .with_size(ButtonSize::Sm),
+                                        ThemeEditorAction::ResetPaletteOverride(
+                                            slot.token_name().to_owned(),
+                                        ),
+                                    );
+                                });
+                            });
+                        }
                     },
                 );
 
@@ -940,6 +1213,19 @@ impl Application for ThemeEditorApp {
                 });
             });
         });
+    }
+}
+
+fn sync_color_inputs_to_ctx(ctx: &mut AppContext, controller: &ThemeEditorController) {
+    ctx.set_text_input_value(
+        KEY_ACCENT_HEX_INPUT,
+        controller.accent_hex_buffer().to_owned(),
+    );
+    for slot in PaletteOverrideSlot::ALL {
+        ctx.set_text_input_value(
+            KEY_PALETTE_HEX_INPUT_BASE + slot.index() as u64,
+            controller.palette_hex_buffer(slot).to_owned(),
+        );
     }
 }
 
