@@ -1,21 +1,34 @@
 use std::collections::BTreeMap;
-use std::sync::mpsc;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
+use serde_json::{Value, json};
 use unbound_gpu::capture::{
     FrameCaptureResult, PassEventKind, PassEventNode, PixelHistoryEntry, PixelHistoryKind,
     PixelRejectReason, RenderFrameCapture, RtAnchorKind,
 };
+use unbound_theme::ThemeStore;
 
+use crate::capability::{
+    CapabilityError, CapabilityExposure, CapabilityResult, CapabilitySpec, ExecutionMode,
+    InvocationContext,
+};
+use crate::control_plane_types::CommandRisk;
 use crate::render_capture_store::{
     DEFAULT_CAPTURE_TIMEOUT_MS, RenderCaptureRequest, StoredRenderCapture, WindowRenderability,
 };
 use crate::{AppRuntime, Application};
 
+use super::ControlPlaneGateway;
 use super::bridge::{BridgeResponse, ReadbackPixels, ScopedHostHooks, encode_rgba_png};
+use super::jobs::{CancellationToken, JobProgressReporter};
 use super::protocol::encode_base64;
 use super::render_protocol::{
-    ERR_CODE_EVENT_NOT_FOUND, ERR_CODE_PIXEL_OUT_OF_BOUNDS, RENDER_INSPECT_PRIMITIVES_MAX_LIMIT,
+    CAPABILITY_THEME_VERIFY_VISUAL, ERR_CODE_EVENT_NOT_FOUND, ERR_CODE_PIXEL_OUT_OF_BOUNDS,
+    ERR_CODE_PNG_PATH_DISABLED_CROSS_DEVICE, ERR_CODE_THEME_VERIFY_HEADLESS_UNAVAILABLE,
+    ERR_CODE_THEME_VERIFY_L1_BLOCKED, GoldenBackdrop, RENDER_INSPECT_PRIMITIVES_MAX_LIMIT,
     RENDER_LIST_EVENTS_MAX_LIMIT, RENDER_PIXEL_HISTORY_MAX_ENTRIES, RENDER_READBACK_INLINE_MAX_DIM,
     RenderCaptureApiRequest, RenderCaptureEntryDto, RenderCaptureSummaryResponse,
     RenderDiffCapturesRequest, RenderDiffCapturesResponse, RenderEpochDto, RenderErrorPayload,
@@ -26,9 +39,13 @@ use super::render_protocol::{
     RenderPixelHistoryResponse, RenderPrimitiveDto, RenderPrimitivePageDto, RenderReadbackFormat,
     RenderReadbackStatsDto, RenderReadbackTargetRequest, RenderReadbackTargetResponse,
     RenderRtSnapshotDto, RenderSetDiagnosticModeRequest, RenderSetDiagnosticModeResponse,
-    capture_mode_str, compute_depth_f32_readback_stats, compute_rgba8_readback_stats,
+    THEME_VERIFY_DEFAULT_MAX_DIM, THEME_VERIFY_MAX_DIM_LIMIT, ThemeVerifyBackdropMode,
+    ThemeVerifyFrameDto, ThemeVerifyFrameStatsDto, ThemeVerifyOutputFormat, ThemeVerifyScope,
+    ThemeVerifyVisualRequest, ThemeVerifyVisualResponse, capture_mode_str,
+    compute_depth_f32_readback_stats, compute_rgba8_readback_stats, downsample_rgba8_to_limit,
     downsample_rgba8_to_max_dim, gpu_availability_str,
 };
+use super::server::AsyncCapabilityHandler;
 
 #[must_use]
 pub(crate) const fn pass_event_kind_str(kind: &PassEventKind) -> &'static str {
@@ -1265,4 +1282,887 @@ pub(crate) fn execute_render_has_capture<A: Application>(
     capture_id: u64,
 ) -> BridgeResponse {
     BridgeResponse::RenderHasCapture(runtime.render_captures().peek(capture_id).is_some())
+}
+
+#[derive(Clone, Debug)]
+pub struct ThemeVerifyCapturedFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba8: Vec<u8>,
+}
+
+pub trait ThemeVerifyVisualBackend: Send + Sync {
+    fn backdrop_mode(&self) -> ThemeVerifyBackdropMode;
+
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    fn unavailable_reason(&self) -> Option<String> {
+        None
+    }
+
+    fn set_force_instant(&self, _enabled: bool) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn set_force_active_appearance(&self, _enabled: bool) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn capture_frame(
+        &self,
+        backdrop: Option<GoldenBackdrop>,
+        scope: ThemeVerifyScope,
+    ) -> Result<ThemeVerifyCapturedFrame, String>;
+}
+
+#[derive(Clone, Debug)]
+pub struct HeadlessUnavailableVerifyBackend {
+    reason: String,
+}
+
+impl Default for HeadlessUnavailableVerifyBackend {
+    fn default() -> Self {
+        Self {
+            reason: "theme.verify_visual requires a GPU-backed offscreen or live window renderer; pure headless mode has no pixel readback".to_owned(),
+        }
+    }
+}
+
+impl HeadlessUnavailableVerifyBackend {
+    #[must_use]
+    pub fn with_reason(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+}
+
+impl ThemeVerifyVisualBackend for HeadlessUnavailableVerifyBackend {
+    fn backdrop_mode(&self) -> ThemeVerifyBackdropMode {
+        ThemeVerifyBackdropMode::GoldenMatrix
+    }
+
+    fn is_available(&self) -> bool {
+        false
+    }
+
+    fn unavailable_reason(&self) -> Option<String> {
+        Some(self.reason.clone())
+    }
+
+    fn capture_frame(
+        &self,
+        _backdrop: Option<GoldenBackdrop>,
+        _scope: ThemeVerifyScope,
+    ) -> Result<ThemeVerifyCapturedFrame, String> {
+        Err(self.reason.clone())
+    }
+}
+
+pub type LiveWindowCaptureFn =
+    Arc<dyn Fn(ThemeVerifyScope) -> Result<ThemeVerifyCapturedFrame, String> + Send + Sync>;
+
+pub type LiveWindowBoolHookFn = Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>;
+
+pub struct LiveWindowVerifyBackend {
+    capture_fn: LiveWindowCaptureFn,
+    force_instant_hook: Option<LiveWindowBoolHookFn>,
+    force_active_hook: Option<LiveWindowBoolHookFn>,
+}
+
+impl LiveWindowVerifyBackend {
+    #[must_use]
+    pub fn new(capture_fn: LiveWindowCaptureFn) -> Self {
+        Self {
+            capture_fn,
+            force_instant_hook: None,
+            force_active_hook: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_force_instant_hook(mut self, hook: LiveWindowBoolHookFn) -> Self {
+        self.force_instant_hook = Some(hook);
+        self
+    }
+
+    #[must_use]
+    pub fn with_force_active_appearance_hook(mut self, hook: LiveWindowBoolHookFn) -> Self {
+        self.force_active_hook = Some(hook);
+        self
+    }
+}
+
+impl ThemeVerifyVisualBackend for LiveWindowVerifyBackend {
+    fn backdrop_mode(&self) -> ThemeVerifyBackdropMode {
+        ThemeVerifyBackdropMode::LiveDesktop
+    }
+
+    fn set_force_instant(&self, enabled: bool) -> Result<(), String> {
+        if let Some(hook) = &self.force_instant_hook {
+            hook(enabled)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn set_force_active_appearance(&self, enabled: bool) -> Result<(), String> {
+        if let Some(hook) = &self.force_active_hook {
+            hook(enabled)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn capture_frame(
+        &self,
+        _backdrop: Option<GoldenBackdrop>,
+        scope: ThemeVerifyScope,
+    ) -> Result<ThemeVerifyCapturedFrame, String> {
+        (self.capture_fn)(scope)
+    }
+}
+
+struct ThemeVerifyPreviewGuard<'a> {
+    backend: &'a dyn ThemeVerifyVisualBackend,
+    force_instant_enabled: bool,
+    force_active_enabled: bool,
+}
+
+impl<'a> ThemeVerifyPreviewGuard<'a> {
+    fn enter(backend: &'a dyn ThemeVerifyVisualBackend) -> Result<Self, CapabilityError> {
+        backend.set_force_instant(true).map_err(|err| {
+            CapabilityError::internal(format!("failed to enable force_instant: {err}"))
+        })?;
+        if let Err(err) = backend.set_force_active_appearance(true) {
+            let _ = backend.set_force_instant(false);
+            return Err(CapabilityError::internal(format!(
+                "failed to enable force_active_appearance: {err}"
+            )));
+        }
+        Ok(Self {
+            backend,
+            force_instant_enabled: true,
+            force_active_enabled: true,
+        })
+    }
+}
+
+impl Drop for ThemeVerifyPreviewGuard<'_> {
+    fn drop(&mut self) {
+        if self.force_active_enabled {
+            let _ = self.backend.set_force_active_appearance(false);
+        }
+        if self.force_instant_enabled {
+            let _ = self.backend.set_force_instant(false);
+        }
+    }
+}
+
+#[must_use]
+pub fn theme_verify_visual_capability_spec() -> CapabilitySpec {
+    let mut spec = CapabilitySpec::new(
+        CAPABILITY_THEME_VERIFY_VISUAL,
+        "Run L1-gated visual theme verification across the Golden Backdrop Matrix or live desktop window, returning PNG captures and pixel statistics.",
+        CommandRisk::ReadOnly,
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "backdrops": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "enum": ["dark_solid", "light_solid", "high_noise"]
+                    }
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["window", "desktop"],
+                    "default": "window"
+                },
+                "max_dim": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": THEME_VERIFY_MAX_DIM_LIMIT,
+                    "default": THEME_VERIFY_DEFAULT_MAX_DIM
+                },
+                "require_l1_pass": {
+                    "type": "boolean",
+                    "default": true
+                },
+                "output_format": {
+                    "type": "string",
+                    "enum": ["inline_png", "png_path", "stats_only"],
+                    "default": "inline_png"
+                },
+                "output_dir": {
+                    "type": "string"
+                }
+            }
+        }),
+    )
+    .expect("static theme.verify_visual capability spec must be valid")
+    .with_group("theme")
+    .with_execution_mode(ExecutionMode::AsyncJob)
+    .with_output_schema(json!({
+        "type": "object",
+        "required": [
+            "revision",
+            "l1_passed",
+            "backdrop_mode",
+            "scope",
+            "force_instant_applied",
+            "force_active_appearance_applied",
+            "effective_max_dim",
+            "frames"
+        ],
+        "properties": {
+            "revision": { "type": "integer", "minimum": 0 },
+            "l1_passed": { "type": "boolean" },
+            "backdrop_mode": { "type": "string", "enum": ["golden_matrix", "live_desktop"] },
+            "scope": { "type": "string", "enum": ["window", "desktop"] },
+            "force_instant_applied": { "type": "boolean" },
+            "force_active_appearance_applied": { "type": "boolean" },
+            "effective_max_dim": { "type": "integer", "minimum": 1 },
+            "frames": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["backdrop", "width", "height", "stats"],
+                    "properties": {
+                        "backdrop": { "type": "string" },
+                        "width": { "type": "integer", "minimum": 0 },
+                        "height": { "type": "integer", "minimum": 0 },
+                        "png_base64": { "type": "string" },
+                        "path": { "type": "string" },
+                        "stats": {
+                            "type": "object",
+                            "required": ["mean", "non_zero_ratio", "sha256"],
+                            "properties": {
+                                "mean": {
+                                    "type": "array",
+                                    "items": { "type": "number" },
+                                    "minItems": 4,
+                                    "maxItems": 4
+                                },
+                                "non_zero_ratio": { "type": "number" },
+                                "sha256": { "type": "string" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }));
+    spec.exposure = CapabilityExposure {
+        mcp: true,
+        cli: true,
+        palette: false,
+        host_ipc: true,
+    };
+    spec
+}
+
+#[derive(Clone)]
+pub struct ThemeVerifyVisualService {
+    store: ThemeStore,
+    backend: Arc<dyn ThemeVerifyVisualBackend>,
+    cross_device_http: Arc<AtomicBool>,
+}
+
+impl ThemeVerifyVisualService {
+    #[must_use]
+    pub fn new(store: ThemeStore, backend: Arc<dyn ThemeVerifyVisualBackend>) -> Self {
+        Self {
+            store,
+            backend,
+            cross_device_http: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[must_use]
+    pub fn with_cross_device_http(self, enabled: bool) -> Self {
+        self.cross_device_http.store(enabled, Ordering::Relaxed);
+        self
+    }
+
+    pub fn set_cross_device_http(&self, enabled: bool) {
+        self.cross_device_http.store(enabled, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn is_cross_device_http(&self) -> bool {
+        self.cross_device_http.load(Ordering::Relaxed)
+    }
+
+    #[must_use]
+    pub fn async_handler(&self) -> AsyncCapabilityHandler {
+        let service = self.clone();
+        Arc::new(
+            move |ctx: &InvocationContext,
+                  params: Value,
+                  cancel: CancellationToken,
+                  progress: JobProgressReporter| {
+                execute_theme_verify_visual(
+                    &service.store,
+                    service.backend.as_ref(),
+                    service.is_cross_device_http(),
+                    ctx,
+                    params,
+                    cancel,
+                    progress,
+                )
+            },
+        )
+    }
+
+    pub fn register_into_gateway(
+        &self,
+        gateway: &ControlPlaneGateway,
+    ) -> Result<(), CapabilityError> {
+        let store = self.store.clone();
+        let backend = self.backend.clone();
+        let service_flag = self.cross_device_http.clone();
+        let gateway_state = gateway.gateway_state();
+        let handler: AsyncCapabilityHandler = Arc::new(
+            move |ctx: &InvocationContext,
+                  params: Value,
+                  cancel: CancellationToken,
+                  progress: JobProgressReporter| {
+                let cross_device = service_flag.load(Ordering::Relaxed)
+                    || gateway_state.cross_device_http.load(Ordering::Relaxed);
+                execute_theme_verify_visual(
+                    &store,
+                    backend.as_ref(),
+                    cross_device,
+                    ctx,
+                    params,
+                    cancel,
+                    progress,
+                )
+            },
+        );
+        gateway.register_async_capability(theme_verify_visual_capability_spec(), handler)
+    }
+}
+
+pub fn register_theme_verify_visual_capability(
+    gateway: &ControlPlaneGateway,
+    store: ThemeStore,
+    backend: Arc<dyn ThemeVerifyVisualBackend>,
+) -> Result<(), CapabilityError> {
+    ThemeVerifyVisualService::new(store, backend).register_into_gateway(gateway)
+}
+
+fn check_cancelled(cancel: &CancellationToken) -> Result<(), CapabilityError> {
+    if cancel.is_cancelled() {
+        return Err(CapabilityError::internal(
+            "theme.verify_visual job cancelled",
+        ));
+    }
+    Ok(())
+}
+
+pub fn execute_theme_verify_visual(
+    store: &ThemeStore,
+    backend: &dyn ThemeVerifyVisualBackend,
+    cross_device_http: bool,
+    ctx: &InvocationContext,
+    params: Value,
+    cancel: CancellationToken,
+    progress: JobProgressReporter,
+) -> CapabilityResult {
+    let request: ThemeVerifyVisualRequest = match params {
+        Value::Null => ThemeVerifyVisualRequest::default(),
+        other => serde_json::from_value(other).map_err(|err| {
+            CapabilityError::invalid_input(format!(
+                "invalid params for '{CAPABILITY_THEME_VERIFY_VISUAL}': {err}"
+            ))
+        })?,
+    };
+
+    if request.max_dim == 0 {
+        return Err(CapabilityError::invalid_input(
+            "max_dim must be greater than 0",
+        ));
+    }
+
+    if cross_device_http && request.output_format == ThemeVerifyOutputFormat::PngPath {
+        return Err(CapabilityError::permission_denied(
+            format!(
+                "{ERR_CODE_PNG_PATH_DISABLED_CROSS_DEVICE}: png_path output is disabled over CrossDeviceHttp; use inline_png or stats_only"
+            ),
+            None,
+        ));
+    }
+
+    if request.output_format == ThemeVerifyOutputFormat::PngPath {
+        let dir = request.output_dir.as_deref().unwrap_or("").trim();
+        if dir.is_empty() {
+            return Err(CapabilityError::invalid_input(
+                "output_dir is required when output_format is png_path",
+            ));
+        }
+    }
+
+    progress.report(
+        0.05,
+        Some("l1_gate".to_owned()),
+        Some("evaluating L1 theme diagnostics".to_owned()),
+    );
+    check_cancelled(&cancel)?;
+
+    let snapshot = store
+        .snapshot()
+        .map_err(|err| CapabilityError::internal(format!("theme store snapshot failed: {err}")))?;
+    let current_revision = snapshot.revision.raw();
+    if let Some(expected) = ctx.expected_revision()
+        && expected != current_revision
+    {
+        return Err(CapabilityError::revision_conflict(
+            format!("theme revision conflict: expected {expected}, current {current_revision}"),
+            Some(expected),
+            Some(current_revision),
+        ));
+    }
+
+    let diagnostics = store
+        .validate_current()
+        .map_err(|err| CapabilityError::internal(format!("theme L1 validation failed: {err}")))?;
+    let l1_passed = !diagnostics.has_errors();
+    if request.require_l1_pass && !l1_passed {
+        return Err(CapabilityError::invalid_input_with_details(
+            "theme.verify_visual refused capture because L1 diagnostics reported blocking errors",
+            json!({
+                "code": ERR_CODE_THEME_VERIFY_L1_BLOCKED,
+                "revision": current_revision,
+                "l1_passed": false,
+                "error_count": diagnostics.error_count(),
+                "warning_count": diagnostics.warning_count(),
+                "diagnostics": diagnostics,
+            }),
+        ));
+    }
+
+    if !backend.is_available() {
+        let reason = backend.unavailable_reason().unwrap_or_else(|| {
+            "visual verification backend is unavailable in headless mode".to_owned()
+        });
+        return Err(CapabilityError::invalid_input_with_details(
+            reason.clone(),
+            json!({
+                "code": ERR_CODE_THEME_VERIFY_HEADLESS_UNAVAILABLE,
+                "revision": current_revision,
+                "l1_passed": l1_passed,
+                "headless": true,
+                "hint": "Enable offscreen Vulkan (--offscreen) or attach a live GPU window to run theme.verify_visual.",
+                "reason": reason,
+            }),
+        ));
+    }
+
+    let backdrop_mode = backend.backdrop_mode();
+    let capture_plan: Vec<(Option<GoldenBackdrop>, String)> = match backdrop_mode {
+        ThemeVerifyBackdropMode::GoldenMatrix => {
+            if request.backdrops.is_empty() {
+                return Err(CapabilityError::invalid_input(
+                    "backdrops must contain at least one GoldenBackdrop entry",
+                ));
+            }
+            request
+                .backdrops
+                .iter()
+                .map(|b| (Some(*b), b.as_str().to_owned()))
+                .collect()
+        }
+        ThemeVerifyBackdropMode::LiveDesktop => {
+            vec![(
+                None,
+                ThemeVerifyBackdropMode::LiveDesktop.as_str().to_owned(),
+            )]
+        }
+    };
+
+    let effective_max_dim = if cross_device_http {
+        request.max_dim.min(RENDER_READBACK_INLINE_MAX_DIM)
+    } else {
+        request.max_dim.min(THEME_VERIFY_MAX_DIM_LIMIT)
+    };
+
+    check_cancelled(&cancel)?;
+    let _preview_guard = ThemeVerifyPreviewGuard::enter(backend)?;
+
+    let total = capture_plan.len().max(1);
+    let mut frames = Vec::with_capacity(capture_plan.len());
+
+    for (idx, (backdrop_opt, backdrop_label)) in capture_plan.into_iter().enumerate() {
+        check_cancelled(&cancel)?;
+        let frac = 0.1 + 0.85 * (idx as f32 / total as f32);
+        progress.report(
+            frac,
+            Some(format!("capture:{backdrop_label}")),
+            Some(format!(
+                "capturing backdrop {backdrop_label} ({}/{})",
+                idx + 1,
+                total
+            )),
+        );
+
+        let raw_frame = backend
+            .capture_frame(backdrop_opt, request.scope)
+            .map_err(|err| {
+                CapabilityError::internal(format!(
+                    "failed to capture frame for backdrop '{backdrop_label}': {err}"
+                ))
+            })?;
+
+        let expected_len = (raw_frame.width as usize)
+            .saturating_mul(raw_frame.height as usize)
+            .saturating_mul(4);
+        if raw_frame.rgba8.len() != expected_len {
+            return Err(CapabilityError::internal(format!(
+                "captured RGBA8 buffer length mismatch for '{backdrop_label}': expected {expected_len}, got {}",
+                raw_frame.rgba8.len()
+            )));
+        }
+
+        let (out_w, out_h, out_rgba) = downsample_rgba8_to_limit(
+            raw_frame.width,
+            raw_frame.height,
+            &raw_frame.rgba8,
+            effective_max_dim,
+        );
+        let full_stats = compute_rgba8_readback_stats(out_w, out_h, &out_rgba);
+        let stats = ThemeVerifyFrameStatsDto {
+            mean: full_stats.mean,
+            non_zero_ratio: full_stats.non_zero_ratio,
+            sha256: full_stats.sha256,
+        };
+
+        let (png_base64, path) = match request.output_format {
+            ThemeVerifyOutputFormat::InlinePng => {
+                let png = encode_rgba_png(out_w, out_h, &out_rgba).map_err(|err| {
+                    CapabilityError::internal(format!(
+                        "failed to encode PNG for '{backdrop_label}': {err}"
+                    ))
+                })?;
+                (Some(encode_base64(&png)), None)
+            }
+            ThemeVerifyOutputFormat::PngPath => {
+                let png = encode_rgba_png(out_w, out_h, &out_rgba).map_err(|err| {
+                    CapabilityError::internal(format!(
+                        "failed to encode PNG for '{backdrop_label}': {err}"
+                    ))
+                })?;
+                let dir = PathBuf::from(request.output_dir.as_deref().unwrap_or(""));
+                std::fs::create_dir_all(&dir).map_err(|err| {
+                    CapabilityError::internal(format!(
+                        "failed to create output_dir '{}': {err}",
+                        dir.display()
+                    ))
+                })?;
+                let file_path = dir.join(format!(
+                    "theme_verify_r{current_revision}_{backdrop_label}.png"
+                ));
+                std::fs::write(&file_path, &png).map_err(|err| {
+                    CapabilityError::internal(format!(
+                        "failed to write PNG '{}': {err}",
+                        file_path.display()
+                    ))
+                })?;
+                (None, Some(file_path.to_string_lossy().into_owned()))
+            }
+            ThemeVerifyOutputFormat::StatsOnly => (None, None),
+        };
+
+        frames.push(ThemeVerifyFrameDto {
+            backdrop: backdrop_label,
+            width: out_w,
+            height: out_h,
+            png_base64,
+            path,
+            stats,
+        });
+    }
+
+    progress.report(
+        1.0,
+        Some("completed".to_owned()),
+        Some(format!("captured {} frame(s)", frames.len())),
+    );
+
+    let response = ThemeVerifyVisualResponse {
+        revision: current_revision,
+        l1_passed,
+        backdrop_mode,
+        scope: request.scope,
+        force_instant_applied: true,
+        force_active_appearance_applied: true,
+        effective_max_dim,
+        frames,
+    };
+
+    serde_json::to_value(response).map_err(|err| {
+        CapabilityError::internal(format!(
+            "failed to serialize theme.verify_visual response: {err}"
+        ))
+    })
+}
+
+#[cfg(test)]
+mod theme_verify_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use serde_json::json;
+    use unbound_theme::{ThemeKind, ThemeStore};
+
+    use crate::capability::{
+        CAPABILITY_THEME_PATCH, CapabilityError, InvocationActor, InvocationContext,
+        ThemeCapabilityService,
+    };
+    use crate::control_plane::jobs::{JobManager, JobState};
+
+    use super::*;
+
+    fn invalid_input_details(err: &CapabilityError) -> &serde_json::Value {
+        match err {
+            CapabilityError::InvalidInput {
+                details: Some(details),
+                ..
+            } => details,
+            other => panic!("expected InvalidInput with details, got {other:?}"),
+        }
+    }
+
+    struct FakeOffscreenBackend {
+        width: u32,
+        height: u32,
+        capture_calls: AtomicUsize,
+        force_instant_log: Mutex<Vec<bool>>,
+        force_active_log: Mutex<Vec<bool>>,
+    }
+
+    impl FakeOffscreenBackend {
+        fn new(width: u32, height: u32) -> Self {
+            Self {
+                width,
+                height,
+                capture_calls: AtomicUsize::new(0),
+                force_instant_log: Mutex::new(Vec::new()),
+                force_active_log: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl ThemeVerifyVisualBackend for FakeOffscreenBackend {
+        fn backdrop_mode(&self) -> ThemeVerifyBackdropMode {
+            ThemeVerifyBackdropMode::GoldenMatrix
+        }
+
+        fn set_force_instant(&self, enabled: bool) -> Result<(), String> {
+            self.force_instant_log.lock().unwrap().push(enabled);
+            Ok(())
+        }
+
+        fn set_force_active_appearance(&self, enabled: bool) -> Result<(), String> {
+            self.force_active_log.lock().unwrap().push(enabled);
+            Ok(())
+        }
+
+        fn capture_frame(
+            &self,
+            backdrop: Option<GoldenBackdrop>,
+            _scope: ThemeVerifyScope,
+        ) -> Result<ThemeVerifyCapturedFrame, String> {
+            self.capture_calls.fetch_add(1, Ordering::SeqCst);
+            let px = match backdrop {
+                Some(GoldenBackdrop::DarkSolid) => [0x12, 0x12, 0x16, 0xFF],
+                Some(GoldenBackdrop::LightSolid) => [0xF4, 0xF5, 0xF7, 0xFF],
+                Some(GoldenBackdrop::HighNoise) => [0x80, 0x20, 0xE0, 0xFF],
+                None => [0x40, 0x40, 0x40, 0xFF],
+            };
+            let mut rgba8 = Vec::with_capacity((self.width * self.height * 4) as usize);
+            for _ in 0..(self.width * self.height) {
+                rgba8.extend_from_slice(&px);
+            }
+            Ok(ThemeVerifyCapturedFrame {
+                width: self.width,
+                height: self.height,
+                rgba8,
+            })
+        }
+    }
+
+    #[test]
+    fn theme_verify_visual_blocks_when_l1_has_errors() {
+        let store = ThemeStore::safe_default(ThemeKind::Light);
+        let theme_service = ThemeCapabilityService::new(store.clone());
+        let patch_ctx = InvocationContext::new(InvocationActor::Agent, "req-patch-l1-err");
+        let _ = theme_service
+            .invoke(
+                CAPABILITY_THEME_PATCH,
+                &patch_ctx,
+                json!({
+                    "expected_revision": 0,
+                    "overlays": {
+                        "surface_style": "Acrylic",
+                        "surface_opacity": 0.35
+                    },
+                    "palette_overrides": {
+                        "TEXT_PRIMARY": [0.95, 0.95, 0.95, 1.0]
+                    }
+                }),
+            )
+            .expect("apply blocking patch");
+        assert!(store.validate_current().unwrap().has_errors());
+
+        let backend = Arc::new(FakeOffscreenBackend::new(64, 64));
+        let service = ThemeVerifyVisualService::new(store, backend.clone());
+        let handler = service.async_handler();
+        let jm = JobManager::with_defaults();
+        let ctx = InvocationContext::new(InvocationActor::Agent, "req-l1-block");
+        let handle = jm
+            .submit(CAPABILITY_THEME_VERIFY_VISUAL, move |cancel, progress| {
+                handler(&ctx, json!({}), cancel, progress)
+            })
+            .expect("submit job");
+        let snap = jm
+            .wait_for_completion(&handle.job_id, Duration::from_secs(5))
+            .expect("wait job");
+        assert_eq!(snap.state, JobState::Failed);
+        let err = snap.error.expect("l1 error");
+        let details = invalid_input_details(&err);
+        assert_eq!(details["code"], ERR_CODE_THEME_VERIFY_L1_BLOCKED);
+        assert_eq!(backend.capture_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn theme_verify_visual_runs_golden_matrix_and_restores_preview_flags() {
+        let store = ThemeStore::safe_default(ThemeKind::Dark);
+        let backend = Arc::new(FakeOffscreenBackend::new(128, 64));
+        let service = ThemeVerifyVisualService::new(store, backend.clone());
+        let handler = service.async_handler();
+        let jm = JobManager::with_defaults();
+        let ctx = InvocationContext::new(InvocationActor::Agent, "req-golden");
+        let handle = jm
+            .submit(CAPABILITY_THEME_VERIFY_VISUAL, move |cancel, progress| {
+                handler(&ctx, json!({}), cancel, progress)
+            })
+            .expect("submit job");
+        let snap = jm
+            .wait_for_completion(&handle.job_id, Duration::from_secs(5))
+            .expect("wait job");
+        assert_eq!(snap.state, JobState::Succeeded);
+        let resp: ThemeVerifyVisualResponse =
+            serde_json::from_value(snap.result.expect("result")).expect("parse response");
+        assert!(resp.l1_passed);
+        assert_eq!(resp.backdrop_mode, ThemeVerifyBackdropMode::GoldenMatrix);
+        assert!(resp.force_instant_applied);
+        assert!(resp.force_active_appearance_applied);
+        assert_eq!(resp.frames.len(), 3);
+        assert_eq!(resp.frames[0].backdrop, "dark_solid");
+        assert_eq!(resp.frames[1].backdrop, "light_solid");
+        assert_eq!(resp.frames[2].backdrop, "high_noise");
+        for frame in &resp.frames {
+            assert!(frame.png_base64.as_ref().is_some_and(|s| !s.is_empty()));
+            assert_eq!(frame.stats.sha256.len(), 64);
+            assert!(frame.stats.non_zero_ratio > 0.99);
+        }
+        assert_ne!(resp.frames[0].stats.sha256, resp.frames[1].stats.sha256);
+        assert_eq!(
+            *backend.force_instant_log.lock().unwrap(),
+            vec![true, false]
+        );
+        assert_eq!(*backend.force_active_log.lock().unwrap(), vec![true, false]);
+    }
+
+    #[test]
+    fn theme_verify_visual_headless_returns_structured_unavailable() {
+        let store = ThemeStore::safe_default(ThemeKind::Dark);
+        let backend = Arc::new(HeadlessUnavailableVerifyBackend::default());
+        let service = ThemeVerifyVisualService::new(store, backend);
+        let handler = service.async_handler();
+        let jm = JobManager::with_defaults();
+        let ctx = InvocationContext::new(InvocationActor::Agent, "req-headless");
+        let handle = jm
+            .submit(CAPABILITY_THEME_VERIFY_VISUAL, move |cancel, progress| {
+                handler(&ctx, json!({}), cancel, progress)
+            })
+            .expect("submit job");
+        let snap = jm
+            .wait_for_completion(&handle.job_id, Duration::from_secs(5))
+            .expect("wait job");
+        assert_eq!(snap.state, JobState::Failed);
+        let err = snap.error.expect("err");
+        let details = invalid_input_details(&err);
+        assert_eq!(details["code"], ERR_CODE_THEME_VERIFY_HEADLESS_UNAVAILABLE);
+        assert_eq!(details["headless"], true);
+    }
+
+    #[test]
+    fn theme_verify_visual_live_desktop_and_cross_device_http_policy() {
+        let store = ThemeStore::safe_default(ThemeKind::Dark);
+        let live_backend = Arc::new(LiveWindowVerifyBackend::new(Arc::new(|_scope| {
+            Ok(ThemeVerifyCapturedFrame {
+                width: 1024,
+                height: 768,
+                rgba8: vec![0x77; 1024 * 768 * 4],
+            })
+        })));
+        let service =
+            ThemeVerifyVisualService::new(store, live_backend).with_cross_device_http(true);
+        let jm = JobManager::with_defaults();
+
+        let h_png_path = service.async_handler();
+        let ctx1 = InvocationContext::new(InvocationActor::Agent, "req-xdev-path");
+        let job1 = jm
+            .submit(CAPABILITY_THEME_VERIFY_VISUAL, move |cancel, progress| {
+                h_png_path(
+                    &ctx1,
+                    json!({ "output_format": "png_path", "output_dir": "/tmp/out" }),
+                    cancel,
+                    progress,
+                )
+            })
+            .expect("submit job1");
+        let snap1 = jm
+            .wait_for_completion(&job1.job_id, Duration::from_secs(5))
+            .expect("wait job1");
+        assert_eq!(snap1.state, JobState::Failed);
+        let err1 = snap1.error.expect("err1");
+        assert!(
+            err1.message()
+                .contains(ERR_CODE_PNG_PATH_DISABLED_CROSS_DEVICE)
+        );
+
+        let h_inline = service.async_handler();
+        let ctx2 = InvocationContext::new(InvocationActor::Agent, "req-xdev-inline");
+        let job2 = jm
+            .submit(CAPABILITY_THEME_VERIFY_VISUAL, move |cancel, progress| {
+                h_inline(
+                    &ctx2,
+                    json!({ "max_dim": 1024, "output_format": "inline_png" }),
+                    cancel,
+                    progress,
+                )
+            })
+            .expect("submit job2");
+        let snap2 = jm
+            .wait_for_completion(&job2.job_id, Duration::from_secs(5))
+            .expect("wait job2");
+        assert_eq!(snap2.state, JobState::Succeeded);
+        let resp: ThemeVerifyVisualResponse =
+            serde_json::from_value(snap2.result.expect("result")).expect("parse response");
+        assert_eq!(resp.backdrop_mode, ThemeVerifyBackdropMode::LiveDesktop);
+        assert_eq!(resp.effective_max_dim, RENDER_READBACK_INLINE_MAX_DIM);
+        assert_eq!(resp.frames.len(), 1);
+        assert_eq!(resp.frames[0].backdrop, "live_desktop");
+        assert!(resp.frames[0].width <= RENDER_READBACK_INLINE_MAX_DIM);
+        assert!(resp.frames[0].height <= RENDER_READBACK_INLINE_MAX_DIM);
+    }
 }

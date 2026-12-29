@@ -70,11 +70,19 @@ pub use protocol::{
     TEST_INJECTORS_DISABLED_CODE, TreeSnapshot, WaitConditionSpec, WindowSummary, WindowTarget,
     decode_base64, encode_base64,
 };
+pub use render_handlers::{
+    HeadlessUnavailableVerifyBackend, LiveWindowBoolHookFn, LiveWindowCaptureFn,
+    LiveWindowVerifyBackend, ThemeVerifyCapturedFrame, ThemeVerifyVisualBackend,
+    ThemeVerifyVisualService, execute_theme_verify_visual, register_theme_verify_visual_capability,
+    theme_verify_visual_capability_spec,
+};
 pub use render_protocol::{
-    ERR_CODE_CAPTURE_ABORTED_DEVICE_LOST, ERR_CODE_CAPTURE_ABORTED_RESIZE,
-    ERR_CODE_CAPTURE_EXPIRED, ERR_CODE_CAPTURE_TIMEOUT, ERR_CODE_CAPTURE_WINDOW_MISMATCH,
-    ERR_CODE_EVENT_NOT_FOUND, ERR_CODE_INCLUDE_DEVTOOLS_FORBIDDEN, ERR_CODE_PIXEL_OUT_OF_BOUNDS,
-    ERR_CODE_PNG_PATH_DISABLED_CROSS_DEVICE, ERR_CODE_WINDOW_NOT_RENDERABLE,
+    CAPABILITY_THEME_VERIFY_VISUAL, ERR_CODE_CAPTURE_ABORTED_DEVICE_LOST,
+    ERR_CODE_CAPTURE_ABORTED_RESIZE, ERR_CODE_CAPTURE_EXPIRED, ERR_CODE_CAPTURE_TIMEOUT,
+    ERR_CODE_CAPTURE_WINDOW_MISMATCH, ERR_CODE_EVENT_NOT_FOUND,
+    ERR_CODE_INCLUDE_DEVTOOLS_FORBIDDEN, ERR_CODE_PIXEL_OUT_OF_BOUNDS,
+    ERR_CODE_PNG_PATH_DISABLED_CROSS_DEVICE, ERR_CODE_THEME_VERIFY_HEADLESS_UNAVAILABLE,
+    ERR_CODE_THEME_VERIFY_L1_BLOCKED, ERR_CODE_WINDOW_NOT_RENDERABLE, GoldenBackdrop,
     RENDER_CAPTURE_SUMMARY_MAX_BYTES, RENDER_INSPECT_PRIMITIVES_MAX_LIMIT,
     RENDER_LIST_EVENTS_MAX_LIMIT, RENDER_PIXEL_HISTORY_MAX_ENTRIES, RENDER_READBACK_INLINE_MAX_DIM,
     RenderCaptureApiRequest, RenderCaptureEntryDto, RenderCaptureModeTarget,
@@ -86,7 +94,10 @@ pub use render_protocol::{
     RenderPixelHistoryEntryDto, RenderPixelHistoryRequest, RenderPixelHistoryResponse,
     RenderPrimitiveDto, RenderPrimitivePageDto, RenderReadbackFormat, RenderReadbackStatsDto,
     RenderReadbackTargetRequest, RenderReadbackTargetResponse, RenderRtSnapshotDto,
-    RenderSetDiagnosticModeRequest, RenderSetDiagnosticModeResponse,
+    RenderSetDiagnosticModeRequest, RenderSetDiagnosticModeResponse, THEME_VERIFY_DEFAULT_MAX_DIM,
+    THEME_VERIFY_MAX_DIM_LIMIT, ThemeVerifyBackdropMode, ThemeVerifyFrameDto,
+    ThemeVerifyFrameStatsDto, ThemeVerifyOutputFormat, ThemeVerifyScope, ThemeVerifyVisualRequest,
+    ThemeVerifyVisualResponse, downsample_rgba8_to_limit,
 };
 pub use server::{
     AsyncCapabilityHandler, DesktopScreenshotCallback, GatewayExtensionCallback, is_origin_allowed,
@@ -625,6 +636,15 @@ impl ControlPlaneGateway {
         self.state
             .cross_device_http
             .store(enabled, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn is_cross_device_http(&self) -> bool {
+        self.state.cross_device_http.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn gateway_state(&self) -> Arc<GatewayState> {
+        Arc::clone(&self.state)
     }
 
     pub fn bind_undocked_devtools_host(&self, devtools_window_id: u64, host_window_id: u64) {
