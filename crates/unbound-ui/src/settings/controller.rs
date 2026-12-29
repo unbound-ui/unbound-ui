@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::fmt;
+use std::io;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -12,9 +13,11 @@ use unbound_settings_core::{
     StoreError, SubscriptionFilter, SubscriptionId,
 };
 
-use unbound_app::AppContext;
 use unbound_app::theme_editor_window::{
     ThemeEditorBridge, ThemeEditorHostUpdate, apply_resolved_theme_to_context,
+};
+use unbound_app::{
+    AppContext, ThemeLoadOutcome, ThemeLoadStatus, ThemePersistenceBridge, ThemePersistenceError,
 };
 use unbound_math::Color;
 use unbound_settings::{
@@ -23,14 +26,14 @@ use unbound_settings::{
     SystemIntegrationBridge, apply_event, apply_settings_to_context,
 };
 use unbound_theme::{
-    AccessibilityContext, FloatingTintPreset, ThemeDirtyFlags, ThemeFile, ThemeMeta,
-    ThemeResolveContext, ThemeSet, resolve_theme_file,
+    AccessibilityContext, FloatingTintPreset, ThemeDirtyFlags, ThemeFile, ThemeKind, ThemeMeta,
+    ThemeResolveContext, ThemeSet, ThemeStore, resolve_theme_file,
 };
 
 use crate::desktop::WakeHandle;
 use crate::settings::persistence::{
-    FileSettingsPersistence, FloatingThemeLoadResult, FloatingThemePersistence, PersistenceError,
-    PersistenceLoadResult, PersistenceWriteReport, SettingsPersistenceBackend, SettingsSnapshot,
+    FileSettingsPersistence, PersistenceError, PersistenceLoadResult, PersistenceWriteReport,
+    SettingsPersistenceBackend, SettingsSnapshot,
 };
 
 pub const DEFAULT_DISCRETE_DEBOUNCE_MS: u64 = 150;
@@ -142,9 +145,9 @@ pub struct SettingsController {
     mcp_bridge: Option<Arc<dyn McpSettingsBridge>>,
     system_integration_bridge: Option<Arc<dyn SystemIntegrationBridge>>,
     theme_editor_bridge: Option<ThemeEditorBridge>,
-    floating_theme_persistence: Option<Arc<FloatingThemePersistence>>,
+    theme_store: ThemeStore,
+    theme_persistence: Option<Arc<Mutex<ThemePersistenceBridge>>>,
     committed_floating_theme: ThemeFile,
-    committed_floating_theme_rev: u64,
     bridge_revisions: [u64; 4],
     on_soft_restart: Option<SoftRestartHandler>,
     config: DebounceConfig,
@@ -212,9 +215,9 @@ impl SettingsController {
             mcp_bridge: None,
             system_integration_bridge: None,
             theme_editor_bridge: None,
-            floating_theme_persistence: None,
+            theme_store: ThemeStore::safe_default(ThemeKind::Dark),
+            theme_persistence: None,
             committed_floating_theme: ThemeFile::new(ThemeMeta::new("default", "Default")),
-            committed_floating_theme_rev: 0,
             bridge_revisions: [0; 4],
             on_soft_restart: None,
             config,
@@ -418,19 +421,25 @@ impl SettingsController {
         }
     }
 
-    pub fn with_floating_theme_persistence(
+    #[must_use]
+    pub fn theme_store(&self) -> &ThemeStore {
+        &self.theme_store
+    }
+
+    #[must_use]
+    pub fn with_theme_persistence(
         mut self,
-        persistence: Arc<FloatingThemePersistence>,
+        persistence: Arc<Mutex<ThemePersistenceBridge>>,
     ) -> Self {
-        self.set_floating_theme_persistence(Some(persistence));
+        self.set_theme_persistence(Some(persistence));
         self
     }
 
-    pub fn set_floating_theme_persistence(
+    pub fn set_theme_persistence(
         &mut self,
-        persistence: Option<Arc<FloatingThemePersistence>>,
+        persistence: Option<Arc<Mutex<ThemePersistenceBridge>>>,
     ) {
-        self.floating_theme_persistence = persistence;
+        self.theme_persistence = persistence;
     }
 
     pub fn with_theme_editor_bridge(mut self, bridge: ThemeEditorBridge) -> Self {
@@ -460,33 +469,46 @@ impl SettingsController {
             || !self.committed_floating_theme.palette_overrides.is_empty()
     }
 
-    pub fn load_floating_theme_from_persistence(
+    pub fn load_theme_from_persistence(
         &mut self,
         base: &ThemeSet,
         resolve_ctx: ThemeResolveContext,
-    ) -> Result<FloatingThemeLoadResult, PersistenceError> {
-        let Some(persistence) = self.floating_theme_persistence.as_ref() else {
-            return Err(PersistenceError::Codec(
-                "floating_theme_persistence_unavailable".to_owned(),
-            ));
+    ) -> Result<ThemeLoadOutcome, ThemePersistenceError> {
+        let Some(persistence) = self.theme_persistence.as_ref() else {
+            return Err(ThemePersistenceError::Io(io::Error::new(
+                io::ErrorKind::NotFound,
+                "theme_persistence_unavailable",
+            )));
         };
-        let loaded = persistence.load(base, resolve_ctx)?;
-        self.committed_floating_theme = loaded.theme_file.clone();
-        self.view_state.floating_theme_preset = loaded
-            .theme_file
+        let _ = self.theme_store.set_resolve_context(resolve_ctx);
+        let outcome = {
+            let mut guard = persistence
+                .lock()
+                .map_err(|_| io::Error::other("theme_persistence_lock_poisoned"))?;
+            guard.load_into_store(&self.theme_store)
+        };
+        let loaded_file = if outcome.status == ThemeLoadStatus::Loaded {
+            self.theme_store
+                .current_file()
+                .unwrap_or_else(|_| ThemeFile::new(ThemeMeta::new("default", "Default")))
+        } else {
+            ThemeFile::new(ThemeMeta::new("default", "Default"))
+        };
+        self.committed_floating_theme = loaded_file.clone();
+        self.view_state.floating_theme_preset = loaded_file
             .overlays
             .tint_preset
-            .or(loaded.theme_file.intents.tint_preset)
+            .or(loaded_file.intents.tint_preset)
             .unwrap_or_default();
         if let Some(bridge) = self.theme_editor_bridge.as_ref() {
-            let (resolved, _) = resolve_theme_file(&loaded.theme_file, base, resolve_ctx);
+            let (resolved, _) = resolve_theme_file(&loaded_file, base, resolve_ctx);
             bridge.publish_host_update(ThemeEditorHostUpdate {
                 resolved,
                 dirty_flags: ThemeDirtyFlags::ALL,
-                committed_file: Some(loaded.theme_file.clone()),
+                committed_file: Some(loaded_file),
             });
         }
-        Ok(loaded)
+        Ok(outcome)
     }
 
     pub fn apply_committed_floating_theme_to_context(&self, ctx: &mut AppContext) -> bool {
@@ -790,11 +812,11 @@ impl SettingsController {
                 next_file.intents.tint_preset = Some(*preset);
                 next_file.overlays.tint_preset = Some(*preset);
                 self.committed_floating_theme = next_file.clone();
-                self.committed_floating_theme_rev =
-                    self.committed_floating_theme_rev.saturating_add(1);
-                if let Some(persistence) = &self.floating_theme_persistence {
-                    let _ =
-                        persistence.save_theme_file(&next_file, self.committed_floating_theme_rev);
+                let _ = self.theme_store.replace_file(next_file.clone(), None);
+                if let Some(persistence) = &self.theme_persistence
+                    && let Ok(mut guard) = persistence.lock()
+                {
+                    let _ = guard.save_now(&self.theme_store);
                 }
                 if let Some(bridge) = &self.theme_editor_bridge {
                     let env = bridge.host_env();
@@ -811,24 +833,24 @@ impl SettingsController {
             }
             SettingsEvent::FloatingThemeCommitted(file) => {
                 self.committed_floating_theme = (**file).clone();
-                self.committed_floating_theme_rev =
-                    self.committed_floating_theme_rev.saturating_add(1);
-                if let Some(persistence) = &self.floating_theme_persistence {
-                    let _ = persistence
-                        .save_theme_file(file.as_ref(), self.committed_floating_theme_rev);
+                let _ = self.theme_store.replace_file((**file).clone(), None);
+                if let Some(persistence) = &self.theme_persistence
+                    && let Ok(mut guard) = persistence.lock()
+                {
+                    let _ = guard.save_now(&self.theme_store);
                 }
             }
             SettingsEvent::ResetRequested(None | Some(BuiltinSettingsModule::Appearance)) => {
                 self.view_state.floating_theme_preset = FloatingTintPreset::default();
                 self.committed_floating_theme =
                     ThemeFile::new(ThemeMeta::new("default", "Default"));
-                self.committed_floating_theme_rev =
-                    self.committed_floating_theme_rev.saturating_add(1);
-                if let Some(persistence) = &self.floating_theme_persistence {
-                    let _ = persistence.save_theme_file(
-                        &self.committed_floating_theme,
-                        self.committed_floating_theme_rev,
-                    );
+                let _ = self
+                    .theme_store
+                    .replace_file(self.committed_floating_theme.clone(), None);
+                if let Some(persistence) = &self.theme_persistence
+                    && let Ok(mut guard) = persistence.lock()
+                {
+                    let _ = guard.save_now(&self.theme_store);
                 }
             }
             SettingsEvent::SoftRestartRequested => {
@@ -1247,12 +1269,13 @@ mod tests {
 
     #[test]
     fn floating_theme_preset_and_editor_bridge_persist_and_reload() {
+        use std::sync::Mutex;
         use std::sync::atomic::{AtomicU64, Ordering};
 
-        use unbound_app::AppContext;
         use unbound_app::theme_editor_window::{
             ThemeEditorBridge, ThemeEditorHostEnv, ThemeEditorHostUpdate,
         };
+        use unbound_app::{AppContext, ThemeLoadStatus, ThemePersistenceBridge};
         use unbound_math::Vec2;
         use unbound_settings::SettingsEvent;
         use unbound_theme::{
@@ -1261,7 +1284,6 @@ mod tests {
         };
 
         use crate::settings::controller::WriteUrgency;
-        use crate::settings::persistence::{FloatingThemeLoadStatus, FloatingThemePersistence};
 
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let id = SEQ.fetch_add(1, Ordering::Relaxed);
@@ -1270,7 +1292,9 @@ mod tests {
             std::process::id()
         ));
         let path = dir.join("floating_theme.json");
-        let persistence = Arc::new(FloatingThemePersistence::new(&path));
+        let persistence = Arc::new(Mutex::new(ThemePersistenceBridge::with_default_debounce(
+            &path,
+        )));
         let bridge = ThemeEditorBridge::new(
             ThemeFile::new(ThemeMeta::new("default", "Default")),
             ThemeEditorHostEnv {
@@ -1284,7 +1308,7 @@ mod tests {
             SettingsStore::new(),
             Arc::new(InMemorySettingsPersistence::new()),
         )
-        .with_floating_theme_persistence(Arc::clone(&persistence))
+        .with_theme_persistence(Arc::clone(&persistence))
         .with_theme_editor_bridge(bridge.clone());
 
         controller.handle_settings_event(
@@ -1334,11 +1358,11 @@ mod tests {
             SettingsStore::new(),
             Arc::new(InMemorySettingsPersistence::new()),
         )
-        .with_floating_theme_persistence(persistence);
+        .with_theme_persistence(persistence);
         let loaded = restarted
-            .load_floating_theme_from_persistence(&ThemeSet::default_set(), resolve_ctx)
+            .load_theme_from_persistence(&ThemeSet::default_set(), resolve_ctx)
             .expect("reload committed theme after restart");
-        assert_eq!(loaded.status, FloatingThemeLoadStatus::Loaded);
+        assert_eq!(loaded.status, ThemeLoadStatus::Loaded);
         assert_eq!(
             restarted.view_state().floating_theme_preset,
             FloatingTintPreset::WarmPaper

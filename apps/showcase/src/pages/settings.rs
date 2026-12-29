@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 use unbound_abi::{Align, Dim, Edges, Justify, Position, RawNodeDesc};
@@ -29,9 +29,9 @@ use unbound_theme::{
     ThemeResolveContext, ThemeSet, Token, typography,
 };
 use unbound_ui::settings::{
-    FloatingThemePersistence, InMemoryDiagnosticsBridge, InMemoryMcpSettingsBridge,
-    InMemorySettingsPersistence, InMemoryShortcutsBridge, InMemorySystemIntegrationBridge,
-    SettingsController, WriteUrgency,
+    InMemoryDiagnosticsBridge, InMemoryMcpSettingsBridge, InMemorySettingsPersistence,
+    InMemoryShortcutsBridge, InMemorySystemIntegrationBridge, SettingsController,
+    ThemePersistenceBridge, WriteUrgency,
 };
 use unbound_updater_ui::{BridgeEventOutcome, BridgeHostAction};
 use unbound_widgets::{ButtonDesc, ButtonSize, ButtonVariant, SwitchDesc};
@@ -637,14 +637,16 @@ pub fn init_showcase_floating_theme(
     initial_theme: ThemeKind,
     transparency_enabled: bool,
 ) -> ThemeEditorBridge {
-    let persistence = Arc::new(FloatingThemePersistence::new(path));
-    controller.set_floating_theme_persistence(Some(persistence));
+    let persistence = Arc::new(Mutex::new(ThemePersistenceBridge::with_default_debounce(
+        path,
+    )));
+    controller.set_theme_persistence(Some(persistence));
     let resolve_ctx = ThemeResolveContext::new(
         AccessibilityContext::new(initial_theme, transparency_enabled),
         CornerContext::default(),
         1.0,
     );
-    let _ = controller.load_floating_theme_from_persistence(&ThemeSet::default_set(), resolve_ctx);
+    let _ = controller.load_theme_from_persistence(&ThemeSet::default_set(), resolve_ctx);
     let bridge = ThemeEditorBridge::new(
         controller.committed_floating_theme().clone(),
         ThemeEditorHostEnv {

@@ -1840,22 +1840,23 @@ fn run_gallery(options: GalleryOptions) {
                 ThemeKind::Light
             }
         });
-    let floating_theme_persistence = Arc::new(unbound_ui::settings::FloatingThemePersistence::new(
-        &floating_theme_path,
+    let theme_persistence = Arc::new(std::sync::Mutex::new(
+        unbound_ui::settings::ThemePersistenceBridge::with_default_debounce(&floating_theme_path),
     ));
-    let initial_floating_theme_file = floating_theme_persistence
-        .load(
-            &ThemeSet::default_set(),
-            unbound_theme::ThemeResolveContext::new(
-                unbound_theme::AccessibilityContext::new(initial_host_theme, true),
-                unbound_theme::CornerContext::default(),
-                1.0,
-            ),
-        )
-        .map(|res| res.theme_file)
-        .unwrap_or_else(|_| {
-            unbound_theme::ThemeFile::new(unbound_theme::ThemeMeta::new("default", "Default"))
+    let initial_floating_theme_file = {
+        let initial_store = unbound_theme::ThemeStore::safe_default(initial_host_theme);
+        let loaded_ok = theme_persistence.lock().ok().is_some_and(|mut guard| {
+            guard.load_into_store(&initial_store).status
+                == unbound_ui::settings::ThemeLoadStatus::Loaded
         });
+        if loaded_ok {
+            initial_store.current_file().unwrap_or_else(|_| {
+                unbound_theme::ThemeFile::new(unbound_theme::ThemeMeta::new("default", "Default"))
+            })
+        } else {
+            unbound_theme::ThemeFile::new(unbound_theme::ThemeMeta::new("default", "Default"))
+        }
+    };
     let theme_editor_bridge = unbound_app::theme_editor_window::ThemeEditorBridge::new(
         initial_floating_theme_file,
         unbound_app::theme_editor_window::ThemeEditorHostEnv {
@@ -1896,7 +1897,7 @@ fn run_gallery(options: GalleryOptions) {
 
     let mut primary_created = false;
     let factory_hub = Arc::clone(&hub);
-    let factory_persistence = Arc::clone(&floating_theme_persistence);
+    let factory_persistence = Arc::clone(&theme_persistence);
     let factory_bridge = theme_editor_bridge.clone();
     let window_factory = move |_id: unbound_platform::WindowId, _cfg: &WindowConfig| {
         if !primary_created {
@@ -1904,18 +1905,15 @@ fn run_gallery(options: GalleryOptions) {
             let mut app = GalleryRuntime::new();
             app.state
                 .settings_controller
-                .set_floating_theme_persistence(Some(Arc::clone(&factory_persistence)));
-            let _ = app
-                .state
-                .settings_controller
-                .load_floating_theme_from_persistence(
-                    &ThemeSet::default_set(),
-                    unbound_theme::ThemeResolveContext::new(
-                        unbound_theme::AccessibilityContext::new(initial_host_theme, true),
-                        unbound_theme::CornerContext::default(),
-                        1.0,
-                    ),
-                );
+                .set_theme_persistence(Some(Arc::clone(&factory_persistence)));
+            let _ = app.state.settings_controller.load_theme_from_persistence(
+                &ThemeSet::default_set(),
+                unbound_theme::ThemeResolveContext::new(
+                    unbound_theme::AccessibilityContext::new(initial_host_theme, true),
+                    unbound_theme::CornerContext::default(),
+                    1.0,
+                ),
+            );
             app.state
                 .settings_controller
                 .set_theme_editor_bridge(Some(factory_bridge.clone()));
