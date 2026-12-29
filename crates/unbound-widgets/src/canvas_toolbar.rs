@@ -318,7 +318,6 @@ impl CanvasToolbarDesc {
             .with_node(node)
             .with_radius(radius)
             .with_elevation(OverlayElevationTier::Island)
-            .with_border_width(1.0)
             .with_floating_spec(self.floating_surface);
         if self.backdrop_blur <= 0.0 {
             chrome = chrome.with_override(SurfaceOverride::Style(SurfaceStyle::Solid));
@@ -405,7 +404,10 @@ pub fn emit_canvas_toolbar_with_defaults(
     let btn_radius = desc.metrics.cluster_radius;
     let pad_x = desc.metrics.bar_pad;
     let rect = desc.rect();
-    let chrome = desc.build_surface_chrome(node, rect, desc.z, bar_radius);
+    let mut chrome = desc.build_surface_chrome(node, rect, desc.z, bar_radius);
+    if let Some(border_width) = resolved_patch.border_width {
+        chrome = chrome.with_border_width(border_width);
+    }
     let mut primitives: Vec<GpuPrimitiveInstance> = Vec::with_capacity(CanvasTool::ALL.len() + 2);
 
     let zoom_r = desc.zoom_rect();
@@ -476,14 +478,32 @@ pub fn emit_canvas_toolbar_with_defaults(
     }
 
     let mut payloads = Vec::new();
-    let visible_glyphs: Vec<GlyphQuad> = glyphs
+    let active_rect = desc.tool_rect(state.active);
+    let active_visible = active_rect.origin.x >= rect.origin.x
+        && active_rect.max().x <= tool_right_limit;
+    let mut active_glyphs = Vec::new();
+    let mut regular_glyphs = Vec::new();
+    for glyph in glyphs
         .iter()
         .copied()
         .filter(|q| q.rect.origin.x >= rect.origin.x && q.rect.max().x <= rect.max().x)
-        .collect();
+    {
+        if active_visible && active_rect.contains_point(glyph.rect.center()) {
+            active_glyphs.push(glyph);
+        } else {
+            regular_glyphs.push(glyph);
+        }
+    }
     crate::primitive::glyphs(
-        &visible_glyphs,
-        Token::HUD_TEXT,
+        &regular_glyphs,
+        Token::TEXT_PRIMARY,
+        desc.z + 2,
+        &mut primitives,
+        &mut payloads,
+    );
+    crate::primitive::glyphs(
+        &active_glyphs,
+        active_tokens.text_token,
         desc.z + 2,
         &mut primitives,
         &mut payloads,
@@ -892,5 +912,97 @@ mod tests {
             emitted.output.primitives.len(),
             other_emitted.output.primitives.len()
         );
+    }
+
+    #[test]
+    fn canvas_toolbar_preserves_recipe_border_width_and_uses_active_style_glyph_tokens() {
+        use crate::SceneCollector;
+        use crate::surface_chrome::SurfaceContext;
+        use unbound_gpu::data::PrimType;
+        use unbound_theme::{FloatingTintPreset, ThemeKind};
+
+        let mut recipe = FloatingTintPreset::Obsidian.recipe(ThemeKind::Dark);
+        recipe.border_width = 2.0;
+        let base_desc = desc().with_floating_recipe(FloatingTintPreset::Obsidian, recipe);
+        let mut state = CanvasToolbarState::new(1.0);
+        state.set_tool(CanvasTool::Pen);
+
+        let pen_rect = base_desc.tool_rect(CanvasTool::Pen);
+        let select_rect = base_desc.tool_rect(CanvasTool::Select);
+        let zoom_rect = base_desc.zoom_rect();
+        let make_glyph = |r: Rect| GlyphQuad {
+            rect: Rect::new(r.center().x - 4.0, r.center().y - 4.0, 8.0, 8.0),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            layer: 0,
+            color: false,
+            msdf: false,
+            phase: 0,
+        };
+        let test_glyphs = [
+            make_glyph(select_rect),
+            make_glyph(pen_rect),
+            make_glyph(zoom_rect),
+        ];
+
+        for style in TabActiveStyle::ALL {
+            let styled_desc = base_desc.with_active_style(style);
+            let emitted =
+                emit_canvas_toolbar(6, &styled_desc, &state, &test_glyphs, ControlState::default());
+
+            assert_eq!(emitted.output.surfaces[0].border_width_override, None);
+
+            let mut collector = SceneCollector::default();
+            collector.set_surface_context(SurfaceContext {
+                theme: ThemeKind::Dark,
+                style: SurfaceStyle::Acrylic,
+                system_transparency_enabled: true,
+                supports_backdrop: true,
+                ..SurfaceContext::default()
+            });
+            collector.push(6, emitted.output);
+
+            let surface_bg = collector
+                .primitives
+                .iter()
+                .find(|p| {
+                    p.prim_type() == PrimType::RoundedRect
+                        && (p.size[0] - styled_desc.rect().width()).abs() < 0.1
+                        && (p.size[1] - styled_desc.rect().height()).abs() < 0.1
+                })
+                .expect("canvas toolbar surface background");
+            assert!((surface_bg.border_width() - 2.0).abs() < 0.05);
+
+            let glyph_prims: Vec<_> = collector
+                .primitives
+                .iter()
+                .filter(|p| p.prim_type() == PrimType::Glyph)
+                .collect();
+            assert_eq!(glyph_prims.len(), 3);
+            assert!(
+                glyph_prims
+                    .iter()
+                    .all(|p| p.fill_token_or_uv != u32::from(Token::HUD_TEXT.raw()))
+            );
+
+            let active_glyph = glyph_prims
+                .iter()
+                .find(|p| (p.local_pos[0] - (pen_rect.center().x - 4.0)).abs() < 0.1)
+                .expect("active tool glyph");
+            assert_eq!(
+                active_glyph.fill_token_or_uv,
+                u32::from(style.tokens().text_token.raw())
+            );
+
+            for inactive_rect in [select_rect, zoom_rect] {
+                let inactive_glyph = glyph_prims
+                    .iter()
+                    .find(|p| (p.local_pos[0] - (inactive_rect.center().x - 4.0)).abs() < 0.1)
+                    .expect("inactive glyph");
+                assert_eq!(
+                    inactive_glyph.fill_token_or_uv,
+                    u32::from(Token::TEXT_PRIMARY.raw())
+                );
+            }
+        }
     }
 }

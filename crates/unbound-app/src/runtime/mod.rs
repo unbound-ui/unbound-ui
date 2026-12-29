@@ -7493,6 +7493,13 @@ impl<A: Application> AppRuntime<A> {
                 spinner_phase: self.spinner_phase,
                 active_drag_kind: self.global_drag_state.kind,
                 drag_generation: self.global_drag_state.generation,
+                has_resolved_theme: self.ctx.resolved_theme().is_some(),
+                floating_metrics: self.ctx.floating_metrics(),
+                floating_surface: self.ctx.floating_surface(),
+                tab_active_style: self.ctx.tab_active_style(),
+                canvas_toolbar_style: self
+                    .ctx
+                    .widget_style(unbound_widgets::WidgetStyleKind::CanvasToolbar),
             };
             self.glyph_cache.begin_frame(self.frame_count);
             let mut declared_overlays = FxHashSet::default();

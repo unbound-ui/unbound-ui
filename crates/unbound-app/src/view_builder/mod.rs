@@ -130,6 +130,11 @@ pub struct ViewContext {
     pub spinner_phase: f32,
     pub active_drag_kind: ActiveDragKind,
     pub drag_generation: u64,
+    pub has_resolved_theme: bool,
+    pub floating_metrics: unbound_theme::FloatingMetrics,
+    pub floating_surface: unbound_theme::ResolvedFloatingSurface,
+    pub tab_active_style: unbound_theme::TabActiveStyle,
+    pub canvas_toolbar_style: unbound_widgets::StylePatch,
 }
 
 impl ViewContext {
