@@ -1554,7 +1554,6 @@ fn address_bar_focused_two_stage_escape_controlled_and_uncontrolled_and_modal_pr
     const MODAL_KEY: u64 = 0x9449_0003;
 
     struct TwoStageBarApp {
-        bar_state: AddressBarState,
         show_strong_modal: bool,
         dismissed: Vec<u64>,
     }
@@ -1584,7 +1583,7 @@ fn address_bar_focused_two_stage_escape_controlled_and_uncontrolled_and_modal_pr
                     vec!["Root".into(), "Projects".into()],
                 )
                 .with_history_paths(vec!["/Root/Projects".into(), "/Root/Docs".into()]);
-                col.address_bar(BAR_KEY, desc, &self.bar_state);
+                col.add(BAR_KEY, desc);
                 if self.show_strong_modal {
                     let modal = OverlayEntry::modal(
                         MODAL_KEY,
@@ -1598,31 +1597,40 @@ fn address_bar_focused_two_stage_escape_controlled_and_uncontrolled_and_modal_pr
         }
     }
 
-    let mut bar_state = AddressBarState::new();
-    bar_state.editing = true;
-    bar_state.dropdown_open = true;
-    bar_state.edit_buffer = "/Root/Draft".to_owned();
     let mut rt = AppRuntime::new(
         TwoStageBarApp {
-            bar_state,
             show_strong_modal: false,
             dismissed: Vec::new(),
         },
         Vec2::new(640.0, 420.0),
     );
     let _ = rt.frame(0.0);
-
-    let dropdown_key = address_bar_dropdown_overlay_key(BAR_KEY);
-    assert!(rt.overlays().stack().contains(dropdown_key));
+    {
+        let mut store = rt.context().state_store_mut();
+        let st = store.entry::<AddressBarState>(BAR_KEY);
+        st.begin_edit("/Root/Projects");
+        let desc = AddressBarDesc::new(
+            Rect::new(8.0, 8.0, 624.0, 32.0),
+            vec!["Root".into(), "Projects".into()],
+        )
+        .with_history_paths(vec!["/Root/Projects".into(), "/Root/Docs".into()]);
+        let _ = st.handle_text_event(&desc, &TextInputEvent::Insert("/Root/Draft".into()));
+    }
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    {
+        let store = rt.state_store();
+        let st = store
+            .get::<AddressBarState>(BAR_KEY)
+            .expect("AddressBarState must be mounted");
+        assert!(st.editing);
+        assert!(st.dropdown_open);
+    }
     rt.focus_node(Some(BAR_KEY));
 
     let (_, consumed1) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     assert!(consumed1);
-    assert!(
-        !rt.overlays().stack().contains(dropdown_key),
-        "first Escape must remove AddressBar dropdown overlay from OverlayManager"
-    );
     {
         let mut store = rt.context().state_store_mut();
         let st = store
@@ -1642,15 +1650,28 @@ fn address_bar_focused_two_stage_escape_controlled_and_uncontrolled_and_modal_pr
         );
     }
 
-    let (_, consumed2) =
-        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
-    assert!(consumed2);
+    let dirty2 = rt.dispatch(AppEvent::Key {
+        key: AppKey::Escape,
+        pressed: true,
+        modifiers: Modifiers::default(),
+    });
+    assert!(dirty2.contains(DirtyFlags::ALL));
+    assert_eq!(
+        rt.context().focused_raw(),
+        None,
+        "second Escape on uncontrolled AddressBar must blur focus"
+    );
     {
         let mut store = rt.context().state_store_mut();
         let st = store
             .get_mut::<AddressBarState>(BAR_KEY)
             .expect("AddressBarState must be mounted");
         assert!(!st.editing, "second Escape must exit editing mode");
+        assert_eq!(
+            st.edit_buffer.as_str(),
+            "/Root/Projects",
+            "second Escape must restore origin path from begin_edit"
+        );
         let events = st.drain_events();
         assert!(
             events.contains(&AddressBarEvent::EditCancelled),
@@ -1658,8 +1679,13 @@ fn address_bar_focused_two_stage_escape_controlled_and_uncontrolled_and_modal_pr
         );
     }
 
-    rt.application_mut().bar_state.editing = true;
-    rt.application_mut().bar_state.dropdown_open = true;
+    {
+        let mut store = rt.context().state_store_mut();
+        let st = store
+            .get_mut::<AddressBarState>(BAR_KEY)
+            .expect("AddressBarState must be mounted");
+        st.begin_edit("/Root/Projects");
+    }
     rt.application_mut().show_strong_modal = true;
     rt.invalidate();
     let _ = rt.frame(0.032);
@@ -1728,5 +1754,427 @@ fn address_bar_unfocused_escape_closes_uncontrolled_widget_state_store_dropdown(
     assert!(
         !st.dropdown_open,
         "unfocused Escape fallback must close AddressBarState.dropdown_open in WidgetStateStore"
+    );
+}
+
+#[test]
+fn controlled_address_bar_escape_without_dropdown_cancels_edit_restores_path_and_blurs() {
+    use unbound_widgets::AddressBarEvent;
+
+    const ROOT_KEY: u64 = 0x944B_0001;
+    const BAR_KEY: u64 = 0x944B_0002;
+
+    struct ControlledNoDropdownApp {
+        bar_state: AddressBarState,
+        escape_received: usize,
+    }
+
+    impl ControlledNoDropdownApp {
+        fn bar_desc() -> AddressBarDesc {
+            AddressBarDesc::new(
+                Rect::new(8.0, 8.0, 624.0, 32.0),
+                vec!["Root".into(), "Projects".into()],
+            )
+        }
+    }
+
+    impl Application for ControlledNoDropdownApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Key {
+                key: AppKey::Escape,
+                pressed: true,
+                ..
+            } = event
+                && self.bar_state.editing
+            {
+                self.escape_received += 1;
+                let desc = Self::bar_desc();
+                let _ = self
+                    .bar_state
+                    .handle_key(&desc, unbound_input::KeyChord::named("Escape"));
+                if !self.bar_state.editing {
+                    ctx.request_blur = true;
+                }
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let root_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(640.0))
+                .height(Dim::px(420.0));
+            ui.container(ROOT_KEY, root_desc, |col| {
+                col.address_bar(BAR_KEY, Self::bar_desc(), &self.bar_state);
+            });
+        }
+    }
+
+    let mut bar_state = AddressBarState::new();
+    bar_state.begin_edit("/Root/Projects");
+    let _ = bar_state.handle_text_event(
+        &ControlledNoDropdownApp::bar_desc(),
+        &TextInputEvent::Insert("/Root/Temporary".into()),
+    );
+    bar_state.close_dropdown();
+    let _ = bar_state.drain_events();
+
+    let mut rt = AppRuntime::new(
+        ControlledNoDropdownApp {
+            bar_state,
+            escape_received: 0,
+        },
+        Vec2::new(640.0, 420.0),
+    );
+    let _ = rt.frame(0.0);
+    rt.focus_node(Some(BAR_KEY));
+    assert_eq!(rt.context().focused_raw(), Some(BAR_KEY));
+
+    let _ = rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    let _ = rt.frame(0.016);
+
+    assert_eq!(rt.application().escape_received, 1);
+    assert!(!rt.application().bar_state.editing);
+    assert_eq!(
+        rt.application().bar_state.current_edit_text(),
+        "/Root/Projects"
+    );
+    assert_eq!(
+        rt.application().bar_state.edit_buffer.as_str(),
+        "/Root/Projects"
+    );
+    assert_eq!(rt.context().focused_raw(), None);
+    assert_eq!(
+        rt.application_mut().bar_state.drain_events(),
+        vec![AddressBarEvent::EditCancelled]
+    );
+}
+
+#[test]
+fn controlled_address_bar_escape_with_dropdown_two_stage_exit() {
+    use unbound_widgets::AddressBarEvent;
+
+    const ROOT_KEY: u64 = 0x944C_0001;
+    const BAR_KEY: u64 = 0x944C_0002;
+
+    struct ControlledTwoStageApp {
+        bar_state: AddressBarState,
+        dismissed: Vec<u64>,
+        escape_keys_seen: usize,
+    }
+
+    impl ControlledTwoStageApp {
+        fn bar_desc() -> AddressBarDesc {
+            AddressBarDesc::new(
+                Rect::new(8.0, 8.0, 624.0, 32.0),
+                vec!["Root".into(), "Projects".into()],
+            )
+            .with_history_paths(vec!["/Root/Projects".into(), "/Root/Docs".into()])
+        }
+    }
+
+    impl Application for ControlledTwoStageApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::OverlayDismissed { node }
+                    if node == address_bar_dropdown_overlay_key(BAR_KEY) =>
+                {
+                    self.dismissed.push(node);
+                    let _ = self.bar_state.close_dropdown();
+                    EventOutcome::new(DirtyFlags::ALL)
+                }
+                AppEvent::Key {
+                    key: AppKey::Escape,
+                    pressed: true,
+                    ..
+                } if self.bar_state.editing => {
+                    self.escape_keys_seen += 1;
+                    self.bar_state.cancel_edit();
+                    ctx.request_blur = true;
+                    EventOutcome::new(DirtyFlags::ALL)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let root_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(640.0))
+                .height(Dim::px(420.0));
+            ui.container(ROOT_KEY, root_desc, |col| {
+                col.address_bar(BAR_KEY, Self::bar_desc(), &self.bar_state);
+            });
+        }
+    }
+
+    let mut bar_state = AddressBarState::new();
+    bar_state.begin_edit("/Root/Projects");
+    let _ = bar_state.handle_text_event(
+        &ControlledTwoStageApp::bar_desc(),
+        &TextInputEvent::Insert("/Root/Draft".into()),
+    );
+    let _ = bar_state.drain_events();
+
+    let mut rt = AppRuntime::new(
+        ControlledTwoStageApp {
+            bar_state,
+            dismissed: Vec::new(),
+            escape_keys_seen: 0,
+        },
+        Vec2::new(640.0, 420.0),
+    );
+    let _ = rt.frame(0.0);
+    let dropdown_key = address_bar_dropdown_overlay_key(BAR_KEY);
+    assert!(rt.overlays().stack().contains(dropdown_key));
+    rt.focus_node(Some(BAR_KEY));
+
+    let (_, consumed1) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    assert!(consumed1);
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.application().dismissed, vec![dropdown_key]);
+    assert_eq!(rt.application().escape_keys_seen, 0);
+    assert!(!rt.application().bar_state.dropdown_open);
+    assert!(rt.application().bar_state.editing);
+    assert_eq!(
+        rt.application().bar_state.current_edit_text(),
+        "/Root/Draft"
+    );
+    assert_eq!(rt.context().focused_raw(), Some(BAR_KEY));
+
+    let _ = rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    let _ = rt.frame(0.032);
+    assert_eq!(rt.application().escape_keys_seen, 1);
+    assert!(!rt.application().bar_state.editing);
+    assert_eq!(
+        rt.application().bar_state.current_edit_text(),
+        "/Root/Projects"
+    );
+    assert_eq!(rt.context().focused_raw(), None);
+    assert!(
+        rt.application_mut()
+            .bar_state
+            .drain_events()
+            .contains(&AddressBarEvent::EditCancelled)
+    );
+}
+
+#[test]
+fn controlled_address_bar_outside_dismiss_exits_in_one_step() {
+    use unbound_widgets::AddressBarEvent;
+
+    const ROOT_KEY: u64 = 0x944D_0001;
+    const BAR_KEY: u64 = 0x944D_0002;
+
+    struct ControlledOutsideDismissApp {
+        bar_state: AddressBarState,
+    }
+
+    impl ControlledOutsideDismissApp {
+        fn bar_desc() -> AddressBarDesc {
+            AddressBarDesc::new(
+                Rect::new(8.0, 8.0, 624.0, 32.0),
+                vec!["Root".into(), "Projects".into()],
+            )
+            .with_history_paths(vec!["/Root/Projects".into(), "/Root/Docs".into()])
+        }
+    }
+
+    impl Application for ControlledOutsideDismissApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::OverlayDismissed { node }
+                    if node == BAR_KEY || node == address_bar_dropdown_overlay_key(BAR_KEY) =>
+                {
+                    self.bar_state.cancel_edit();
+                    ctx.request_blur = true;
+                    EventOutcome::new(DirtyFlags::ALL)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let root_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(640.0))
+                .height(Dim::px(420.0));
+            ui.container(ROOT_KEY, root_desc, |col| {
+                col.address_bar(BAR_KEY, Self::bar_desc(), &self.bar_state);
+            });
+        }
+    }
+
+    let mut bar_state = AddressBarState::new();
+    bar_state.begin_edit("/Root/Projects");
+    let _ = bar_state.handle_text_event(
+        &ControlledOutsideDismissApp::bar_desc(),
+        &TextInputEvent::Insert("/Root/Unsaved".into()),
+    );
+    let _ = bar_state.drain_events();
+
+    let mut rt = AppRuntime::new(
+        ControlledOutsideDismissApp { bar_state },
+        Vec2::new(640.0, 420.0),
+    );
+    let _ = rt.frame(0.0);
+    let dropdown_key = address_bar_dropdown_overlay_key(BAR_KEY);
+    assert!(rt.overlays().stack().contains(dropdown_key));
+    rt.focus_node(Some(BAR_KEY));
+
+    let _ = rt.pointer_down(Vec2::new(500.0, 380.0), PointerButton::Left);
+    let _ = rt.pointer_up(Vec2::new(500.0, 380.0), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    assert!(!rt.overlays().stack().contains(dropdown_key));
+    assert!(!rt.application().bar_state.dropdown_open);
+    assert!(!rt.application().bar_state.editing);
+    assert_eq!(
+        rt.application().bar_state.current_edit_text(),
+        "/Root/Projects"
+    );
+    assert_eq!(rt.context().focused_raw(), None);
+    assert!(
+        rt.application_mut()
+            .bar_state
+            .drain_events()
+            .contains(&AddressBarEvent::EditCancelled)
+    );
+}
+
+#[test]
+fn address_bar_editing_blocks_global_escape_shortcut_and_restores_after_exit() {
+    const ROOT_KEY: u64 = 0x944E_0001;
+    const BAR_KEY: u64 = 0x944E_0002;
+    const GLOBAL_KEY_CMD: &str = "test.address_bar.global_single_key";
+
+    struct ShortcutGateApp {
+        bar_state: AddressBarState,
+        global_escape_fires: usize,
+        global_command_fires: usize,
+    }
+
+    impl ShortcutGateApp {
+        fn bar_desc() -> AddressBarDesc {
+            AddressBarDesc::new(
+                Rect::new(8.0, 8.0, 624.0, 32.0),
+                vec!["Root".into(), "Projects".into()],
+            )
+        }
+    }
+
+    impl Application for ShortcutGateApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Command { id, .. } if id.as_str() == GLOBAL_KEY_CMD => {
+                    self.global_command_fires += 1;
+                    EventOutcome::new(DirtyFlags::PAINT)
+                }
+                AppEvent::Key {
+                    key: AppKey::Escape,
+                    pressed: true,
+                    ..
+                } => {
+                    if self.bar_state.editing {
+                        self.bar_state.cancel_edit();
+                        ctx.request_blur = true;
+                        EventOutcome::stopping(DirtyFlags::ALL)
+                    } else {
+                        self.global_escape_fires += 1;
+                        EventOutcome::new(DirtyFlags::PAINT)
+                    }
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let root_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(640.0))
+                .height(Dim::px(420.0));
+            ui.container(ROOT_KEY, root_desc, |col| {
+                col.address_bar(BAR_KEY, Self::bar_desc(), &self.bar_state);
+            });
+        }
+    }
+
+    let mut bar_state = AddressBarState::new();
+    bar_state.begin_edit("/Root/Projects");
+    bar_state.close_dropdown();
+
+    let mut rt = AppRuntime::new(
+        ShortcutGateApp {
+            bar_state,
+            global_escape_fires: 0,
+            global_command_fires: 0,
+        },
+        Vec2::new(640.0, 420.0),
+    );
+    rt.register_command(
+        unbound_input::CommandMeta::new(GLOBAL_KEY_CMD, "Global Key", "Test").with_default_binding(
+            unbound_input::DefaultBinding::press(unbound_input::InputChord::character('k')),
+        ),
+    );
+    let _ = rt.frame(0.0);
+    rt.focus_node(Some(BAR_KEY));
+
+    let _ = rt.key_with_repeat_consumed(AppKey::Character('k'), true, Modifiers::default(), false);
+    assert_eq!(
+        rt.application().global_command_fires,
+        0,
+        "single-key shortcut must not fire while AddressBar is editing"
+    );
+
+    let _ = rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    let _ = rt.key_with_repeat_consumed(AppKey::Escape, false, Modifiers::default(), false);
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.application().global_escape_fires,
+        0,
+        "global Escape action must not fire while AddressBar is editing"
+    );
+    assert!(!rt.application().bar_state.editing);
+    assert_eq!(rt.context().focused_raw(), None);
+
+    let _ = rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    let _ = rt.key_with_repeat_consumed(AppKey::Escape, false, Modifiers::default(), false);
+    let _ = rt.key_with_repeat_consumed(AppKey::Character('k'), true, Modifiers::default(), false);
+    let _ = rt.frame(0.032);
+    assert_eq!(
+        rt.application().global_escape_fires,
+        1,
+        "global Escape action must resume firing after AddressBar exits editing"
+    );
+    assert_eq!(
+        rt.application().global_command_fires,
+        1,
+        "global shortcut must resume firing after AddressBar exits editing"
     );
 }
