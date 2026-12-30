@@ -1544,7 +1544,7 @@ impl VerticalTabStripWidget {
 
             if !self.interaction_blocked {
                 hits.push(
-                    HitRegion::new(card_key, layer, u32::from(z + 2), rect)
+                    HitRegion::new(card_key, layer, u32::from(z + 2), raw_rect)
                         .with_cursor(CursorKind::Pointer),
                 );
                 focus_order.push(card_key);
@@ -1564,10 +1564,11 @@ impl VerticalTabStripWidget {
             ));
 
             if show_close_btn
-                && let Some(mut close_r) = layout.close_rects[idx]
-                && close_r.size.x > 1.0
-                && close_r.size.y > 1.0
+                && let Some(raw_close_r) = layout.close_rects[idx]
+                && raw_close_r.size.x > 1.0
+                && raw_close_r.size.y > 1.0
             {
+                let mut close_r = raw_close_r;
                 close_r.origin.y += dy;
                 let close_key = workspace_tab_close_node(self.group_key, item.slot_id);
                 emit_close_glyph(
@@ -1580,7 +1581,7 @@ impl VerticalTabStripWidget {
                 );
                 if !self.interaction_blocked {
                     hits.push(
-                        HitRegion::new(close_key, layer, u32::from(z + 4), close_r)
+                        HitRegion::new(close_key, layer, u32::from(z + 4), raw_close_r)
                             .with_cursor(CursorKind::Pointer),
                     );
                 }
@@ -3542,7 +3543,7 @@ mod tests {
             .bounds
             .origin
             .y;
-        assert!((shift_y1 - (base_y1 - 32.0)).abs() < 1e-3);
+        assert!((shift_y1 - base_y1).abs() < 1e-3);
 
         let base_cy1 = base_out
             .sub_hits
@@ -3560,6 +3561,46 @@ mod tests {
             .bounds
             .origin
             .y;
-        assert!((shift_cy1 - (base_cy1 - 32.0)).abs() < 1e-3);
+        assert!((shift_cy1 - base_cy1).abs() < 1e-3);
+
+        let base_a11y_y1 = base_out
+            .sub_a11y
+            .iter()
+            .find(|(k, _)| *k == row1_key)
+            .unwrap()
+            .1
+            .bounds
+            .origin
+            .y;
+        let shift_a11y_y1 = shifted_out
+            .sub_a11y
+            .iter()
+            .find(|(k, _)| *k == row1_key)
+            .unwrap()
+            .1
+            .bounds
+            .origin
+            .y;
+        assert!((shift_a11y_y1 - (base_a11y_y1 - 32.0)).abs() < 1e-3);
+
+        let base_a11y_cy1 = base_out
+            .sub_a11y
+            .iter()
+            .find(|(k, _)| *k == close1_key)
+            .unwrap()
+            .1
+            .bounds
+            .origin
+            .y;
+        let shift_a11y_cy1 = shifted_out
+            .sub_a11y
+            .iter()
+            .find(|(k, _)| *k == close1_key)
+            .unwrap()
+            .1
+            .bounds
+            .origin
+            .y;
+        assert!((shift_a11y_cy1 - (base_a11y_cy1 - 32.0)).abs() < 1e-3);
     }
 }
