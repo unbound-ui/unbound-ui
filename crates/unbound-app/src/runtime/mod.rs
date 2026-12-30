@@ -13255,6 +13255,11 @@ impl<A: Application> AppRuntime<A> {
                                 Self::pointer_modifiers_from(*modifiers),
                             );
                             let mut store = self.widget_state.borrow_mut();
+                            let was_address_bar_editing = *key == AppKey::Escape
+                                && widget.as_any().is::<unbound_widgets::AddressBarDesc>()
+                                && store
+                                    .get::<unbound_widgets::AddressBarState>(target_key)
+                                    .is_some_and(|st| st.editing);
                             let reduce_outcome = widget.reduce_erased(
                                 target_key,
                                 rect,
@@ -13262,6 +13267,10 @@ impl<A: Application> AppRuntime<A> {
                                 &reduce_ctx,
                                 &mut store,
                             );
+                            let address_bar_exited_editing = was_address_bar_editing
+                                && store
+                                    .get::<unbound_widgets::AddressBarState>(target_key)
+                                    .is_some_and(|st| !st.editing);
                             let changed = reduce_outcome.is_consumed();
                             if let Some(intent) = reduce_outcome.intent {
                                 pending_widget_intent =
@@ -13299,7 +13308,11 @@ impl<A: Application> AppRuntime<A> {
                                 }
                                 widget_dirty = widget_dirty
                                     .merge(self.drain_panel_stack_header_action(target_key));
-                                if pending_widget_intent.is_none()
+                                if address_bar_exited_editing {
+                                    self.force_rebuild = true;
+                                    self.ctx.request_blur = true;
+                                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                } else if pending_widget_intent.is_none()
                                     && self.sync_form_binding(target_key)
                                 {
                                     widget_dirty = widget_dirty.merge(DirtyFlags::ALL);

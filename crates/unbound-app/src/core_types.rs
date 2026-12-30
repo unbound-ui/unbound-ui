@@ -516,15 +516,12 @@ impl unbound_widgets::UiWidget for ControlledAddressBarWidget {
 
     fn reduce(
         &self,
-        state: &mut Self::State,
-        rect: Rect,
-        event: &unbound_widgets::WidgetInputEvent,
-        ctx: &unbound_widgets::WidgetReduceCtx,
+        _state: &mut Self::State,
+        _rect: Rect,
+        _event: &unbound_widgets::WidgetInputEvent,
+        _ctx: &unbound_widgets::WidgetReduceCtx,
     ) -> unbound_widgets::WidgetReduceOutcome {
-        if matches!(event, unbound_widgets::WidgetInputEvent::TextInput(_)) {
-            return unbound_widgets::WidgetReduceOutcome::ignored();
-        }
-        self.desc.reduce(state, rect, event, ctx)
+        unbound_widgets::WidgetReduceOutcome::ignored()
     }
 
     fn emit_laid_out(

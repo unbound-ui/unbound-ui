@@ -1706,6 +1706,7 @@ pub struct AddressBarState {
     pub dropdown_footer_keyboard_rect: Rect,
     last_desc_history: Vec<String>,
     active_pointer_drag: Option<AddressBarPointerDragTarget>,
+    edit_origin_path: Option<String>,
 }
 
 impl AddressBarState {
@@ -1961,6 +1962,7 @@ impl AddressBarState {
 
     pub fn begin_edit(&mut self, current_path: &str) {
         self.editing = true;
+        self.edit_origin_path = Some(current_path.to_owned());
         self.user_selected_suggestion = false;
         self.search_focused = false;
         self.inline_search.focused = false;
@@ -2449,6 +2451,7 @@ impl AddressBarState {
 
     pub fn commit_edit(&mut self) -> Vec<String> {
         self.active_pointer_drag = None;
+        self.edit_origin_path = None;
         self.editing = false;
         self.dropdown_open = false;
         self.dropdown_highlighted = None;
@@ -2486,6 +2489,11 @@ impl AddressBarState {
             self.path_search.highlighted_index = None;
             self.dropdown_shortcut_popover.close();
             self.dropdown_footer_keyboard_rect = Rect::ZERO;
+            if let Some(origin) = self.edit_origin_path.take() {
+                self.path_search.edit.set_text(&origin);
+                self.edit_core = self.path_search.edit.clone();
+                self.edit_buffer = origin;
+            }
             self.pending_events.push(AddressBarEvent::EditCancelled);
         }
     }
@@ -8239,6 +8247,25 @@ mod tests {
 
         assert!(state.handle_key(&comp_desc, KeyChord::named("Escape")));
         assert!(!state.editing);
+        assert_eq!(state.drain_events(), vec![AddressBarEvent::EditCancelled]);
+    }
+
+    #[test]
+    fn cancel_edit_restores_origin_path_from_begin_edit() {
+        let desc = sample_desc();
+        let mut state = AddressBarState::new();
+        state.begin_edit("/Root/Projects/App");
+        assert!(state.editing);
+        assert_eq!(state.current_edit_text(), "/Root/Projects/App");
+
+        let _ = state.handle_text_event(&desc, &TextInputEvent::Insert("/Draft/Modified".into()));
+        assert_eq!(state.current_edit_text(), "/Draft/Modified");
+
+        state.cancel_edit();
+        assert!(!state.editing);
+        assert_eq!(state.path_search.edit.text(), "/Root/Projects/App");
+        assert_eq!(state.edit_core.text(), "/Root/Projects/App");
+        assert_eq!(state.edit_buffer, "/Root/Projects/App");
         assert_eq!(state.drain_events(), vec![AddressBarEvent::EditCancelled]);
     }
 }
