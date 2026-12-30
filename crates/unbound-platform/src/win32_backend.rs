@@ -854,6 +854,7 @@ mod win32 {
             let interval_ms = super::modal_render_timer_interval_ms(
                 crate::win32_window::win32::refresh_rate_hz(hwnd.0 as isize),
             );
+            // SAFETY: `hwnd` 为当前窗口过程持有的有效窗口句柄，仅在 UI 线程安装模态渲染定时器。
             unsafe {
                 let _ = SetTimer(Some(hwnd), super::MODAL_RENDER_TIMER_ID, interval_ms, None);
             }
@@ -866,6 +867,7 @@ mod win32 {
             let next = depth - 1;
             data.modal_timer_depth.set(next);
             if next == 0 {
+                // SAFETY: `hwnd` 为当前窗口过程持有的有效窗口句柄，仅在 UI 线程销毁模态渲染定时器。
                 unsafe {
                     let _ = KillTimer(Some(hwnd), super::MODAL_RENDER_TIMER_ID);
                 }
@@ -1628,6 +1630,7 @@ mod win32 {
                     crate::drag_bridge::revoke_inbound_drop_bridge(hwnd.0 as isize, reg);
                 }
                 if data.modal_timer_depth.replace(0) > 0 {
+                    // SAFETY: `WM_DESTROY` 在窗口彻底销毁前于 UI 线程触发，`hwnd` 仍有效，用于兜底清理残留模态定时器。
                     let _ = unsafe { KillTimer(Some(hwnd), super::MODAL_RENDER_TIMER_ID) };
                 }
                 data.destroyed.store(true, Ordering::Release);
@@ -1705,7 +1708,9 @@ mod win32 {
             }
             WM_TIMER => {
                 if wparam.0 == super::MODAL_RENDER_TIMER_ID {
-                    trigger_modal_frame(hwnd, super::ModalFrameTrigger::Tick);
+                    if data.modal_timer_depth.get() > 0 {
+                        trigger_modal_frame(hwnd, super::ModalFrameTrigger::Tick);
+                    }
                     return LRESULT(0);
                 }
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -3430,6 +3435,14 @@ mod win32 {
                                     if matches!(platform_event, PlatformEvent::CloseRequested) {
                                         entry.user_data.events.borrow_mut().push(platform_event);
                                         return;
+                                    }
+                                    if matches!(
+                                        platform_event,
+                                        PlatformEvent::MonitorChanged { .. }
+                                            | PlatformEvent::DisplayTopologyChanged
+                                    ) && let Some(hz) = entry.window.refresh_rate_hz()
+                                    {
+                                        entry.state.pacer.set_display_refresh_hz(hz);
                                     }
                                     for out in apply(&mut entry.state, &platform_event, now) {
                                         if app.event(&mut entry.state, &entry.window, out)
