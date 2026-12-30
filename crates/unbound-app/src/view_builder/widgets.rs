@@ -4961,11 +4961,31 @@ impl<'a> ViewBuilder<'a> {
                                         ps.last_measured_body_heights.get(&lower_id).copied()
                                     })
                                     .unwrap_or(min_l.max(0.0));
-                                let compressed_pair = config.overflow_policy
-                                    == crate::panel_stack::PanelStackOverflowPolicy::CompressToViewport
-                                    && upper_h + lower_h < min_u.max(0.0) + min_l.max(0.0);
-                                let effective_min_u = if compressed_pair { 0.0 } else { min_u };
-                                let effective_min_l = if compressed_pair { 0.0 } else { min_l };
+                                let (effective_min_u, effective_min_l) =
+                                    crate::panel_stack::compute_effective_resize_min_bounds(
+                                        upper_h + lower_h,
+                                        min_u,
+                                        min_l,
+                                        config.overflow_policy,
+                                    );
+                                let upper_measured = measured_heights
+                                    .iter()
+                                    .find(|(id, _)| id == &upper_id)
+                                    .map(|(_, h)| *h)
+                                    .or_else(|| {
+                                        ps.last_measured_body_heights.get(&upper_id).copied()
+                                    });
+                                let lower_measured = measured_heights
+                                    .iter()
+                                    .find(|(id, _)| id == &lower_id)
+                                    .map(|(_, h)| *h)
+                                    .or_else(|| {
+                                        ps.last_measured_body_heights.get(&lower_id).copied()
+                                    });
+                                let upper_max = upper_item
+                                    .and_then(|it| it.effective_flex_max_height(upper_measured));
+                                let lower_max = lower_item
+                                    .and_then(|it| it.effective_flex_max_height(lower_measured));
                                 ps.active_resize_drag = Some(PanelStackResizeDrag {
                                     upper_id,
                                     lower_id,
@@ -4974,6 +4994,8 @@ impl<'a> ViewBuilder<'a> {
                                     start_lower_height: lower_h,
                                     upper_min: effective_min_u,
                                     lower_min: effective_min_l,
+                                    upper_max,
+                                    lower_max,
                                     default_upper_weight: def_u,
                                     default_lower_weight: def_l,
                                 });
@@ -4989,13 +5011,15 @@ impl<'a> ViewBuilder<'a> {
                                 && drag.lower_id == lower_id
                             {
                                 let delta_y = pointer_y - drag.start_pointer_y;
-                                let _ = ps.state.resize_flex_pair(
+                                let _ = ps.state.resize_flex_pair_clamped(
                                     &drag.upper_id,
                                     &drag.lower_id,
                                     drag.start_upper_height,
                                     drag.start_lower_height,
                                     drag.upper_min,
                                     drag.lower_min,
+                                    drag.upper_max,
+                                    drag.lower_max,
                                     delta_y,
                                     drag.default_upper_weight,
                                     drag.default_lower_weight,
@@ -5012,13 +5036,15 @@ impl<'a> ViewBuilder<'a> {
                                 && drag.lower_id == lower_id
                             {
                                 let delta_y = pointer_y - drag.start_pointer_y;
-                                let _ = ps.state.resize_flex_pair(
+                                let _ = ps.state.resize_flex_pair_clamped(
                                     &drag.upper_id,
                                     &drag.lower_id,
                                     drag.start_upper_height,
                                     drag.start_lower_height,
                                     drag.upper_min,
                                     drag.lower_min,
+                                    drag.upper_max,
+                                    drag.lower_max,
                                     delta_y,
                                     drag.default_upper_weight,
                                     drag.default_lower_weight,
@@ -5063,18 +5089,40 @@ impl<'a> ViewBuilder<'a> {
                                         ps.last_measured_body_heights.get(&lower_id).copied()
                                     })
                                     .unwrap_or(min_l.max(0.0));
-                                let compressed_pair = config.overflow_policy
-                                    == crate::panel_stack::PanelStackOverflowPolicy::CompressToViewport
-                                    && upper_h + lower_h < min_u.max(0.0) + min_l.max(0.0);
-                                let effective_min_u = if compressed_pair { 0.0 } else { min_u };
-                                let effective_min_l = if compressed_pair { 0.0 } else { min_l };
-                                let _ = ps.state.resize_flex_pair(
+                                let (effective_min_u, effective_min_l) =
+                                    crate::panel_stack::compute_effective_resize_min_bounds(
+                                        upper_h + lower_h,
+                                        min_u,
+                                        min_l,
+                                        config.overflow_policy,
+                                    );
+                                let upper_measured = measured_heights
+                                    .iter()
+                                    .find(|(id, _)| id == &upper_id)
+                                    .map(|(_, h)| *h)
+                                    .or_else(|| {
+                                        ps.last_measured_body_heights.get(&upper_id).copied()
+                                    });
+                                let lower_measured = measured_heights
+                                    .iter()
+                                    .find(|(id, _)| id == &lower_id)
+                                    .map(|(_, h)| *h)
+                                    .or_else(|| {
+                                        ps.last_measured_body_heights.get(&lower_id).copied()
+                                    });
+                                let upper_max = upper_item
+                                    .and_then(|it| it.effective_flex_max_height(upper_measured));
+                                let lower_max = lower_item
+                                    .and_then(|it| it.effective_flex_max_height(lower_measured));
+                                let _ = ps.state.resize_flex_pair_clamped(
                                     &upper_id,
                                     &lower_id,
                                     upper_h,
                                     lower_h,
                                     effective_min_u,
                                     effective_min_l,
+                                    upper_max,
+                                    lower_max,
                                     delta_y,
                                     def_u,
                                     def_l,
@@ -5134,10 +5182,8 @@ impl<'a> ViewBuilder<'a> {
                         || self.ctx.is_hovered(eff_row)
                         || self.ctx.is_hovered(eff_body_slot);
                     let is_drag_source = drag_source_id.as_deref() == Some(item.id.as_str());
-                    let hide_header = matches!(
-                        item.header_visibility,
-                        unbound_widgets::PanelHeaderVisibility::Hidden
-                    );
+                    let hide_header = item.is_header_hidden(expanded);
+                    let max_body_height = item.effective_flex_max_height(measured);
                     let effective_sizing = match item.sizing {
                         unbound_widgets::PanelSizing::Flex { weight, min_height }
                             if resizable_panels =>
@@ -5164,6 +5210,7 @@ impl<'a> ViewBuilder<'a> {
                         progress,
                         should_build_body,
                         measured_body_height: measured,
+                        max_body_height,
                         hide_header,
                     });
                 }
@@ -5258,14 +5305,22 @@ impl<'a> ViewBuilder<'a> {
         outer_desc.flex_shrink = 1.0;
         outer_desc.min_height = Dim::px(0.0);
 
+        let has_host_context_menu = config.on_context_menu_items.is_some();
         let build_stack = |sv: &mut Self| {
             let mut stack_col_desc = RawNodeDesc::container()
                 .column()
                 .align(unbound_abi::Align::Stretch)
                 .width(Dim::percent(100.0))
                 .gap(panel_gap);
+            if has_host_context_menu {
+                stack_col_desc = stack_col_desc.flags(NodeFlags::INTERACTIVE);
+            }
             stack_col_desc.flex_shrink = 0.0;
-            sv.container(key, stack_col_desc, |stack| {
+            sv.container_semantic(
+                key,
+                stack_col_desc,
+                SemanticIntent::new(Role::Group, "Panel stack"),
+                |stack| {
                     let mut cursor_y = 0.0_f32;
                     let mut splitter_pairs: Vec<(String, String, f32)> = Vec::new();
                     let is_panel_expanded: Vec<bool> =
@@ -5352,15 +5407,12 @@ impl<'a> ViewBuilder<'a> {
                             + rendered_body_h
                             + if has_sidebar_divider { 1.0 } else { 0.0 };
 
-                        let item_node = stack.container(item_raw_key, item_desc, |panel_ui| {
+                        let item_node = stack.container_semantic(
+                            item_raw_key,
+                            item_desc,
+                            SemanticIntent::new(Role::Group, entry.item.title.clone()),
+                            |panel_ui| {
                             if !hide_header {
-                            let is_hover_only_header = entry.item.header_visibility
-                                == unbound_widgets::PanelHeaderVisibility::HoverOnly;
-                            let header_hover_hidden = is_hover_only_header
-                                && snap.expanded
-                                && !snap.panel_hovered
-                                && !snap.is_drag_source;
-                            let header_opacity = if header_hover_hidden { 0.0 } else { 1.0 };
                             let eff_header_row = panel_ui.scoped_key(header_row_raw_key);
                             let eff_header_main = panel_ui.scoped_key(header_main_raw_key);
                             let eff_header_trailing = panel_ui.scoped_key(header_trailing_raw_key);
@@ -5368,6 +5420,20 @@ impl<'a> ViewBuilder<'a> {
                                 unbound_input::FocusId::new(eff_header_row),
                                 0x5053_4852_5F46_4F43,
                             );
+                            let header_focused = panel_ui.ctx.focused == Some(eff_header_main)
+                                || panel_ui.ctx.focused == Some(eff_header_trailing)
+                                || panel_ui
+                                    .focus
+                                    .is_focus_within_cached(header_row_scope_id);
+                            let is_hover_only_header = entry.item.header_visibility
+                                == unbound_widgets::PanelHeaderVisibility::HoverOnly;
+                            let header_hover_hidden = entry.item.is_header_hover_hidden(
+                                snap.expanded,
+                                snap.panel_hovered,
+                                snap.is_drag_source,
+                                header_focused,
+                            );
+                            let header_opacity = if header_hover_hidden { 0.0 } else { 1.0 };
                             let row_hovered =
                                 !header_hover_hidden && panel_ui.ctx.is_hovered(eff_header_row);
                             let row_pressed = !header_hover_hidden
@@ -5383,11 +5449,7 @@ impl<'a> ViewBuilder<'a> {
                                 };
                             let row_focus_visible = !header_hover_hidden
                                 && focus_visual_visible
-                                && (panel_ui.ctx.focused == Some(eff_header_main)
-                                    || panel_ui.ctx.focused == Some(eff_header_trailing)
-                                    || panel_ui
-                                        .focus
-                                        .is_focus_within_cached(header_row_scope_id));
+                                && header_focused;
                             let row_active = row_hovered
                                 || row_pressed
                                 || snap.is_drag_source
@@ -5841,11 +5903,14 @@ impl<'a> ViewBuilder<'a> {
                     .persistence(config.scroll_persistence),
                 build_stack,
             ),
-            crate::panel_stack::PanelStackOverflowPolicy::CompressToViewport => self.container(
-                scroll_raw_key,
-                outer_desc.flags(NodeFlags::CLIP),
-                build_stack,
-            ),
+            crate::panel_stack::PanelStackOverflowPolicy::CompressToViewport => {
+                let flags = if has_host_context_menu {
+                    NodeFlags::CLIP | NodeFlags::INTERACTIVE
+                } else {
+                    NodeFlags::CLIP
+                };
+                self.container(scroll_raw_key, outer_desc.flags(flags), build_stack)
+            }
         };
 
         if let Some((source_id, source_title, pointer, drop_target)) = drag_overlay_info {

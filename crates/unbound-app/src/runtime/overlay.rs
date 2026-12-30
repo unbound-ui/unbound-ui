@@ -541,6 +541,15 @@ impl<A: Application> AppRuntime<A> {
                     .or_else(|| ps.header_row_keys.get(&node))
                     .or_else(|| ps.hidden_header_body_keys.get(&node))
                     .cloned()
+                    .or_else(|| {
+                        if (node == stack_key || node == ps.scroll_key)
+                            && ps.on_context_menu_items.is_some()
+                        {
+                            Some(String::new())
+                        } else {
+                            None
+                        }
+                    })
             {
                 let menu_ctx = ps
                     .state

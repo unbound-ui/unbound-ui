@@ -3077,3 +3077,420 @@ fn drag_snapshot_preview_oversized_and_multi_select_degradation() {
         .expect("multi-select drag must produce count badge");
     assert_eq!(badge.label, "9999+");
 }
+
+#[test]
+fn hidden_and_hover_only_headers_force_visible_when_empty_or_collapsed() {
+    struct HeaderGuardApp {
+        scope: UiStateScope,
+        volumes_empty: bool,
+        favorites_empty: bool,
+    }
+
+    impl Application for HeaderGuardApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::from_bits_truncate(0))
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let mut root_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0));
+            root_desc.flex_shrink = 0.0;
+            ui.container(77_900, root_desc, |v| {
+                let config =
+                    PanelStackConfig::new(self.scope.clone(), ScrollPersistence::ephemeral())
+                        .with_overflow_policy(PanelStackOverflowPolicy::CompressToViewport);
+                v.panel_stack(STACK_KEY, config, |stack| {
+                    stack.panel(
+                        PanelStackItem::new("volumes", "磁盘")
+                            .with_sizing(PanelSizing::flex_weighted(1.0, 48.0))
+                            .with_header_visibility(unbound_widgets::PanelHeaderVisibility::Hidden)
+                            .with_content_empty(self.volumes_empty),
+                        |body| {
+                            body.text(77_901, "C:\\", TextStyle::default());
+                        },
+                    );
+                    stack.panel(
+                        PanelStackItem::new("favorites", "收藏夹")
+                            .with_sizing(PanelSizing::flex_weighted(1.0, 48.0))
+                            .with_header_visibility(
+                                unbound_widgets::PanelHeaderVisibility::HoverOnly,
+                            )
+                            .with_content_empty(self.favorites_empty),
+                        |body| {
+                            body.text(77_902, "Pinned", TextStyle::default());
+                        },
+                    );
+                });
+            });
+        }
+    }
+
+    let mut rt_non_empty = AppRuntime::new(
+        HeaderGuardApp {
+            scope: UiStateScope::Persistent(PersistKey::new("test.stack.header_guard.non_empty")),
+            volumes_empty: false,
+            favorites_empty: false,
+        },
+        Vec2::new(320.0, 500.0),
+    );
+    let _ = rt_non_empty.frame(0.0);
+    assert!(
+        rt_non_empty
+            .widget_rect(panel_stack_header_row_key(STACK_KEY, "volumes"))
+            .is_none(),
+        "non-empty Hidden panel must hide header when expanded"
+    );
+    let fav_row_key = panel_stack_header_row_key(STACK_KEY, "favorites");
+    let fav_flags_non_empty = rt_non_empty
+        .world()
+        .get(rt_non_empty.world().find_key(fav_row_key).expect("fav row"))
+        .expect("fav row data")
+        .desc
+        .flags;
+    assert_ne!(
+        fav_flags_non_empty & NodeFlags::POINTER_THROUGH.bits(),
+        0,
+        "non-empty HoverOnly panel must auto-hide header when idle"
+    );
+
+    let mut rt_empty = AppRuntime::new(
+        HeaderGuardApp {
+            scope: UiStateScope::Persistent(PersistKey::new("test.stack.header_guard.empty")),
+            volumes_empty: true,
+            favorites_empty: true,
+        },
+        Vec2::new(320.0, 500.0),
+    );
+    let _ = rt_empty.frame(0.0);
+    assert!(
+        rt_empty
+            .widget_rect(panel_stack_header_row_key(STACK_KEY, "volumes"))
+            .is_some(),
+        "empty Hidden panel must force header visible"
+    );
+    let fav_flags_empty = rt_empty
+        .world()
+        .get(
+            rt_empty
+                .world()
+                .find_key(fav_row_key)
+                .expect("empty fav row"),
+        )
+        .expect("empty fav row data")
+        .desc
+        .flags;
+    assert_eq!(
+        fav_flags_empty & NodeFlags::POINTER_THROUGH.bits(),
+        0,
+        "empty HoverOnly panel must force header visible"
+    );
+    assert_ne!(
+        fav_flags_empty & NodeFlags::INTERACTIVE.bits(),
+        0,
+        "empty HoverOnly panel header must remain interactive"
+    );
+}
+
+#[test]
+fn hover_only_header_works_consistently_on_middle_and_last_panels() {
+    struct DualHoverApp {
+        scope: UiStateScope,
+    }
+
+    impl Application for DualHoverApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::from_bits_truncate(0))
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let mut root_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0));
+            root_desc.flex_shrink = 0.0;
+            ui.container(77_910, root_desc, |v| {
+                let config =
+                    PanelStackConfig::new(self.scope.clone(), ScrollPersistence::ephemeral())
+                        .with_overflow_policy(PanelStackOverflowPolicy::CompressToViewport);
+                v.panel_stack(STACK_KEY, config, |stack| {
+                    stack.panel(
+                        PanelStackItem::new("volumes", "磁盘")
+                            .with_sizing(PanelSizing::flex_weighted(0.8, 48.0))
+                            .with_header_visibility(unbound_widgets::PanelHeaderVisibility::Hidden),
+                        |body| {
+                            body.text(77_911, "C:\\", TextStyle::default());
+                        },
+                    );
+                    stack.panel(
+                        PanelStackItem::new("nav_tree", "导航")
+                            .with_sizing(PanelSizing::flex_weighted(2.0, 96.0))
+                            .with_header_visibility(
+                                unbound_widgets::PanelHeaderVisibility::HoverOnly,
+                            ),
+                        |body| {
+                            body.text(77_912, "Tree", TextStyle::default());
+                        },
+                    );
+                    stack.panel(
+                        PanelStackItem::new("favorites", "收藏夹")
+                            .with_sizing(PanelSizing::flex_weighted(0.8, 48.0))
+                            .with_header_visibility(
+                                unbound_widgets::PanelHeaderVisibility::HoverOnly,
+                            ),
+                        |body| {
+                            body.text(77_913, "Fav", TextStyle::default());
+                        },
+                    );
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        DualHoverApp {
+            scope: UiStateScope::Persistent(PersistKey::new("test.stack.dual_hover")),
+        },
+        Vec2::new(320.0, 600.0),
+    );
+    let _ = rt.frame(0.0);
+
+    let is_header_hidden = |rt: &AppRuntime<DualHoverApp>, id: &str| -> bool {
+        let row_key = panel_stack_header_row_key(STACK_KEY, id);
+        let flags = rt
+            .world()
+            .get(rt.world().find_key(row_key).expect("header row"))
+            .expect("header row data")
+            .desc
+            .flags;
+        (flags & NodeFlags::POINTER_THROUGH.bits()) != 0
+    };
+
+    assert!(is_header_hidden(&rt, "nav_tree"));
+    assert!(is_header_hidden(&rt, "favorites"));
+
+    let fav_body = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "favorites"))
+        .expect("favorites body rect");
+    let _ = rt.pointer_move(rect_center(fav_body));
+    let _ = rt.frame(0.016);
+    assert!(
+        !is_header_hidden(&rt, "favorites"),
+        "hovering favorites must reveal its HoverOnly header"
+    );
+    assert!(
+        is_header_hidden(&rt, "nav_tree"),
+        "nav_tree must remain hidden while pointer is on favorites"
+    );
+
+    let _ = rt.pointer_move(Vec2::new(318.0, 2.0));
+    let _ = rt.frame(0.016);
+    let _ = rt.pointer_move(Vec2::new(-10.0, -10.0));
+    let _ = rt.frame(0.016);
+    assert!(
+        is_header_hidden(&rt, "favorites"),
+        "leaving favorites must auto-hide its HoverOnly header"
+    );
+    assert!(is_header_hidden(&rt, "nav_tree"));
+}
+
+#[test]
+fn blank_area_right_click_opens_host_context_menu_with_empty_target_panel_id() {
+    struct BlankMenuApp {
+        scope: UiStateScope,
+        seen_targets: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl Application for BlankMenuApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::from_bits_truncate(0))
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let mut root_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0));
+            root_desc.flex_shrink = 0.0;
+            let seen = self.seen_targets.clone();
+            ui.container(77_920, root_desc, |v| {
+                let config =
+                    PanelStackConfig::new(self.scope.clone(), ScrollPersistence::ephemeral())
+                        .with_overflow_policy(PanelStackOverflowPolicy::CompressToViewport)
+                        .with_on_context_menu_items(move |ctx| {
+                            if let Ok(mut guard) = seen.lock() {
+                                guard.push(ctx.target_panel_id.clone());
+                            }
+                            vec![MenuItem::action("Show Drives Header").with_id("host.show_drives")]
+                        });
+                v.panel_stack(STACK_KEY, config, |stack| {
+                    stack.panel(
+                        PanelStackItem::new("volumes", "磁盘")
+                            .with_sizing(PanelSizing::intrinsic_clamped(Some(48.0), Some(80.0)))
+                            .with_header_visibility(unbound_widgets::PanelHeaderVisibility::Hidden),
+                        |body| {
+                            let mut box_desc = RawNodeDesc::container()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(48.0));
+                            box_desc.flex_shrink = 0.0;
+                            body.container(77_921, box_desc, |_| {});
+                        },
+                    );
+                });
+            });
+        }
+    }
+
+    let seen_targets = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut rt = AppRuntime::new(
+        BlankMenuApp {
+            scope: UiStateScope::Persistent(PersistKey::new("test.stack.blank_menu")),
+            seen_targets: seen_targets.clone(),
+        },
+        Vec2::new(320.0, 500.0),
+    );
+    let _ = rt.frame(0.0);
+
+    let blank_point = Vec2::new(160.0, 420.0);
+    let _ = rt.pointer_move(blank_point);
+    let _ = rt.pointer_down(blank_point, PointerButton::Right);
+    let _ = rt.pointer_up(blank_point, PointerButton::Right);
+    let _ = rt.frame(0.016);
+
+    let targets = seen_targets.lock().expect("seen targets lock").clone();
+    assert!(
+        targets.iter().any(String::is_empty),
+        "right-clicking blank area below panels must open host context menu with empty target_panel_id, got {targets:?}"
+    );
+}
+
+#[test]
+fn adaptive_flex_max_content_height_and_anti_occlusion_splitter_drag() {
+    struct AdaptiveStackApp {
+        scope: UiStateScope,
+        volumes_cap: Option<f32>,
+    }
+
+    impl Application for AdaptiveStackApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::from_bits_truncate(0))
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let mut root_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0));
+            root_desc.flex_shrink = 0.0;
+            ui.container(77_930, root_desc, |v| {
+                let config =
+                    PanelStackConfig::new(self.scope.clone(), ScrollPersistence::ephemeral())
+                        .with_resizable_panels(true)
+                        .with_overflow_policy(PanelStackOverflowPolicy::CompressToViewport);
+                v.panel_stack(STACK_KEY, config, |stack| {
+                    stack.panel(
+                        PanelStackItem::new("volumes", "磁盘")
+                            .with_sizing(PanelSizing::flex_weighted(1.0, 48.0))
+                            .with_header_visibility(unbound_widgets::PanelHeaderVisibility::Hidden)
+                            .with_max_content_height(self.volumes_cap),
+                        |body| {
+                            body.text(77_931, "Drives", TextStyle::default());
+                        },
+                    );
+                    stack.panel(
+                        PanelStackItem::new("nav", "导航")
+                            .with_sizing(PanelSizing::flex_weighted(2.0, 96.0)),
+                        |body| {
+                            body.text(77_932, "Nav", TextStyle::default());
+                        },
+                    );
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        AdaptiveStackApp {
+            scope: UiStateScope::Persistent(PersistKey::new("test.stack.adaptive_cap")),
+            volumes_cap: Some(112.0),
+        },
+        Vec2::new(320.0, 600.0),
+    );
+    let _ = rt.frame(0.0);
+
+    let vol_body = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "volumes"))
+        .expect("volumes body rect");
+    let nav_body = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "nav"))
+        .expect("nav body rect");
+    assert!(
+        vol_body.height() <= 112.5,
+        "volumes with few items must be capped at max_content_height=112, got {}",
+        vol_body.height()
+    );
+    assert!(
+        nav_body.height() >= 450.0,
+        "surplus height from capped volumes must flow to nav, got {}",
+        nav_body.height()
+    );
+
+    let splitter_key = unbound_app::panel_stack_splitter_key(STACK_KEY, "volumes", "nav");
+    let splitter_rect = rt
+        .widget_rect(splitter_key)
+        .expect("volumes-nav splitter rect");
+    let start = rect_center(splitter_rect);
+    let _ = rt.pointer_move(start);
+    let _ = rt.pointer_down(start, PointerButton::Left);
+    let _ = rt.frame(0.016);
+    let _ = rt.pointer_move(Vec2::new(start.x, 0.0));
+    let _ = rt.frame(0.016);
+    let _ = rt.pointer_up(Vec2::new(start.x, 0.0), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    let vol_after = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "volumes"))
+        .expect("volumes body rect after upward drag");
+    assert!(
+        vol_after.height() >= 47.5,
+        "upward splitter drag must never occlude volumes below min_height=48, got {}",
+        vol_after.height()
+    );
+}
