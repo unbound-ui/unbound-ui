@@ -356,10 +356,11 @@ pub enum WidgetStyleKind {
     Slider,
     NavigationView,
     FormField,
+    ContextMenu,
 }
 
 impl WidgetStyleKind {
-    pub const COUNT: usize = 17;
+    pub const COUNT: usize = 18;
 
     pub const ALL: [Self; Self::COUNT] = [
         Self::Button,
@@ -379,6 +380,7 @@ impl WidgetStyleKind {
         Self::Slider,
         Self::NavigationView,
         Self::FormField,
+        Self::ContextMenu,
     ];
 
     #[must_use]
@@ -401,6 +403,7 @@ impl WidgetStyleKind {
             Self::Slider => ThemeWidgetKind::Slider,
             Self::NavigationView => ThemeWidgetKind::NavigationView,
             Self::FormField => ThemeWidgetKind::FormField,
+            Self::ContextMenu => ThemeWidgetKind::ContextMenu,
         }
     }
 
@@ -424,6 +427,7 @@ impl WidgetStyleKind {
             ThemeWidgetKind::Slider => Self::Slider,
             ThemeWidgetKind::NavigationView => Self::NavigationView,
             ThemeWidgetKind::FormField => Self::FormField,
+            ThemeWidgetKind::ContextMenu => Self::ContextMenu,
         }
     }
 }
@@ -459,6 +463,7 @@ pub struct WidgetStyleDefaults {
     pub slider: StylePatch,
     pub navigation_view: StylePatch,
     pub form_field: StylePatch,
+    pub context_menu: StylePatch,
     pub tab_active_style: Option<TabActiveStyle>,
 }
 
@@ -483,6 +488,7 @@ impl WidgetStyleDefaults {
             slider: StylePatch::EMPTY,
             navigation_view: StylePatch::EMPTY,
             form_field: StylePatch::EMPTY,
+            context_menu: StylePatch::EMPTY,
             tab_active_style: None,
         }
     }
@@ -510,6 +516,7 @@ impl WidgetStyleDefaults {
             slider: StylePatch::from_resolved(styles.get(ThemeWidgetKind::Slider)),
             navigation_view: StylePatch::from_resolved(styles.get(ThemeWidgetKind::NavigationView)),
             form_field: StylePatch::from_resolved(styles.get(ThemeWidgetKind::FormField)),
+            context_menu: StylePatch::from_resolved(styles.get(ThemeWidgetKind::ContextMenu)),
             tab_active_style,
         }
     }
@@ -539,6 +546,7 @@ impl WidgetStyleDefaults {
             slider: self.slider.merge(fallback.slider),
             navigation_view: self.navigation_view.merge(fallback.navigation_view),
             form_field: self.form_field.merge(fallback.form_field),
+            context_menu: self.context_menu.merge(fallback.context_menu),
             tab_active_style: match self.tab_active_style {
                 Some(v) => Some(v),
                 None => fallback.tab_active_style,
@@ -565,6 +573,7 @@ impl WidgetStyleDefaults {
             && self.slider.is_empty()
             && self.navigation_view.is_empty()
             && self.form_field.is_empty()
+            && self.context_menu.is_empty()
             && self.tab_active_style.is_none()
     }
 
@@ -588,6 +597,7 @@ impl WidgetStyleDefaults {
             WidgetStyleKind::Slider => self.slider,
             WidgetStyleKind::NavigationView => self.navigation_view,
             WidgetStyleKind::FormField => self.form_field,
+            WidgetStyleKind::ContextMenu => self.context_menu,
         }
     }
 
@@ -611,6 +621,7 @@ impl WidgetStyleDefaults {
             WidgetStyleKind::Slider => self.slider = patch,
             WidgetStyleKind::NavigationView => self.navigation_view = patch,
             WidgetStyleKind::FormField => self.form_field = patch,
+            WidgetStyleKind::ContextMenu => self.context_menu = patch,
         }
         self
     }
@@ -698,6 +709,11 @@ impl WidgetStyleDefaults {
     #[must_use]
     pub const fn form_field(&self) -> StylePatch {
         self.form_field
+    }
+
+    #[must_use]
+    pub const fn context_menu(&self) -> StylePatch {
+        self.context_menu
     }
 
     #[must_use]
@@ -804,6 +820,12 @@ impl WidgetStyleDefaults {
     #[must_use]
     pub const fn with_form_field(mut self, patch: StylePatch) -> Self {
         self.form_field = patch;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_context_menu(mut self, patch: StylePatch) -> Self {
+        self.context_menu = patch;
         self
     }
 
@@ -1370,9 +1392,9 @@ mod tests {
     }
 
     #[test]
-    fn all_seventeen_widget_style_kinds_round_trip_and_zero_alloc_from_resolved_theme() {
+    fn all_eighteen_widget_style_kinds_round_trip_and_zero_alloc_from_resolved_theme() {
         assert_eq!(WidgetStyleKind::COUNT, ThemeWidgetKind::COUNT);
-        assert_eq!(WidgetStyleKind::ALL.len(), 17);
+        assert_eq!(WidgetStyleKind::ALL.len(), 18);
         for (idx, kind) in WidgetStyleKind::ALL.into_iter().enumerate() {
             let theme_kind = kind.to_theme_kind();
             assert_eq!(ThemeWidgetKind::ALL[idx], theme_kind);

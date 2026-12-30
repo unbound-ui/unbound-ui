@@ -8,7 +8,7 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 
 use crate::menu::{
-    MENU_PANEL_PADDING, MENU_QUICK_ACTION_MIN_WIDTH, MenuDesc, MenuFooter, MenuItem, MenuItemId,
+    MENU_QUICK_ACTION_MIN_WIDTH, MenuDesc, MenuFooter, MenuItem, MenuItemId,
     MenuQuickAction, MenuState, find_menu_item_by_id, find_menu_item_by_path,
     find_menu_item_by_path_mut, measure_menu_width, menu_item_node, sanitize_menu_separators,
     set_menu_item_checked_by_id, set_menu_item_segment_by_id,
@@ -83,6 +83,7 @@ pub struct ContextMenuService {
     items: Vec<MenuItem>,
     state: ContextMenuState,
     surface_override: Option<SurfaceOverride>,
+    style_patch: crate::style_patch::StylePatch,
     footer: Option<MenuFooter>,
 }
 
@@ -99,6 +100,16 @@ impl ContextMenuService {
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
+        self
+    }
+
+    pub fn set_style_patch(&mut self, style_patch: crate::style_patch::StylePatch) {
+        self.style_patch = style_patch;
+    }
+
+    #[must_use]
+    pub const fn with_style_patch(mut self, style_patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = style_patch;
         self
     }
 
@@ -408,14 +419,29 @@ impl ContextMenuService {
 
     #[must_use]
     pub fn current_desc(&self, min_width: f32, max_width: f32, viewport: Rect) -> Option<MenuDesc> {
+        self.current_desc_with_theme(min_width, max_width, viewport, None)
+    }
+
+    #[must_use]
+    pub fn current_desc_with_theme(
+        &self,
+        min_width: f32,
+        max_width: f32,
+        viewport: Rect,
+        theme: Option<&unbound_theme::ResolvedTheme>,
+    ) -> Option<MenuDesc> {
         if !self.open || (self.items.is_empty() && self.quick_actions.is_empty()) {
             return None;
         }
         let mut base =
             MenuDesc::context_menu(Rect::new(0.0, 0.0, min_width, 0.0), self.items.clone())
                 .with_quick_actions(self.quick_actions.clone())
-                .with_footer_opt(self.footer.clone());
+                .with_footer_opt(self.footer.clone())
+                .with_style_patch(self.style_patch);
         base.surface_override = self.surface_override;
+        if let Some(resolved) = theme {
+            base = base.apply_resolved_theme(resolved);
+        }
         Some(
             self.state
                 .desc_at_auto_width(base, min_width, max_width, viewport),
@@ -973,7 +999,8 @@ impl ContextMenuState {
     #[must_use]
     pub fn desc_at(&self, mut desc: MenuDesc, viewport: Rect) -> MenuDesc {
         let size = Vec2::new(desc.rect.size.x, desc.content_height());
-        let min_h = crate::menu::CONTEXT_MENU_ITEM_HEIGHT * 3.0 + 8.0 + desc.footer_height();
+        let min_h =
+            desc.item_height * 3.0 + desc.effective_panel_padding() * 2.0 + desc.footer_height();
         desc.rect = self.place_with_min_height(size, min_h, viewport);
         desc.viewport = Some(viewport);
         desc
@@ -990,6 +1017,7 @@ impl ContextMenuState {
         let min_w = min_width.max(1.0);
         let max_w = max_width.max(min_w);
         let mut width = measure_menu_width(&desc.items, min_w, max_w);
+        let pad_x = desc.effective_panel_padding();
         if !desc.quick_actions.is_empty() {
             let per_cell_min_w = desc
                 .quick_actions
@@ -999,12 +1027,11 @@ impl ContextMenuState {
                     MENU_QUICK_ACTION_MIN_WIDTH.max(label_w + 16.0)
                 })
                 .fold(MENU_QUICK_ACTION_MIN_WIDTH, f32::max);
-            let qa_min_w =
-                desc.quick_actions.len() as f32 * per_cell_min_w + MENU_PANEL_PADDING * 2.0;
+            let qa_min_w = desc.quick_actions.len() as f32 * per_cell_min_w + pad_x * 2.0;
             width = width.max(qa_min_w).clamp(min_w, max_w);
         }
         let size = Vec2::new(width, desc.content_height());
-        let min_h = crate::menu::CONTEXT_MENU_ITEM_HEIGHT * 3.0 + 8.0 + desc.footer_height();
+        let min_h = desc.item_height * 3.0 + pad_x * 2.0 + desc.footer_height();
         desc.rect = self.place_with_min_height(size, min_h, viewport);
         desc.viewport = Some(viewport);
         desc
@@ -1776,5 +1803,62 @@ mod tests {
 
         assert_eq!(svc.dismiss(ContextMenuDismissReason::Escape), Some(t1));
         assert!(svc.footer().is_none());
+    }
+
+    #[test]
+    fn context_menu_service_current_desc_with_theme_honors_density_and_style_patch() {
+        let mut svc = ContextMenuService::new().with_style_patch(
+            crate::style_patch::StylePatch::new().with_radius(11.0),
+        );
+        let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let _ = svc
+            .open(
+                Vec2::new(60.0, 80.0),
+                1,
+                None,
+                vec![
+                    MenuItem::action("Cut").with_id("cut"),
+                    MenuItem::action("Copy").with_id("copy"),
+                    MenuItem::action("Paste").with_id("paste"),
+                ],
+            )
+            .expect("open");
+
+        let mut compact_file = unbound_theme::ThemeFile::new(unbound_theme::ThemeMeta::new(
+            "cm-compact",
+            "CM Compact",
+        ));
+        compact_file.density.preset = Some(unbound_theme::ThemeDensityPreset::Compact);
+        let resolve_ctx = unbound_theme::ThemeResolveContext::new(
+            unbound_theme::AccessibilityContext::new(unbound_theme::ThemeKind::Dark, true),
+            unbound_theme::CornerContext::default(),
+            1.0,
+        );
+        let (compact_theme, _) = unbound_theme::resolve_theme_file(
+            &compact_file,
+            &unbound_theme::ThemeSet::default_set(),
+            resolve_ctx,
+        );
+
+        let mut comfy_file = unbound_theme::ThemeFile::new(unbound_theme::ThemeMeta::new(
+            "cm-comfy",
+            "CM Comfy",
+        ));
+        comfy_file.density.preset = Some(unbound_theme::ThemeDensityPreset::Comfortable);
+        let (comfy_theme, _) = unbound_theme::resolve_theme_file(
+            &comfy_file,
+            &unbound_theme::ThemeSet::default_set(),
+            resolve_ctx,
+        );
+
+        let compact_desc = svc
+            .current_desc_with_theme(180.0, 320.0, viewport, Some(&compact_theme))
+            .expect("compact desc");
+        let comfy_desc = svc
+            .current_desc_with_theme(180.0, 320.0, viewport, Some(&comfy_theme))
+            .expect("comfy desc");
+
+        assert!((compact_desc.radius - 11.0).abs() < 0.01);
+        assert!(compact_desc.rect.height() < comfy_desc.rect.height());
     }
 }

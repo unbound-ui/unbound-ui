@@ -90,3 +90,9 @@ backdrop_source_native = "Systemnativ"
 backdrop_source_self_drawn = "Engine-Eigenzeichnung"
 backdrop_source_auto = "Automatisch"
 backdrop_plan_summary_with_fallback = "{summary} ({reason})"
+
+# Built-in text input / text area context menu labels
+text_menu_cut = "Ausschneiden"
+text_menu_copy = "Kopieren"
+text_menu_paste = "Einfügen"
+text_menu_select_all = "Alles auswählen"

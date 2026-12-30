@@ -1539,7 +1539,8 @@ fn widget_host_background(
         ThemeWidgetKind::Dialog => effective_surface_background(surfaces.dialog, palette),
         ThemeWidgetKind::FloatingPanel
         | ThemeWidgetKind::CanvasToolbar
-        | ThemeWidgetKind::Dropdown => effective_surface_background(surfaces.overlay, palette),
+        | ThemeWidgetKind::Dropdown
+        | ThemeWidgetKind::ContextMenu => effective_surface_background(surfaces.overlay, palette),
         _ => palette.color(Token::SURFACE),
     }
 }

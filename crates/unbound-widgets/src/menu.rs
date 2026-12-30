@@ -27,6 +27,7 @@ use crate::shell::{
 };
 use crate::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint};
 use crate::shortcut_hint_popover::emit_shortcut_hint_popover_into_output_with_text_ctx;
+use crate::style_patch::{StylePatch, WidgetStyleDefaults};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
 
@@ -1220,9 +1221,11 @@ pub struct MenuDesc {
     pub z: u16,
     pub viewport: Option<Rect>,
     panel_padding: f32,
+    item_padding_x: f32,
     compact_separators: bool,
     backdrop_blur: f32,
     pub surface_override: Option<SurfaceOverride>,
+    pub style_patch: StylePatch,
     pub motion: OverlayMotionKind,
     pub footer: Option<MenuFooter>,
 }
@@ -1239,9 +1242,11 @@ impl MenuDesc {
             z: 905,
             viewport: None,
             panel_padding: 0.0,
+            item_padding_x: 10.0,
             compact_separators: false,
             backdrop_blur: MENU_BACKDROP_BLUR,
             surface_override: None,
+            style_patch: StylePatch::EMPTY,
             motion: OverlayMotionKind::None,
             footer: None,
         }
@@ -1258,9 +1263,11 @@ impl MenuDesc {
             z: 905,
             viewport: None,
             panel_padding: MENU_PANEL_PADDING,
+            item_padding_x: 10.0,
             compact_separators: true,
             backdrop_blur: MENU_BACKDROP_BLUR,
             surface_override: None,
+            style_patch: StylePatch::EMPTY,
             motion: OverlayMotionKind::None,
             footer: None,
         }
@@ -1287,6 +1294,81 @@ impl MenuDesc {
     #[must_use]
     pub fn with_item_height(mut self, height: f32) -> Self {
         self.item_height = height.max(1.0);
+        self
+    }
+
+    #[must_use]
+    pub const fn panel_padding(&self) -> f32 {
+        self.panel_padding
+    }
+
+    #[must_use]
+    pub const fn effective_panel_padding(&self) -> f32 {
+        if self.panel_padding > 0.0 {
+            self.panel_padding
+        } else {
+            MENU_PANEL_PADDING
+        }
+    }
+
+    #[must_use]
+    pub const fn item_padding_x(&self) -> f32 {
+        self.item_padding_x
+    }
+
+    #[must_use]
+    pub fn with_radius(mut self, radius: f32) -> Self {
+        self.radius = radius.max(0.0);
+        self
+    }
+
+    #[must_use]
+    pub fn with_panel_padding(mut self, padding: f32) -> Self {
+        self.panel_padding = padding.max(0.0);
+        self
+    }
+
+    #[must_use]
+    pub fn with_item_padding_x(mut self, padding_x: f32) -> Self {
+        self.item_padding_x = padding_x.max(0.0);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: StylePatch) -> Self {
+        self.style_patch = patch;
+        self
+    }
+
+    #[must_use]
+    pub fn with_density(mut self, density: unbound_theme::ResolvedDensity) -> Self {
+        self.item_height = (density.control_height + 4.0).max(24.0);
+        self.panel_padding = (density.card_padding * 0.25).clamp(3.0, 8.0);
+        self.item_padding_x = (density.control_padding_x - 2.0).max(6.0);
+        self
+    }
+
+    #[must_use]
+    pub fn apply_resolved_theme(mut self, theme: &unbound_theme::ResolvedTheme) -> Self {
+        self = self.with_density(theme.density);
+        let theme_patch = StylePatch::from_resolved(
+            theme.widget_style(unbound_theme::ThemeWidgetKind::ContextMenu),
+        );
+        let effective = self.style_patch.merge(theme_patch);
+        self.radius = effective
+            .radius
+            .unwrap_or(theme.metrics.panel_outer_radius)
+            .max(0.0);
+        if let Some(height) = effective.height {
+            self.item_height = height.max(1.0);
+        }
+        if let Some(padding_y) = effective.padding_y {
+            self.panel_padding = padding_y.max(0.0);
+        }
+        if let Some(padding_x) = effective.padding_x {
+            self.item_padding_x = padding_x.max(0.0);
+        }
+        self.style_patch = effective;
         self
     }
 
@@ -1368,7 +1450,7 @@ impl MenuDesc {
         } else {
             0.0
         };
-        10.0 + indicator_advance + icon_advance
+        self.item_padding_x + indicator_advance + icon_advance
     }
 
     #[must_use]
@@ -1387,10 +1469,11 @@ impl MenuDesc {
         if self.quick_actions.is_empty() {
             return None;
         }
+        let pad_x = self.effective_panel_padding();
         Some(Rect::new(
-            self.rect.origin.x + MENU_PANEL_PADDING,
+            self.rect.origin.x + pad_x,
             self.rect.origin.y + self.panel_padding,
-            (self.rect.width() - MENU_PANEL_PADDING * 2.0).max(0.0),
+            (self.rect.width() - pad_x * 2.0).max(0.0),
             MENU_QUICK_BAR_HEIGHT,
         ))
     }
@@ -1640,11 +1723,12 @@ impl MenuDesc {
 
     #[must_use]
     pub fn slider_track_rect_in_row(&self, row: Rect) -> Rect {
-        let pill_left = row.origin.x + MENU_PANEL_PADDING;
-        let pill_right = row.max().x - MENU_PANEL_PADDING;
+        let pad_x = self.effective_panel_padding();
+        let pill_left = row.origin.x + pad_x;
+        let pill_right = row.max().x - pad_x;
         let half_thumb = MENU_SLIDER_THUMB_SIZE * 0.5;
-        let track_left = pill_left + 10.0 + half_thumb;
-        let track_right = (pill_right - 10.0 - half_thumb).max(track_left);
+        let track_left = pill_left + self.item_padding_x + half_thumb;
+        let track_right = (pill_right - self.item_padding_x - half_thumb).max(track_left);
         let lower_band_h =
             (row.size.y - MENU_SLIDER_HEADER_HEIGHT - 2.0).max(MENU_SLIDER_TRACK_HEIGHT);
         let track_center_y = row.origin.y + MENU_SLIDER_HEADER_HEIGHT + lower_band_h * 0.5;
@@ -2024,6 +2108,27 @@ pub fn emit_menu_with_rows(
 }
 
 #[must_use]
+pub fn emit_menu_with_defaults(
+    node: u64,
+    anchor_node: u64,
+    desc: &MenuDesc,
+    state: &MenuState,
+    control: ControlState,
+    defaults: Option<&WidgetStyleDefaults>,
+) -> (WidgetOutput, OverlayEntry) {
+    emit_menu_with_rows_and_quick_actions_with_defaults(
+        node,
+        anchor_node,
+        desc,
+        state,
+        control,
+        &[],
+        &[],
+        defaults,
+    )
+}
+
+#[must_use]
 pub fn emit_menu_with_rows_and_quick_actions(
     node: u64,
     anchor_node: u64,
@@ -2033,11 +2138,48 @@ pub fn emit_menu_with_rows_and_quick_actions(
     rows: &[MenuItemRenderRow<'_>],
     quick_renders: &[MenuQuickActionRender<'_>],
 ) -> (WidgetOutput, OverlayEntry) {
+    emit_menu_with_rows_and_quick_actions_with_defaults(
+        node,
+        anchor_node,
+        desc,
+        state,
+        control,
+        rows,
+        quick_renders,
+        None,
+    )
+}
+
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn emit_menu_with_rows_and_quick_actions_with_defaults(
+    node: u64,
+    anchor_node: u64,
+    desc: &MenuDesc,
+    state: &MenuState,
+    control: ControlState,
+    rows: &[MenuItemRenderRow<'_>],
+    quick_renders: &[MenuQuickActionRender<'_>],
+    defaults: Option<&WidgetStyleDefaults>,
+) -> (WidgetOutput, OverlayEntry) {
     let rect = desc.rect;
     let offset = state.scroll_offset();
     let mut primitives: Vec<GpuPrimitiveInstance> = Vec::with_capacity(desc.items.len() * 3);
     let mut payloads = Vec::new();
     let mut out = WidgetOutput::default();
+
+    let patch = desc.style_patch.merge(defaults.map_or(
+        StylePatch::EMPTY,
+        WidgetStyleDefaults::context_menu,
+    ));
+    let panel_radius = patch.radius.unwrap_or(desc.radius).max(0.0);
+    let panel_pad = desc.effective_panel_padding();
+    let hover_fill = patch.bg_hover.unwrap_or(Token::HOVER);
+    let pressed_fill = patch.bg_pressed.unwrap_or(Token::PRESSED);
+    let selected_fill = patch.bg_checked.unwrap_or(Token::NAV_SELECTED);
+    let fg_primary = patch.fg.unwrap_or(Token::TEXT_PRIMARY);
+    let fg_hover = patch.fg_hover.unwrap_or(fg_primary);
+    let fg_disabled = patch.fg_disabled.unwrap_or(Token::TEXT_DISABLED);
 
     let effective_override = desc.surface_override.or({
         if desc.backdrop_blur <= 0.0 {
@@ -2046,9 +2188,9 @@ pub fn emit_menu_with_rows_and_quick_actions(
             None
         }
     });
-    let panel_chrome = SurfaceChrome::overlay(rect, desc.z)
+    let mut panel_chrome = SurfaceChrome::overlay(rect, desc.z)
         .with_node(node)
-        .with_radius(desc.radius)
+        .with_radius(panel_radius)
         .with_elevation(OverlayElevationTier::Menu)
         .with_opacity(if control.disabled {
             crate::WINUI_DISABLED_OPACITY
@@ -2056,6 +2198,15 @@ pub fn emit_menu_with_rows_and_quick_actions(
             1.0
         })
         .with_override_opt(effective_override);
+    if let Some(bg) = patch.bg {
+        panel_chrome = panel_chrome.with_fill_token(bg);
+    }
+    if let Some(border) = patch.border {
+        panel_chrome = panel_chrome.with_border_token(border);
+    }
+    if let Some(border_width) = patch.border_width {
+        panel_chrome = panel_chrome.with_border_width(border_width);
+    }
     out = out.with_surface(panel_chrome);
 
     let row_z = desc.z.saturating_add(1);
@@ -2087,15 +2238,15 @@ pub fn emit_menu_with_rows_and_quick_actions(
             let (pill_fill, pill_visible) = if qa_disabled {
                 (Token::NONE, false)
             } else if qa_phase == PointerPhase::Pressed {
-                (Token::PRESSED, true)
+                (pressed_fill, true)
             } else if qa_phase == PointerPhase::Hovered {
-                (Token::HOVER, true)
+                (hover_fill, true)
             } else {
                 (Token::NONE, false)
             };
             let qa_radii = concentric_inner_radii(
                 [rect.origin.x, rect.origin.y, rect.width(), rect.height()],
-                [desc.radius; 4],
+                [panel_radius; 4],
                 [pill.origin.x, pill.origin.y, pill.width(), pill.height()],
                 [MENU_ITEM_RADIUS; 4],
             );
@@ -2108,9 +2259,11 @@ pub fn emit_menu_with_rows_and_quick_actions(
             out.mark_concentric_primitive(qa_prim_idx, [MENU_ITEM_RADIUS; 4]);
 
             let qa_fg = if qa_disabled {
-                Token::TEXT_DISABLED
+                fg_disabled
+            } else if qa_phase == PointerPhase::Hovered || qa_phase == PointerPhase::Pressed {
+                fg_hover
             } else {
-                Token::TEXT_PRIMARY
+                fg_primary
             };
 
             if action.icon != WidgetIcon::None {
@@ -2185,7 +2338,7 @@ pub fn emit_menu_with_rows_and_quick_actions(
         }
 
         if !desc.items.is_empty() {
-            let inset_x = MENU_PANEL_PADDING + 8.0;
+            let inset_x = panel_pad + 8.0;
             let sep_y = translated_bar.max().y + MENU_SEPARATOR_HEIGHT * 0.5 - 0.5;
             let h_div = Rect::new(
                 rect.origin.x + inset_x,
@@ -2212,7 +2365,7 @@ pub fn emit_menu_with_rows_and_quick_actions(
             .item_rect(index)
             .translate(unbound_math::Vec2::new(0.0, -offset.y));
         if item.separator {
-            let inset_x = MENU_PANEL_PADDING + 8.0;
+            let inset_x = panel_pad + 8.0;
             let line = Rect::new(
                 row.origin.x + inset_x,
                 row.center().y - 0.5,
@@ -2250,33 +2403,33 @@ pub fn emit_menu_with_rows_and_quick_actions(
             item.selected && !item.is_switch && item.checked.is_none() && item.radio.is_none();
         let (pill_fill, pill_visible) = if !selectable {
             if show_selection_indicator {
-                (Token::NAV_SELECTED, true)
+                (selected_fill, true)
             } else {
                 (Token::NONE, false)
             }
         } else if row_phase == PointerPhase::Pressed {
-            (Token::PRESSED, true)
+            (pressed_fill, true)
         } else if row_phase == PointerPhase::Hovered || active_row {
             if item.danger {
                 (Token::ERROR_SOFT, true)
             } else {
-                (Token::HOVER, true)
+                (hover_fill, true)
             }
         } else if show_selection_indicator {
-            (Token::NAV_SELECTED, true)
+            (selected_fill, true)
         } else {
             (Token::NONE, false)
         };
 
         let pill = Rect::new(
-            row.origin.x + MENU_PANEL_PADDING,
+            row.origin.x + panel_pad,
             row.origin.y + 2.0,
-            (row.size.x - MENU_PANEL_PADDING * 2.0).max(0.0),
+            (row.size.x - panel_pad * 2.0).max(0.0),
             (row.size.y - 4.0).max(0.0),
         );
         let slot_radii = concentric_inner_radii(
             [rect.origin.x, rect.origin.y, rect.width(), rect.height()],
-            [desc.radius; 4],
+            [panel_radius; 4],
             [pill.origin.x, pill.origin.y, pill.width(), pill.height()],
             [MENU_ITEM_RADIUS; 4],
         );
@@ -2291,11 +2444,13 @@ pub fn emit_menu_with_rows_and_quick_actions(
         let fg_color = if item.loading {
             Token::TEXT_SECONDARY
         } else if item_disabled {
-            Token::TEXT_DISABLED
+            fg_disabled
         } else if item.danger {
             Token::ERROR
+        } else if selectable && (row_phase == PointerPhase::Hovered || active_row) {
+            fg_hover
         } else {
-            Token::TEXT_PRIMARY
+            fg_primary
         };
         let label_glyphs = render_row.map_or(&[][..], |r| r.label_glyphs);
         let shortcut_glyphs = render_row.map_or(&[][..], |r| r.shortcut_glyphs);
@@ -2781,7 +2936,38 @@ pub fn emit_menu_with_quick_actions_and_footer_text_ctx(
     text_ctx: &mut TextCtx<'_>,
     footer_popover: Option<&mut NestedHoverPopoverState>,
 ) -> (WidgetOutput, OverlayEntry) {
+    emit_menu_with_quick_actions_and_footer_text_ctx_with_defaults(
+        node,
+        anchor_node,
+        desc,
+        state,
+        control,
+        row_phases,
+        quick_action_phases,
+        label_font_size,
+        text_ctx,
+        footer_popover,
+        None,
+    )
+}
+
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn emit_menu_with_quick_actions_and_footer_text_ctx_with_defaults(
+    node: u64,
+    anchor_node: u64,
+    desc: &MenuDesc,
+    state: &MenuState,
+    control: ControlState,
+    row_phases: &[PointerPhase],
+    quick_action_phases: &[PointerPhase],
+    label_font_size: f32,
+    text_ctx: &mut TextCtx<'_>,
+    footer_popover: Option<&mut NestedHoverPopoverState>,
+    defaults: Option<&WidgetStyleDefaults>,
+) -> (WidgetOutput, OverlayEntry) {
     let label_inset_x = desc.label_inset_x();
+    let panel_pad = desc.effective_panel_padding();
     let offset = state.scroll_offset();
     let row_z = desc.z.saturating_add(1);
     let dialect = KeyDisplayDialect::host_default();
@@ -2816,8 +3002,8 @@ pub fn emit_menu_with_quick_actions_and_footer_text_ctx(
         let row_rect = desc
             .item_rect(idx)
             .translate(unbound_math::Vec2::new(0.0, -offset.y));
-        let pill_left = row_rect.origin.x + MENU_PANEL_PADDING;
-        let pill_right = row_rect.max().x - MENU_PANEL_PADDING;
+        let pill_left = row_rect.origin.x + panel_pad;
+        let pill_right = row_rect.max().x - panel_pad;
         let label_left = pill_left + label_inset_x;
         let content_right = row_content_right(pill_right, label_left, item);
 
@@ -2982,7 +3168,7 @@ pub fn emit_menu_with_quick_actions_and_footer_text_ctx(
         })
         .collect();
 
-    let (mut out, entry) = emit_menu_with_rows_and_quick_actions(
+    let (mut out, entry) = emit_menu_with_rows_and_quick_actions_with_defaults(
         node,
         anchor_node,
         desc,
@@ -2990,6 +3176,7 @@ pub fn emit_menu_with_quick_actions_and_footer_text_ctx(
         control,
         &render_rows,
         &quick_renders,
+        defaults,
     );
     let list_clip_idx = if !out.clips.is_empty() {
         Some(0u32)
@@ -4970,5 +5157,102 @@ mod tests {
         assert!((row1_ind.opacity() - 0.30).abs() < 0.02);
 
         assert_eq!(sel_out.primitives[8].opacity(), 0.0);
+    }
+
+    #[test]
+    fn menu_desc_density_and_resolved_theme_context_menu_overrides() {
+        let items = vec![
+            MenuItem::action("Cut").with_id("cut"),
+            MenuItem::action("Copy").with_id("copy"),
+            MenuItem::action("Paste").with_id("paste"),
+        ];
+
+        let compact = MenuDesc::context_menu(Rect::new(0.0, 0.0, 180.0, 0.0), items.clone())
+            .with_density(unbound_theme::ResolvedDensity::for_preset(
+                unbound_theme::ThemeDensityPreset::Compact,
+            ));
+        let standard = MenuDesc::context_menu(Rect::new(0.0, 0.0, 180.0, 0.0), items.clone())
+            .with_density(unbound_theme::ResolvedDensity::for_preset(
+                unbound_theme::ThemeDensityPreset::Standard,
+            ));
+        let comfortable = MenuDesc::context_menu(Rect::new(0.0, 0.0, 180.0, 0.0), items.clone())
+            .with_density(unbound_theme::ResolvedDensity::for_preset(
+                unbound_theme::ThemeDensityPreset::Comfortable,
+            ));
+        assert!(compact.item_height < standard.item_height);
+        assert!(standard.item_height < comfortable.item_height);
+        assert!(compact.panel_padding() < standard.panel_padding());
+        assert!(standard.panel_padding() < comfortable.panel_padding());
+        assert!(compact.item_padding_x() < standard.item_padding_x());
+        assert!(standard.item_padding_x() < comfortable.item_padding_x());
+        assert!(compact.content_height() < standard.content_height());
+        assert!(standard.content_height() < comfortable.content_height());
+
+        let mut theme_file = unbound_theme::ThemeFile::new(unbound_theme::ThemeMeta::new(
+            "ctx-menu-test",
+            "ContextMenu Test",
+        ));
+        theme_file.density.preset = Some(unbound_theme::ThemeDensityPreset::Comfortable);
+        theme_file.widgets.insert(
+            unbound_theme::ThemeWidgetKind::ContextMenu.name().to_owned(),
+            unbound_theme::ThemeWidgetStylePatch {
+                bg: Some("CUSTOM_12".to_owned()),
+                bg_hover: Some("CUSTOM_13".to_owned()),
+                border: Some("CUSTOM_14".to_owned()),
+                radius: Some(14.0),
+                border_width: Some(2.0),
+                padding_x: Some(16.0),
+                padding_y: Some(7.0),
+                height: Some(38.0),
+                ..unbound_theme::ThemeWidgetStylePatch::default()
+            },
+        );
+        for theme_kind in [
+            unbound_theme::ThemeKind::Dark,
+            unbound_theme::ThemeKind::Light,
+            unbound_theme::ThemeKind::HighContrast,
+        ] {
+            let resolve_ctx = unbound_theme::ThemeResolveContext::new(
+                unbound_theme::AccessibilityContext::new(theme_kind, true),
+                unbound_theme::CornerContext::default(),
+                1.0,
+            );
+            let (resolved, _) = unbound_theme::resolve_theme_file(
+                &theme_file,
+                &unbound_theme::ThemeSet::default_set(),
+                resolve_ctx,
+            );
+            let mut desc = MenuDesc::context_menu(Rect::new(0.0, 0.0, 200.0, 0.0), items.clone())
+                .apply_resolved_theme(&resolved);
+            desc.rect.size.y = desc.content_height();
+            assert!((desc.radius - 14.0).abs() < 0.01);
+            assert!((desc.item_height - 38.0).abs() < 0.01);
+            assert!((desc.panel_padding() - 7.0).abs() < 0.01);
+            assert!((desc.item_padding_x() - 16.0).abs() < 0.01);
+
+            let defaults = WidgetStyleDefaults::from_resolved_theme(&resolved);
+            let mut state = MenuState::new();
+            state.highlighted = Some(0);
+            let (out, _) = emit_menu_with_defaults(
+                701,
+                1,
+                &desc,
+                &state,
+                ControlState::default(),
+                Some(&defaults),
+            );
+            let chrome = out
+                .surfaces
+                .first()
+                .expect("context menu must emit SurfaceChrome");
+            assert!((chrome.corner_radii[0] - 14.0).abs() < 0.01);
+            assert_eq!(chrome.fill_override, Some(Token::custom(12)));
+            assert_eq!(chrome.border_override, Some(Token::custom(14)));
+            assert_eq!(chrome.border_width_override, Some(2.0));
+            assert_eq!(
+                out.primitives[0].fill_token_or_uv,
+                u32::from(Token::custom(13).raw())
+            );
+        }
     }
 }
