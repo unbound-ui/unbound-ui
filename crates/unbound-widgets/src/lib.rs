@@ -44,6 +44,7 @@ pub mod surface_chrome;
 pub mod surface_fill;
 pub mod tab_actions_flyout;
 pub mod tab_hover_preview;
+pub mod tab_reorder_motion;
 pub mod tab_strip_actions;
 pub mod tiling;
 pub mod title_bar;
@@ -89,6 +90,11 @@ pub use layout_transition::{
     WidgetLayoutTransitionSnapshot, stable_layout_item_key, stable_layout_item_key_u64,
     stable_layout_item_keys_from_labels, stable_layout_row_keys_from_cells,
     to_container_local_rect,
+};
+pub use tab_reorder_motion::{
+    DEFAULT_TAB_REORDER_MAX_OFFSET, DEFAULT_TAB_REORDER_MIN_TRIGGER_DELTA,
+    DEFAULT_TAB_REORDER_REST_THRESHOLD, DEFAULT_TAB_REORDER_REST_VELOCITY,
+    DEFAULT_TAB_REORDER_STIFFNESS, TabReorderMotionConfig, TabReorderMotionState,
 };
 
 pub use selection_indicator::{

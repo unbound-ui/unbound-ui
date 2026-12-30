@@ -1550,6 +1550,7 @@ pub struct WorkspaceTabStripWidget {
     pub hovered_action_node: Option<u64>,
     pub pressed_action_node: Option<u64>,
     pub focused_action_node: Option<u64>,
+    pub tab_visual_offsets: Vec<f32>,
 }
 
 impl WorkspaceTabStripWidget {
@@ -1574,6 +1575,7 @@ impl WorkspaceTabStripWidget {
             hovered_action_node: None,
             pressed_action_node: None,
             focused_action_node: None,
+            tab_visual_offsets: Vec::new(),
         }
     }
 
@@ -1603,7 +1605,14 @@ impl WorkspaceTabStripWidget {
             hovered_action_node: None,
             pressed_action_node: None,
             focused_action_node: None,
+            tab_visual_offsets: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_tab_visual_offsets(mut self, offsets: Vec<f32>) -> Self {
+        self.tab_visual_offsets = offsets;
+        self
     }
 
     #[must_use]
@@ -2022,10 +2031,22 @@ impl UiWidget for WorkspaceTabStripWidget {
 
         let chrome_tokens = ShellChromeTabTokens::attached();
         for (index, item) in self.items.iter().enumerate() {
-            let card_rect = strip_layout.tab_rects[index];
-            if card_rect.size.x <= 0.5 || card_rect.size.y <= 0.5 {
+            let raw_card_rect = strip_layout.tab_rects[index];
+            if raw_card_rect.size.x <= 0.5 || raw_card_rect.size.y <= 0.5 {
                 continue;
             }
+            let dx = self
+                .tab_visual_offsets
+                .get(index)
+                .copied()
+                .filter(|v| v.is_finite() && v.abs() >= 0.01)
+                .unwrap_or(0.0);
+            let mut card_rect = raw_card_rect;
+            card_rect.origin.x += dx;
+            let close_rect_shifted = strip_layout.close_rects[index].map(|mut r| {
+                r.origin.x += dx;
+                r
+            });
             let card_key = workspace_tab_card_node(self.group_key, item.slot_id);
             let card_phase = self.node_pointer_phase(card_key);
             let (card_border, card_border_w) = if let Some(highlight) = item.border_highlight {
@@ -2055,11 +2076,19 @@ impl UiWidget for WorkspaceTabStripWidget {
             let is_pinned_boundary = strip_layout.pinned_divider_rect.is_some()
                 && item.pinned
                 && self.items.get(index + 1).is_some_and(|n| !n.pinned);
+            let next_moving = next_visible_idx.is_some_and(|ni| {
+                self.tab_visual_offsets
+                    .get(ni)
+                    .copied()
+                    .is_some_and(|v| v.is_finite() && v.abs() >= 0.5)
+            });
             let show_divider = !item.active
                 && card_phase == PointerPhase::Idle
                 && next_visible_idx.is_some()
                 && !next_active_or_hot
-                && !is_pinned_boundary;
+                && !is_pinned_boundary
+                && dx.abs() < 0.5
+                && !next_moving;
             out.primitives.push(emit_shell_chrome_tab_divider(
                 card_rect,
                 show_divider,
@@ -2125,8 +2154,8 @@ impl UiWidget for WorkspaceTabStripWidget {
 
             let card_cy = card_rect.origin.y + card_rect.size.y * 0.5;
             let mut content_left = card_rect.origin.x + SHELL_CHROME_ICON_LEFT_INSET;
-            let mut content_right = strip_layout.close_rects[index]
-                .map_or(card_rect.max().x - 8.0, |c| c.origin.x - 4.0);
+            let mut content_right =
+                close_rect_shifted.map_or(card_rect.max().x - 8.0, |c| c.origin.x - 4.0);
 
             if item.is_nested && content_left + 13.0 <= content_right {
                 let icon_rect = Rect::new(content_left, card_cy - 5.5, 11.0, 11.0);
@@ -2302,7 +2331,7 @@ impl UiWidget for WorkspaceTabStripWidget {
                     .with_position_in_set(index + 1, self.items.len()),
             ));
 
-            if let Some(close_rect) = strip_layout.close_rects[index] {
+            if let Some(close_rect) = close_rect_shifted {
                 let close_key = workspace_tab_close_node(self.group_key, item.slot_id);
                 let close_phase = self.node_pointer_phase(close_key);
                 let close_token = if self.interaction_blocked {
@@ -5718,5 +5747,91 @@ mod tests {
         assert!(fallback_slot.is_none());
         assert!((fallback_drag.origin.x - 580.0).abs() < 1e-3);
         assert!((fallback_drag.max().x - (1440.0 - 138.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn tab_visual_offsets_shift_emitted_cards_and_close_buttons() {
+        let group_key = 707u64;
+        let items = vec![
+            WorkspaceTabVisualItem::new(10, "First"),
+            WorkspaceTabVisualItem::new(20, "Second"),
+        ];
+        let bounds = Rect::new(0.0, 0.0, 520.0, 38.0);
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        let base_widget = WorkspaceTabStripWidget::embedded(group_key, items.clone());
+        let base_out =
+            base_widget.emit_laid_out(1, bounds, ControlState::default(), &(), &mut text_ctx);
+
+        let shifted_widget = WorkspaceTabStripWidget::embedded(group_key, items)
+            .with_tab_visual_offsets(vec![0.0, 48.0]);
+        let shifted_out =
+            shifted_widget.emit_laid_out(1, bounds, ControlState::default(), &(), &mut text_ctx);
+
+        let card0_key = workspace_tab_card_node(group_key, 10);
+        let card1_key = workspace_tab_card_node(group_key, 20);
+        let close1_key = workspace_tab_close_node(group_key, 20);
+
+        let base_c0 = base_out
+            .sub_hits
+            .iter()
+            .find(|h| h.node == card0_key)
+            .unwrap()
+            .bounds
+            .origin
+            .x;
+        let shift_c0 = shifted_out
+            .sub_hits
+            .iter()
+            .find(|h| h.node == card0_key)
+            .unwrap()
+            .bounds
+            .origin
+            .x;
+        assert!((shift_c0 - base_c0).abs() < 1e-3);
+
+        let base_c1 = base_out
+            .sub_hits
+            .iter()
+            .find(|h| h.node == card1_key)
+            .unwrap()
+            .bounds
+            .origin
+            .x;
+        let shift_c1 = shifted_out
+            .sub_hits
+            .iter()
+            .find(|h| h.node == card1_key)
+            .unwrap()
+            .bounds
+            .origin
+            .x;
+        assert!((shift_c1 - (base_c1 + 48.0)).abs() < 1e-3);
+
+        let base_x1 = base_out
+            .sub_hits
+            .iter()
+            .find(|h| h.node == close1_key)
+            .unwrap()
+            .bounds
+            .origin
+            .x;
+        let shift_x1 = shifted_out
+            .sub_hits
+            .iter()
+            .find(|h| h.node == close1_key)
+            .unwrap()
+            .bounds
+            .origin
+            .x;
+        assert!((shift_x1 - (base_x1 + 48.0)).abs() < 1e-3);
     }
 }
