@@ -27,16 +27,16 @@ use unbound_widgets::{
     ScrollPersistence, SplitGripStyle, SplitPane, SplitterBar, SplitterLineAlign,
     TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT,
     TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutKeyActivation,
-    TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, TitleBarInlineSlotSpec, UiWidget,
-    VERTICAL_STRIP_COLLAPSED_WIDTH, VERTICAL_STRIP_DEFAULT_WIDTH, VERTICAL_STRIP_MAX_WIDTH,
-    VERTICAL_STRIP_MIN_WIDTH, VerticalTabStripHoverState, VerticalTabStripLayout,
-    VerticalTabStripWidget, WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_STRIP_BUTTON_GAP,
-    WORKSPACE_TAB_LIST_BUTTON_WIDTH, WidgetOutput, WindowCaptionButtons,
-    WorkspaceContentOverlayScrim, WorkspaceDockingPreviewMotionState, WorkspaceDockingPreviewSpec,
-    WorkspaceDockingPreviewWidget, WorkspaceGroupMergePreview, WorkspacePaneFrameWidget,
-    WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState,
-    WorkspaceSpacesFlyoutWidget, WorkspaceTabColorGroupTag, WorkspaceTabStripLayout,
-    WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
+    TabFlyoutRow, TabFlyoutRowKind, TabReorderMotionState, TextCtx, TitleBarDesc,
+    TitleBarInlineSlotSpec, UiWidget, VERTICAL_STRIP_COLLAPSED_WIDTH, VERTICAL_STRIP_DEFAULT_WIDTH,
+    VERTICAL_STRIP_MAX_WIDTH, VERTICAL_STRIP_MIN_WIDTH, VerticalTabStripHoverState,
+    VerticalTabStripLayout, VerticalTabStripWidget, WORKSPACE_PINNED_TAB_WIDTH,
+    WORKSPACE_STRIP_BUTTON_GAP, WORKSPACE_TAB_LIST_BUTTON_WIDTH, WidgetOutput,
+    WindowCaptionButtons, WorkspaceContentOverlayScrim, WorkspaceDockingPreviewMotionState,
+    WorkspaceDockingPreviewSpec, WorkspaceDockingPreviewWidget, WorkspaceGroupMergePreview,
+    WorkspacePaneFrameWidget, WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry,
+    WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget, WorkspaceTabColorGroupTag,
+    WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
     collect_recently_closed_entries, compute_fused_title_bar_layout,
     compute_fused_title_bar_layout_with_inline_slot, format_unnamed_nested_title,
     resolve_tab_actions_flyout_item_close_index, resolve_tab_actions_flyout_section_node,
@@ -397,6 +397,8 @@ pub struct WorkspaceWindowShell {
     hover_preview_suppressed_override: bool,
     overflow_menu_group: Option<WorkspaceNodeId>,
     tab_scroll_offsets: FxHashMap<WorkspaceNodeId, f32>,
+    tab_reorder_motions: FxHashMap<WorkspaceNodeId, TabReorderMotionState>,
+    last_motion_policy: MotionPolicy,
     last_active_slots: FxHashMap<WorkspaceNodeId, Option<SlotId>>,
     last_pointer_pos: Option<Vec2>,
     last_clock_secs: Option<f64>,
@@ -476,6 +478,8 @@ impl WorkspaceWindowShell {
             hover_preview_suppressed_override: false,
             overflow_menu_group: None,
             tab_scroll_offsets: FxHashMap::default(),
+            tab_reorder_motions: FxHashMap::default(),
+            last_motion_policy: MotionPolicy::normal(),
             last_active_slots: FxHashMap::default(),
             last_pointer_pos: None,
             last_clock_secs: None,
@@ -600,6 +604,44 @@ impl WorkspaceWindowShell {
         } else {
             Some((target.rect, target.is_nest, 0.0))
         }
+    }
+
+    #[must_use]
+    pub fn is_tab_reorder_animating(&self) -> bool {
+        self.tab_reorder_motions
+            .values()
+            .any(TabReorderMotionState::is_animating)
+    }
+
+    fn sync_group_tab_reorder_offsets(
+        &mut self,
+        group_id: WorkspaceNodeId,
+        items: &[WorkspaceTabVisualItem],
+        tab_rects: &[Rect],
+        strip_origin: f32,
+        scroll_offset: f32,
+        vertical: bool,
+    ) -> Vec<f32> {
+        let dragged_id = self
+            .tab_drag
+            .filter(|s| s.dragging && s.group_id == group_id)
+            .map(|s| s.slot_id.0);
+        let slots: Vec<(u64, f32)> = items
+            .iter()
+            .zip(tab_rects.iter())
+            .map(|(item, rect)| {
+                let axis_pos = if vertical {
+                    rect.origin.y
+                } else {
+                    rect.origin.x
+                };
+                (item.slot_id, axis_pos - strip_origin + scroll_offset)
+            })
+            .collect();
+        let motion = self.tab_reorder_motions.entry(group_id).or_default();
+        motion.sync_layout(&slots, dragged_id, self.last_motion_policy);
+        let ids: Vec<u64> = items.iter().map(|item| item.slot_id).collect();
+        motion.offsets_for_ids(&ids)
     }
 
     #[must_use]
@@ -1649,10 +1691,21 @@ impl WorkspaceWindowShell {
                 if self.advance_vertical_hover(dt_ms) {
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
+                let motion_policy = ctx.motion_policy();
+                self.last_motion_policy = motion_policy;
+                let mut tab_reorder_dirty = false;
+                for motion in self.tab_reorder_motions.values_mut() {
+                    if motion.is_animating() {
+                        let _ = motion.step(*dt, motion_policy);
+                        tab_reorder_dirty = true;
+                    }
+                }
+                if tab_reorder_dirty {
+                    outcome.dirty |= DirtyFlags::PAINT;
+                }
                 if self.docking_preview_motion.is_active() {
                     let prev_state = self.docking_preview_motion.current_render_state();
-                    let still_animating =
-                        self.docking_preview_motion.step(*dt, ctx.motion_policy());
+                    let still_animating = self.docking_preview_motion.step(*dt, motion_policy);
                     self.last_docking_preview_clock_secs = Some(ctx.time);
                     if still_animating
                         || self.docking_preview_motion.current_render_state() != prev_state
@@ -3408,12 +3461,13 @@ impl WorkspaceWindowShell {
                                 let v_add_rect = v_layout.add_button_rect;
                                 let v_add_dropdown_rect = v_layout.add_dropdown_button_rect;
                                 let v_tab_list_rect = v_layout.tab_list_button_rect;
+                                let v_tab_rects = v_layout.tab_rects.clone();
                                 self.last_vertical_strip_layout = Some(v_layout);
                                 let flyout_open =
                                     !v_pinned && self.vertical_hover_state.flyout_open;
                                 let flyout_w =
                                     self.workspace.policy().clamped_vertical_strip_width_dp();
-                                if flyout_open {
+                                let active_v_tab_rects = if flyout_open {
                                     let flyout_rect = Rect::new(
                                         v_rect.origin.x,
                                         v_rect.origin.y,
@@ -3440,6 +3494,7 @@ impl WorkspaceWindowShell {
                                         flyout_layout.add_dropdown_button_rect,
                                         Placement::BottomStart,
                                     );
+                                    flyout_layout.tab_rects
                                 } else {
                                     if let Some(anchor) = v_tab_list_rect {
                                         self.last_tab_actions_anchor_rect = Some(anchor);
@@ -3455,8 +3510,18 @@ impl WorkspaceWindowShell {
                                         v_add_dropdown_rect,
                                         placement,
                                     );
-                                }
+                                    v_tab_rects
+                                };
+                                let v_tab_offsets = self.sync_group_tab_reorder_offsets(
+                                    v_group.id,
+                                    &items,
+                                    &active_v_tab_rects,
+                                    v_rect.origin.y,
+                                    scroll_y,
+                                    true,
+                                );
                                 let mut v_widget = VerticalTabStripWidget::new(group_key, items)
+                                    .with_tab_visual_offsets(v_tab_offsets)
                                     .with_add_dropdown(self.config.show_add_dropdown)
                                     .with_show_tab_list_button(self.config.show_tab_list_button)
                                     .with_action_pointer_state(
@@ -3667,12 +3732,13 @@ impl WorkspaceWindowShell {
                                 let v_add_rect = v_layout.add_button_rect;
                                 let v_add_dropdown_rect = v_layout.add_dropdown_button_rect;
                                 let v_tab_list_rect = v_layout.tab_list_button_rect;
+                                let v_tab_rects = v_layout.tab_rects.clone();
                                 self.last_vertical_strip_layout = Some(v_layout);
                                 let flyout_open =
                                     !v_pinned && self.vertical_hover_state.flyout_open;
                                 let flyout_w =
                                     self.workspace.policy().clamped_vertical_strip_width_dp();
-                                if flyout_open {
+                                let active_v_tab_rects = if flyout_open {
                                     let flyout_rect = Rect::new(
                                         v_rect.origin.x,
                                         v_rect.origin.y,
@@ -3699,6 +3765,7 @@ impl WorkspaceWindowShell {
                                         flyout_layout.add_dropdown_button_rect,
                                         Placement::BottomStart,
                                     );
+                                    flyout_layout.tab_rects
                                 } else {
                                     if let Some(anchor) = v_tab_list_rect {
                                         self.last_tab_actions_anchor_rect = Some(anchor);
@@ -3714,8 +3781,18 @@ impl WorkspaceWindowShell {
                                         v_add_dropdown_rect,
                                         placement,
                                     );
-                                }
+                                    v_tab_rects
+                                };
+                                let v_tab_offsets = self.sync_group_tab_reorder_offsets(
+                                    v_group.id,
+                                    &items,
+                                    &active_v_tab_rects,
+                                    v_rect.origin.y,
+                                    scroll_y,
+                                    true,
+                                );
                                 let mut v_widget = VerticalTabStripWidget::new(group_key, items)
+                                    .with_tab_visual_offsets(v_tab_offsets)
                                     .with_add_dropdown(self.config.show_add_dropdown)
                                     .with_show_tab_list_button(self.config.show_tab_list_button)
                                     .with_action_pointer_state(
@@ -3876,6 +3953,14 @@ impl WorkspaceWindowShell {
                                     26.0,
                                 ))
                             });
+                        let fused_tab_offsets = self.sync_group_tab_reorder_offsets(
+                            root_group.id,
+                            &items,
+                            &fused_layout.tab_strip.tab_rects,
+                            bar_rect.origin.x,
+                            scroll_x,
+                            false,
+                        );
                         self.last_inline_slot_docked = fused_layout.inline_slot_rect.is_some();
                         self.last_fused_layout = Some(fused_layout);
                         self.strip_rects.insert(root_group.id, bar_rect);
@@ -3906,6 +3991,7 @@ impl WorkspaceWindowShell {
                                 caption.total_width(),
                                 TITLE_BAR_DRAG_ID,
                             )
+                            .with_tab_visual_offsets(fused_tab_offsets)
                             .with_add_dropdown(self.config.show_add_dropdown)
                             .with_show_tab_list_button(self.config.show_tab_list_button)
                             .with_pointer_state(
@@ -4702,7 +4788,16 @@ impl WorkspaceWindowShell {
                         Placement::BottomStart,
                     );
 
+                    let emb_tab_offsets = self.sync_group_tab_reorder_offsets(
+                        group.id,
+                        &items,
+                        &emb_layout.tab_rects,
+                        strip_rect.origin.x,
+                        scroll_x,
+                        false,
+                    );
                     let mut strip_widget = WorkspaceTabStripWidget::embedded(group_key, items)
+                        .with_tab_visual_offsets(emb_tab_offsets)
                         .with_add_dropdown(self.config.show_add_dropdown)
                         .with_show_tab_list_button(self.config.show_tab_list_button)
                         .with_pointer_state(
@@ -9253,5 +9348,53 @@ mod tests {
                 .tab_actions_flyout_state()
                 .is_section_collapsed(TabFlyoutSection::OpenTabs)
         );
+    }
+
+    #[test]
+    fn same_group_tab_reorder_animates_and_settles_on_tick() {
+        let (mut shell, gid, slots) = make_shell_with_tabs(3);
+        let mut delegate = FlyoutTestDelegate::new(false);
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+
+        let items_initial = vec![
+            WorkspaceTabVisualItem::new(slots[0].0, "Tab 1"),
+            WorkspaceTabVisualItem::new(slots[1].0, "Tab 2"),
+            WorkspaceTabVisualItem::new(slots[2].0, "Tab 3"),
+        ];
+        let rects = vec![
+            Rect::new(0.0, 0.0, 140.0, 36.0),
+            Rect::new(140.0, 0.0, 140.0, 36.0),
+            Rect::new(280.0, 0.0, 140.0, 36.0),
+        ];
+        let initial_offsets =
+            shell.sync_group_tab_reorder_offsets(gid, &items_initial, &rects, 0.0, 0.0, false);
+        assert!(initial_offsets.is_empty());
+        assert!(!shell.is_tab_reorder_animating());
+
+        let items_reordered = vec![
+            WorkspaceTabVisualItem::new(slots[0].0, "Tab 1"),
+            WorkspaceTabVisualItem::new(slots[2].0, "Tab 3"),
+            WorkspaceTabVisualItem::new(slots[1].0, "Tab 2"),
+        ];
+        let offsets =
+            shell.sync_group_tab_reorder_offsets(gid, &items_reordered, &rects, 0.0, 0.0, false);
+        assert_eq!(offsets.len(), 3);
+        assert!((offsets[0]).abs() < 0.01);
+        assert!((offsets[1] - 140.0).abs() < 0.01);
+        assert!((offsets[2] + 140.0).abs() < 0.01);
+        assert!(shell.is_tab_reorder_animating());
+
+        let tick_out =
+            shell.handle_event(&AppEvent::Tick { dt: 1.0 / 60.0 }, &mut ctx, &mut delegate);
+        assert!(tick_out.dirty.contains(DirtyFlags::PAINT));
+
+        for _ in 0..120 {
+            let _ = shell.handle_event(&AppEvent::Tick { dt: 1.0 / 60.0 }, &mut ctx, &mut delegate);
+        }
+        assert!(!shell.is_tab_reorder_animating());
+
+        let idle_tick =
+            shell.handle_event(&AppEvent::Tick { dt: 1.0 / 60.0 }, &mut ctx, &mut delegate);
+        assert!(!idle_tick.dirty.contains(DirtyFlags::PAINT));
     }
 }

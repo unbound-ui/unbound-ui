@@ -1286,6 +1286,7 @@ pub struct TabsState {
     pub scroll_x: f32,
     pub dragging: Option<TabDragSession>,
     pub tear_off_threshold: f32,
+    pub reorder_motion: crate::tab_reorder_motion::TabReorderMotionState,
     motion_policy: MotionPolicy,
     initialised: bool,
 }
@@ -1312,9 +1313,31 @@ impl TabsState {
             scroll_x: 0.0,
             dragging: None,
             tear_off_threshold: TAB_TEAR_OFF_THRESHOLD,
+            reorder_motion: crate::tab_reorder_motion::TabReorderMotionState::new(),
             motion_policy: MotionPolicy::normal(),
             initialised: false,
         }
+    }
+
+    #[must_use]
+    pub fn tab_visual_offset_x(&self, desc: &TabsDesc, index: usize) -> f32 {
+        desc.items
+            .get(index)
+            .map_or(0.0, |item| self.reorder_motion.offset_for(item.id))
+    }
+
+    fn sync_reorder_motion(&mut self, desc: &TabsDesc, policy: MotionPolicy) {
+        let slots: Vec<(u64, f32)> = desc
+            .items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let local_x = desc.tab_rect(idx, 0.0).origin.x - desc.rect.origin.x;
+                (item.id, local_x)
+            })
+            .collect();
+        let dragged_id = self.dragging.map(|d| d.id);
+        self.reorder_motion.sync_layout(&slots, dragged_id, policy);
     }
 
     pub fn handle_command(
@@ -1382,6 +1405,8 @@ impl TabsState {
         let (x, width) = self.indicator_target(desc);
         self.indicator_x.snap_to(x);
         self.indicator_w.snap_to(width);
+        self.sync_reorder_motion(desc, MotionPolicy::reduced());
+        self.reorder_motion.snap_all();
         self.initialised = true;
     }
 
@@ -1400,6 +1425,7 @@ impl TabsState {
             let target_w = self.indicator_w.target;
             self.indicator_x.snap_to(target_x);
             self.indicator_w.snap_to(target_w);
+            self.reorder_motion.snap_all();
         }
     }
 
@@ -1415,6 +1441,7 @@ impl TabsState {
         let (x, width) = self.indicator_target(desc);
         self.indicator_x.set_target(x);
         self.indicator_w.set_target(width);
+        self.sync_reorder_motion(desc, self.motion_policy);
     }
 
     pub fn advance(&mut self, dt: f32) -> bool {
@@ -1428,12 +1455,15 @@ impl TabsState {
         let moving_w = self
             .indicator_w
             .step_with_category(dt, policy, MotionCategory::Movement);
-        moving_x || moving_w
+        let moving_reorder = self.reorder_motion.step(dt, policy);
+        moving_x || moving_w || moving_reorder
     }
 
     #[must_use]
     pub fn is_animating(&self) -> bool {
-        !self.indicator_x.is_settled() || !self.indicator_w.is_settled()
+        !self.indicator_x.is_settled()
+            || !self.indicator_w.is_settled()
+            || self.reorder_motion.is_animating()
     }
 
     #[must_use]
@@ -1694,10 +1724,12 @@ pub fn emit_tab(
     let Some(item) = desc.items.get(index) else {
         return WidgetOutput::default();
     };
-    let rect = desc.tab_rect(index, state.scroll_x);
+    let dx = state.tab_visual_offset_x(desc, index);
+    let mut rect = desc.tab_rect(index, state.scroll_x);
     if rect.size.x <= 0.0 {
         return WidgetOutput::default();
     }
+    rect.origin.x += dx;
     let active = index == state.active_index(desc);
     let disabled = control.disabled;
     let mut primitives = Vec::with_capacity(8 + label.len());
@@ -1825,10 +1857,13 @@ pub fn emit_tab(
             primitives.push(right_border);
 
             let active_idx = state.active_index(desc);
+            let next_dx = state.tab_visual_offset_x(desc, index + 1);
             let show_divider = !active
                 && control.phase == PointerPhase::Idle
                 && index + 1 < desc.count()
-                && index + 1 != active_idx;
+                && index + 1 != active_idx
+                && dx.abs() < 0.5
+                && next_dx.abs() < 0.5;
             primitives.push(emit_shell_chrome_tab_divider(
                 rect,
                 show_divider,
@@ -1873,7 +1908,8 @@ pub fn emit_tab(
     let mut icons = Vec::new();
     let item_opacity = item.opacity.clamp(0.0, 1.0);
     let effective_icon = item.effective_icon();
-    if let Some(icon_r) = desc.icon_rect(index, state.scroll_x) {
+    if let Some(mut icon_r) = desc.icon_rect(index, state.scroll_x) {
+        icon_r.origin.x += dx;
         push_widget_icon_command_with_opacity(
             &effective_icon,
             icon_r,
@@ -1947,9 +1983,10 @@ pub fn emit_tab_close(
     control: ControlState,
     tokens: TabsTokens,
 ) -> WidgetOutput {
-    let Some(rect) = desc.close_rect(index, state.scroll_x) else {
+    let Some(mut rect) = desc.close_rect(index, state.scroll_x) else {
         return WidgetOutput::default();
     };
+    rect.origin.x += state.tab_visual_offset_x(desc, index);
     let disabled = control.disabled;
     let color = if disabled {
         Token::TEXT_DISABLED
@@ -2359,7 +2396,9 @@ pub fn emit_tabs_with_action_control_states(
             continue;
         }
         shell_content_right = shell_content_right.max(tab_r.max().x);
-        let label_r = desc.label_rect(idx, st.scroll_x);
+        let dx = st.tab_visual_offset_x(desc, idx);
+        let mut label_r = desc.label_rect(idx, st.scroll_x);
+        label_r.origin.x += dx;
         let has_icon = desc.icon_rect(idx, st.scroll_x).is_some();
         let has_close = desc.close_rect(idx, st.scroll_x).is_some();
         let align_x = match desc.style {
@@ -4891,5 +4930,47 @@ mod tests {
         fixed.rect = Rect::new(0.0, 0.0, ideal_fixed, TAB_STRIP_HEIGHT);
         assert!((fixed.effective_tab_width() - 168.0).abs() < 1e-4);
         assert!(!fixed.overflow_scroll_buttons_active());
+    }
+
+    #[test]
+    fn reorder_sync_animates_displaced_tabs_and_shifts_emitted_geometry() {
+        let mut desc = TabsDesc::new(
+            Rect::new(0.0, 0.0, 600.0, TAB_STRIP_HEIGHT),
+            &["Alpha", "Beta", "Gamma"],
+        );
+        let mut st = TabsState::new(0);
+        st.sync(&desc);
+        assert!(!st.is_animating());
+
+        desc.items.swap(1, 2);
+        st.sync(&desc);
+        assert!(st.is_animating());
+        let dx_1 = st.tab_visual_offset_x(&desc, 1);
+        let dx_2 = st.tab_visual_offset_x(&desc, 2);
+        assert!(dx_1 > 10.0, "expected positive FLIP offset for tab moved left, got {dx_1}");
+        assert!(dx_2 < -10.0, "expected negative FLIP offset for tab moved right, got {dx_2}");
+
+        let base_rect_1 = desc.tab_rect(1, st.scroll_x);
+        let tab_out = emit_tab(&desc, &st, 1, ControlState::default(), &[], TabsTokens::for_desc(&desc));
+        let emitted_x = tab_out.hit.expect("tab hit").bounds.origin.x;
+        assert!((emitted_x - (base_rect_1.origin.x + dx_1)).abs() < 0.05);
+
+        let base_close_1 = desc.close_rect(1, st.scroll_x).expect("close rect");
+        let close_out = emit_tab_close(99, &desc, &st, 1, ControlState::default(), TabsTokens::for_desc(&desc));
+        let emitted_close_x = close_out.hit.expect("close hit").bounds.origin.x;
+        assert!((emitted_close_x - (base_close_1.origin.x + dx_1)).abs() < 0.05);
+
+        for _ in 0..120 {
+            st.advance(1.0 / 60.0);
+        }
+        assert!(!st.is_animating());
+        assert_eq!(st.tab_visual_offset_x(&desc, 1), 0.0);
+        assert_eq!(st.tab_visual_offset_x(&desc, 2), 0.0);
+
+        st.set_motion_policy(MotionPolicy::reduced());
+        desc.items.swap(1, 2);
+        st.sync(&desc);
+        assert!(!st.is_animating());
+        assert_eq!(st.tab_visual_offset_x(&desc, 1), 0.0);
     }
 }

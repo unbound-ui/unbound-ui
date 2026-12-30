@@ -742,6 +742,7 @@ pub struct VerticalTabStripWidget {
     pub interaction_blocked: bool,
     pub z: u16,
     pub persistence_key: PersistKey,
+    pub tab_visual_offsets: Vec<f32>,
 }
 
 impl VerticalTabStripWidget {
@@ -782,7 +783,14 @@ impl VerticalTabStripWidget {
             interaction_blocked: false,
             z: WorkspaceZLayer::FusedTabStrip.z_base(),
             persistence_key: PersistKey::new("workspace.vertical_tab_strip"),
+            tab_visual_offsets: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_tab_visual_offsets(mut self, offsets: Vec<f32>) -> Self {
+        self.tab_visual_offsets = offsets;
+        self
     }
 
     #[must_use]
@@ -1363,10 +1371,18 @@ impl VerticalTabStripWidget {
         }
 
         for (idx, item) in self.items.iter().enumerate() {
-            let rect = layout.tab_rects[idx];
-            if rect.size.x <= 1.0 || rect.size.y <= 1.0 {
+            let raw_rect = layout.tab_rects[idx];
+            if raw_rect.size.x <= 1.0 || raw_rect.size.y <= 1.0 {
                 continue;
             }
+            let dy = self
+                .tab_visual_offsets
+                .get(idx)
+                .copied()
+                .filter(|v| v.is_finite() && v.abs() >= 0.01)
+                .unwrap_or(0.0);
+            let mut rect = raw_rect;
+            rect.origin.y += dy;
             let card_key = workspace_tab_card_node(self.group_key, item.slot_id);
             let is_hovered = self.hovered_slot_id == Some(item.slot_id);
 
@@ -1548,10 +1564,11 @@ impl VerticalTabStripWidget {
             ));
 
             if show_close_btn
-                && let Some(close_r) = layout.close_rects[idx]
+                && let Some(mut close_r) = layout.close_rects[idx]
                 && close_r.size.x > 1.0
                 && close_r.size.y > 1.0
             {
+                close_r.origin.y += dy;
                 let close_key = workspace_tab_close_node(self.group_key, item.slot_id);
                 emit_close_glyph(
                     close_r,
@@ -3470,5 +3487,79 @@ mod tests {
         hidden_widget.collapsed = true;
         let hidden_out = emit_for_test(&hidden_widget, collapsed_rect);
         assert!(!hidden_out.sub_hits.iter().any(|h| h.node == list_key));
+    }
+
+    #[test]
+    fn tab_visual_offsets_shift_emitted_rows_and_close_buttons() {
+        let group_key = 808u64;
+        let mut second = WorkspaceTabVisualItem::new(22, "Bottom");
+        second.active = true;
+        let items = vec![WorkspaceTabVisualItem::new(11, "Top"), second];
+        let rect = Rect::new(0.0, 0.0, 220.0, 400.0);
+
+        let base_widget = VerticalTabStripWidget::new(group_key, items.clone());
+        let base_out = emit_for_test(&base_widget, rect);
+
+        let shifted_widget =
+            VerticalTabStripWidget::new(group_key, items).with_tab_visual_offsets(vec![0.0, -32.0]);
+        let shifted_out = emit_for_test(&shifted_widget, rect);
+
+        let row0_key = workspace_tab_card_node(group_key, 11);
+        let row1_key = workspace_tab_card_node(group_key, 22);
+        let close1_key = workspace_tab_close_node(group_key, 22);
+
+        let base_y0 = base_out
+            .sub_hits
+            .iter()
+            .find(|h| h.node == row0_key)
+            .unwrap()
+            .bounds
+            .origin
+            .y;
+        let shift_y0 = shifted_out
+            .sub_hits
+            .iter()
+            .find(|h| h.node == row0_key)
+            .unwrap()
+            .bounds
+            .origin
+            .y;
+        assert!((shift_y0 - base_y0).abs() < 1e-3);
+
+        let base_y1 = base_out
+            .sub_hits
+            .iter()
+            .find(|h| h.node == row1_key)
+            .unwrap()
+            .bounds
+            .origin
+            .y;
+        let shift_y1 = shifted_out
+            .sub_hits
+            .iter()
+            .find(|h| h.node == row1_key)
+            .unwrap()
+            .bounds
+            .origin
+            .y;
+        assert!((shift_y1 - (base_y1 - 32.0)).abs() < 1e-3);
+
+        let base_cy1 = base_out
+            .sub_hits
+            .iter()
+            .find(|h| h.node == close1_key)
+            .unwrap()
+            .bounds
+            .origin
+            .y;
+        let shift_cy1 = shifted_out
+            .sub_hits
+            .iter()
+            .find(|h| h.node == close1_key)
+            .unwrap()
+            .bounds
+            .origin
+            .y;
+        assert!((shift_cy1 - (base_cy1 - 32.0)).abs() < 1e-3);
     }
 }
