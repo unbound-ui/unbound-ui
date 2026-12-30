@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use crate::telemetry::DEFAULT_RAM_SAMPLE_INTERVAL_MS;
 use unbound_abi::Edges;
@@ -382,10 +382,21 @@ pub fn compute_performance_diff(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PendingCustomMetricOp {
+    Upsert(CustomMetric),
+    SetGroup {
+        group: String,
+        metrics: Vec<CustomMetric>,
+    },
+    Remove(String),
+    ClearGroup(String),
+    ClearAll,
+}
+
 #[derive(Clone, Debug)]
 pub struct PerformanceCollector {
     consumers: TelemetryConsumers,
-    history: VecDeque<PerformanceFrameSample>,
     history_cap: usize,
     budget_ms: f32,
     fps_limit: u32,
@@ -395,7 +406,8 @@ pub struct PerformanceCollector {
     memory_sample_interval_ms: f64,
     smoothed_fps: f32,
     smoothed_work_ms: f32,
-    custom_metrics: Vec<CustomMetric>,
+    scratch_active_works: Vec<f32>,
+    scratch_active_intervals: Vec<f32>,
     snapshot: PerformanceSnapshot,
     recording: Option<RecordingSession>,
     last_recording_summary: Option<PerformanceRecordingSummary>,
@@ -424,9 +436,12 @@ impl Default for PerformanceCollector {
 impl PerformanceCollector {
     #[must_use]
     pub fn new() -> Self {
+        let snapshot = PerformanceSnapshot {
+            history: Vec::with_capacity(DEFAULT_PERF_HISTORY_CAP),
+            ..PerformanceSnapshot::default()
+        };
         Self {
             consumers: TelemetryConsumers::NONE,
-            history: VecDeque::with_capacity(DEFAULT_PERF_HISTORY_CAP),
             history_cap: DEFAULT_PERF_HISTORY_CAP,
             budget_ms: DEFAULT_PERF_BUDGET_MS,
             fps_limit: 0,
@@ -436,8 +451,9 @@ impl PerformanceCollector {
             memory_sample_interval_ms: DEFAULT_RAM_SAMPLE_INTERVAL_MS,
             smoothed_fps: 0.0,
             smoothed_work_ms: 0.0,
-            custom_metrics: Vec::new(),
-            snapshot: PerformanceSnapshot::default(),
+            scratch_active_works: Vec::with_capacity(DEFAULT_PERF_HISTORY_CAP),
+            scratch_active_intervals: Vec::with_capacity(DEFAULT_PERF_HISTORY_CAP),
+            snapshot,
             recording: None,
             last_recording_summary: None,
             tlsf_topology_requested: false,
@@ -647,32 +663,71 @@ impl PerformanceCollector {
         self.snapshot.budget_ms = self.budget_ms;
     }
 
+    pub fn upsert_custom_metric(&mut self, metric: CustomMetric) {
+        if let Some(existing) = self
+            .snapshot
+            .custom_metrics
+            .iter_mut()
+            .find(|m| m.label == metric.label && m.group == metric.group)
+        {
+            *existing = metric;
+        } else {
+            self.snapshot.custom_metrics.push(metric);
+        }
+    }
+
+    pub fn set_custom_metrics_group(
+        &mut self,
+        group: impl Into<String>,
+        metrics: Vec<CustomMetric>,
+    ) {
+        let group = group.into();
+        self.snapshot
+            .custom_metrics
+            .retain(|m| m.group.as_deref() != Some(group.as_str()));
+        for mut metric in metrics {
+            metric.group = Some(group.clone());
+            self.upsert_custom_metric(metric);
+        }
+    }
+
+    pub fn remove_custom_metric(&mut self, label: &str) {
+        self.snapshot.custom_metrics.retain(|m| m.label != label);
+    }
+
+    pub fn clear_custom_metric_group(&mut self, group: &str) {
+        self.snapshot
+            .custom_metrics
+            .retain(|m| m.group.as_deref() != Some(group));
+    }
+
     pub fn set_custom_metric(
         &mut self,
         label: impl Into<String>,
         value: impl Into<String>,
         detail: Option<String>,
     ) {
-        let label = label.into();
-        let value = value.into();
-        if let Some(existing) = self.custom_metrics.iter_mut().find(|m| m.label == label) {
-            existing.value = value;
-            existing.detail = detail;
-        } else {
-            self.custom_metrics.push(CustomMetric {
-                label,
-                value,
-                detail,
-                severity: None,
-                group: None,
-            });
+        let mut metric = CustomMetric::new(label, value);
+        if let Some(detail) = detail {
+            metric = metric.with_detail(detail);
         }
-        self.snapshot.custom_metrics = self.custom_metrics.clone();
+        self.upsert_custom_metric(metric);
     }
 
     pub fn clear_custom_metrics(&mut self) {
-        self.custom_metrics.clear();
         self.snapshot.custom_metrics.clear();
+    }
+
+    pub(crate) fn apply_pending_custom_metric_op(&mut self, op: PendingCustomMetricOp) {
+        match op {
+            PendingCustomMetricOp::Upsert(metric) => self.upsert_custom_metric(metric),
+            PendingCustomMetricOp::SetGroup { group, metrics } => {
+                self.set_custom_metrics_group(group, metrics);
+            }
+            PendingCustomMetricOp::Remove(label) => self.remove_custom_metric(&label),
+            PendingCustomMetricOp::ClearGroup(group) => self.clear_custom_metric_group(&group),
+            PendingCustomMetricOp::ClearAll => self.clear_custom_metrics(),
+        }
     }
 
     pub fn toggle_visible(&mut self) -> bool {
@@ -843,9 +898,19 @@ impl PerformanceCollector {
             primitives: input.gpu_stats.submitted,
             is_idle_wake,
         };
-        self.history.push_back(sample);
-        while self.history.len() > self.history_cap {
-            self.history.pop_front();
+        if self.history_cap > 0 {
+            if self.snapshot.history.len() < self.history_cap {
+                self.snapshot.history.push(sample);
+            } else {
+                let len = self.snapshot.history.len();
+                if len > self.history_cap {
+                    self.snapshot.history.drain(..(len - self.history_cap + 1));
+                    self.snapshot.history.push(sample);
+                } else {
+                    self.snapshot.history.rotate_left(1);
+                    self.snapshot.history[len - 1] = sample;
+                }
+            }
         }
         if let Some(session) = self.recording.as_mut() {
             session.record_sample(sample, input.now_ms);
@@ -885,8 +950,6 @@ impl PerformanceCollector {
         self.snapshot.upload_bytes = input.gpu_stats.bytes_uploaded;
         self.snapshot.incremental_upload = input.incremental_upload;
         self.snapshot.watermarks = watermarks;
-        self.snapshot.history = self.history.iter().copied().collect();
-        self.snapshot.custom_metrics = self.custom_metrics.clone();
 
         if should_refresh_display {
             self.last_display_refresh_ms = Some(input.now_ms);
@@ -899,40 +962,40 @@ impl PerformanceCollector {
         }
     }
 
-    fn compute_window_stats(&self) -> (f32, f32, f32) {
-        let mut active_works: Vec<f32> = self
-            .history
-            .iter()
-            .filter(|s| !s.is_idle_wake)
-            .map(|s| s.work_ms)
-            .collect();
-        let mut active_intervals: Vec<f32> = self
-            .history
-            .iter()
-            .filter(|s| !s.is_idle_wake && s.interval_ms > 0.05)
-            .map(|s| s.interval_ms)
-            .collect();
+    fn compute_window_stats(&mut self) -> (f32, f32, f32) {
+        self.scratch_active_works.clear();
+        self.scratch_active_intervals.clear();
+        for sample in &self.snapshot.history {
+            if !sample.is_idle_wake {
+                self.scratch_active_works.push(sample.work_ms);
+                if sample.interval_ms > 0.05 {
+                    self.scratch_active_intervals.push(sample.interval_ms);
+                }
+            }
+        }
 
-        if active_works.is_empty() {
-            let fallback = self.history.back().map_or(0.0, |s| s.work_ms);
+        if self.scratch_active_works.is_empty() {
+            let fallback = self.snapshot.history.last().map_or(0.0, |s| s.work_ms);
             return (fallback, fallback, self.smoothed_fps);
         }
 
-        let avg = active_works.iter().sum::<f32>() / active_works.len() as f32;
-        active_works.sort_unstable_by(f32::total_cmp);
-        let p95_idx = ((active_works.len() as f32 * 0.95).ceil() as usize)
+        let avg =
+            self.scratch_active_works.iter().sum::<f32>() / self.scratch_active_works.len() as f32;
+        self.scratch_active_works.sort_unstable_by(f32::total_cmp);
+        let p95_idx = ((self.scratch_active_works.len() as f32 * 0.95).ceil() as usize)
             .saturating_sub(1)
-            .min(active_works.len() - 1);
-        let p95 = active_works[p95_idx];
+            .min(self.scratch_active_works.len() - 1);
+        let p95 = self.scratch_active_works[p95_idx];
 
-        let fps_1_low = if active_intervals.is_empty() {
+        let fps_1_low = if self.scratch_active_intervals.is_empty() {
             self.smoothed_fps
         } else {
-            active_intervals.sort_unstable_by(f32::total_cmp);
-            let low_idx = ((active_intervals.len() as f32 * 0.99).ceil() as usize)
+            self.scratch_active_intervals
+                .sort_unstable_by(f32::total_cmp);
+            let low_idx = ((self.scratch_active_intervals.len() as f32 * 0.99).ceil() as usize)
                 .saturating_sub(1)
-                .min(active_intervals.len() - 1);
-            let worst_interval = active_intervals[low_idx].max(0.1);
+                .min(self.scratch_active_intervals.len() - 1);
+            let worst_interval = self.scratch_active_intervals[low_idx].max(0.1);
             (1000.0 / worst_interval).min(8000.0)
         };
 
@@ -1137,5 +1200,188 @@ mod tests {
         assert_eq!(collector.snapshot().custom_metrics[0].value, "5");
         collector.clear_custom_metrics();
         assert!(collector.snapshot().custom_metrics.is_empty());
+    }
+
+    #[test]
+    fn custom_metric_group_lifecycle_and_isolation() {
+        let mut collector = PerformanceCollector::new();
+
+        collector.set_custom_metric("Ungrouped", "1", None);
+        collector.upsert_custom_metric(
+            CustomMetric::new("QueueDepth", "4")
+                .with_group("Worker")
+                .with_severity(unbound_widgets::PerfSeverity::Good)
+                .with_detail("idle"),
+        );
+        collector.upsert_custom_metric(
+            CustomMetric::new("QueueDepth", "9")
+                .with_group("Network")
+                .with_severity(unbound_widgets::PerfSeverity::Caution)
+                .with_detail("burst"),
+        );
+        assert_eq!(collector.snapshot().custom_metrics.len(), 3);
+
+        collector.upsert_custom_metric(
+            CustomMetric::new("QueueDepth", "12")
+                .with_group("Worker")
+                .with_severity(unbound_widgets::PerfSeverity::Critical)
+                .with_detail("saturated"),
+        );
+        assert_eq!(collector.snapshot().custom_metrics.len(), 3);
+        let worker_metric = collector
+            .snapshot()
+            .custom_metrics
+            .iter()
+            .find(|m| m.group.as_deref() == Some("Worker") && m.label == "QueueDepth")
+            .expect("worker metric");
+        assert_eq!(worker_metric.value, "12");
+        assert_eq!(
+            worker_metric.severity,
+            Some(unbound_widgets::PerfSeverity::Critical)
+        );
+        assert_eq!(worker_metric.detail.as_deref(), Some("saturated"));
+
+        collector.set_custom_metrics_group(
+            "Worker",
+            vec![
+                CustomMetric::new("ActiveJobs", "2")
+                    .with_severity(unbound_widgets::PerfSeverity::Info),
+                CustomMetric::new("PendingJobs", "0")
+                    .with_severity(unbound_widgets::PerfSeverity::Good),
+            ],
+        );
+        let worker_metrics: Vec<&CustomMetric> = collector
+            .snapshot()
+            .custom_metrics
+            .iter()
+            .filter(|m| m.group.as_deref() == Some("Worker"))
+            .collect();
+        assert_eq!(worker_metrics.len(), 2);
+        assert_eq!(worker_metrics[0].label, "ActiveJobs");
+        assert_eq!(worker_metrics[1].label, "PendingJobs");
+
+        let net_metric = collector
+            .snapshot()
+            .custom_metrics
+            .iter()
+            .find(|m| m.group.as_deref() == Some("Network"))
+            .expect("network metric preserved");
+        assert_eq!(net_metric.label, "QueueDepth");
+        assert_eq!(net_metric.value, "9");
+
+        collector.remove_custom_metric("ActiveJobs");
+        assert!(
+            collector
+                .snapshot()
+                .custom_metrics
+                .iter()
+                .all(|m| m.label != "ActiveJobs")
+        );
+
+        collector.clear_custom_metric_group("Worker");
+        assert!(
+            collector
+                .snapshot()
+                .custom_metrics
+                .iter()
+                .all(|m| m.group.as_deref() != Some("Worker"))
+        );
+        assert_eq!(collector.snapshot().custom_metrics.len(), 2);
+
+        collector.clear_custom_metrics();
+        assert!(collector.snapshot().custom_metrics.is_empty());
+    }
+
+    struct CountingAllocator;
+
+    thread_local! {
+        static COUNTING_ENABLED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        static THREAD_ALLOC_COUNT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    fn record_thread_alloc() {
+        let _ = COUNTING_ENABLED.try_with(|enabled| {
+            if enabled.get() {
+                let _ = THREAD_ALLOC_COUNT.try_with(|count| count.set(count.get() + 1));
+            }
+        });
+    }
+
+    // SAFETY: 仅在测试二进制中转发至标准系统分配器并在当前线程计数，不改变内存布局与对齐保证。
+    unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
+        unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+            record_thread_alloc();
+            // SAFETY: 参数 layout 由 Rust 分配器契约保证合法，直接委托给 System。
+            unsafe { std::alloc::System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+            // SAFETY: ptr 与 layout 均来自同一 System 分配器，直接委托释放。
+            unsafe { std::alloc::System.dealloc(ptr, layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+            record_thread_alloc();
+            // SAFETY: 参数 layout 由 Rust 分配器契约保证合法，直接委托给 System。
+            unsafe { std::alloc::System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(
+            &self,
+            ptr: *mut u8,
+            layout: std::alloc::Layout,
+            new_size: usize,
+        ) -> *mut u8 {
+            record_thread_alloc();
+            // SAFETY: ptr、layout 与 new_size 由 Rust 分配器契约保证合法，直接委托给 System。
+            unsafe { std::alloc::System.realloc(ptr, layout, new_size) }
+        }
+    }
+
+    #[global_allocator]
+    static TEST_COUNTING_ALLOCATOR: CountingAllocator = CountingAllocator;
+
+    #[test]
+    fn steady_state_record_frame_and_snapshot_perform_zero_heap_allocations() {
+        let mut collector = PerformanceCollector::new();
+        collector.upsert_custom_metric(
+            CustomMetric::new("Pipeline", "3.2 ms")
+                .with_group("Runtime")
+                .with_severity(unbound_widgets::PerfSeverity::Good)
+                .with_detail("steady"),
+        );
+
+        let warmup_frames = DEFAULT_PERF_HISTORY_CAP + 32;
+        let mut now_ms = 0.0_f64;
+        for i in 0..warmup_frames {
+            now_ms += 16.67;
+            let work_ms = 4.0 + (i % 7) as f32 * 0.5;
+            collector.record_frame(sample_input(now_ms, work_ms));
+        }
+
+        let snap_ptr = core::ptr::from_ref(collector.snapshot());
+        assert_eq!(collector.snapshot().history.len(), DEFAULT_PERF_HISTORY_CAP);
+
+        THREAD_ALLOC_COUNT.with(|count| count.set(0));
+        COUNTING_ENABLED.with(|enabled| enabled.set(true));
+
+        let mut acc_fps = 0.0_f32;
+        for i in 0..300_u32 {
+            now_ms += 16.67;
+            let work_ms = 3.5 + (i % 9) as f32 * 0.4;
+            collector.record_frame(sample_input(now_ms, work_ms));
+            let snap = collector.snapshot();
+            assert!(core::ptr::eq(core::ptr::from_ref(snap), snap_ptr));
+            acc_fps += snap.fps + snap.frame_ms_p95 + snap.fps_1_percent_low;
+        }
+
+        COUNTING_ENABLED.with(|enabled| enabled.set(false));
+        let alloc_count = THREAD_ALLOC_COUNT.with(core::cell::Cell::get);
+
+        assert!(acc_fps.is_finite() && acc_fps > 0.0);
+        assert_eq!(
+            alloc_count, 0,
+            "steady-state record_frame + compute_window_stats + snapshot must perform 0 heap allocations, got {alloc_count}"
+        );
     }
 }

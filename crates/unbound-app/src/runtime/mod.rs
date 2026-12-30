@@ -3343,12 +3343,8 @@ impl<A: Application> AppRuntime<A> {
     }
 
     pub(crate) fn sync_performance_commands_from_ctx(&mut self) {
-        if self.ctx.pending_clear_custom_metrics {
-            self.ctx.pending_clear_custom_metrics = false;
-            self.performance.clear_custom_metrics();
-        }
-        for (label, value, detail) in self.ctx.pending_custom_metrics.drain(..) {
-            self.performance.set_custom_metric(label, value, detail);
+        for op in self.ctx.pending_custom_metrics.drain(..) {
+            self.performance.apply_pending_custom_metric_op(op);
         }
         if let Some(vis) = self.ctx.pending_perf_visible.take() {
             let effective_vis = vis && self.host_capabilities.perf_overlay;

@@ -1,10 +1,61 @@
 
+use super::PerfSeverity;
 use serde::{Deserialize, Serialize};
 use unbound_gpu::{GpuMemoryLedger, GpuVramTelemetry, VramBudgetAvailability};
 
 pub const DEFAULT_OVERDRAW_GRID_COLS: u32 = 32;
 pub const DEFAULT_OVERDRAW_GRID_ROWS: u32 = 18;
 pub const DEFAULT_MAX_CAPTURED_PRIMITIVES: usize = 2048;
+
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MetricThreshold {
+    pub warn: f32,
+    pub critical: f32,
+    pub higher_is_worse: bool,
+}
+
+impl MetricThreshold {
+    #[must_use]
+    pub const fn new(warn: f32, critical: f32, higher_is_worse: bool) -> Self {
+        Self {
+            warn,
+            critical,
+            higher_is_worse,
+        }
+    }
+
+    #[must_use]
+    pub const fn higher_is_worse(warn: f32, critical: f32) -> Self {
+        Self::new(warn, critical, true)
+    }
+
+    #[must_use]
+    pub const fn lower_is_worse(warn: f32, critical: f32) -> Self {
+        Self::new(warn, critical, false)
+    }
+
+    #[must_use]
+    pub fn evaluate(&self, value: f32) -> PerfSeverity {
+        if value.is_nan() || !self.warn.is_finite() || !self.critical.is_finite() {
+            return PerfSeverity::Idle;
+        }
+        if self.higher_is_worse {
+            if value >= self.critical {
+                PerfSeverity::Critical
+            } else if value >= self.warn {
+                PerfSeverity::Caution
+            } else {
+                PerfSeverity::Good
+            }
+        } else if value <= self.critical {
+            PerfSeverity::Critical
+        } else if value <= self.warn {
+            PerfSeverity::Caution
+        } else {
+            PerfSeverity::Good
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -472,5 +523,63 @@ mod gpu_vram_telemetry_serde {
             is_software_rasterizer: repr.is_software_rasterizer,
             availability,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metric_threshold_evaluates_higher_is_worse_ranges_and_boundaries() {
+        let latency = MetricThreshold::higher_is_worse(12.5, 16.6);
+        assert_eq!(latency.evaluate(0.0), PerfSeverity::Good);
+        assert_eq!(latency.evaluate(12.49), PerfSeverity::Good);
+        assert_eq!(latency.evaluate(12.5), PerfSeverity::Caution);
+        assert_eq!(latency.evaluate(15.0), PerfSeverity::Caution);
+        assert_eq!(latency.evaluate(16.6), PerfSeverity::Critical);
+        assert_eq!(latency.evaluate(33.3), PerfSeverity::Critical);
+    }
+
+    #[test]
+    fn metric_threshold_evaluates_lower_is_worse_ranges_and_boundaries() {
+        let throughput = MetricThreshold::lower_is_worse(55.0, 30.0);
+        assert_eq!(throughput.evaluate(120.0), PerfSeverity::Good);
+        assert_eq!(throughput.evaluate(55.01), PerfSeverity::Good);
+        assert_eq!(throughput.evaluate(55.0), PerfSeverity::Caution);
+        assert_eq!(throughput.evaluate(45.0), PerfSeverity::Caution);
+        assert_eq!(throughput.evaluate(30.0), PerfSeverity::Critical);
+        assert_eq!(throughput.evaluate(10.0), PerfSeverity::Critical);
+    }
+
+    #[test]
+    fn metric_threshold_handles_non_finite_values_and_thresholds() {
+        let rising = MetricThreshold::higher_is_worse(10.0, 20.0);
+        assert_eq!(rising.evaluate(f32::NAN), PerfSeverity::Idle);
+        assert_eq!(rising.evaluate(f32::INFINITY), PerfSeverity::Critical);
+        assert_eq!(rising.evaluate(f32::NEG_INFINITY), PerfSeverity::Good);
+
+        let falling = MetricThreshold::lower_is_worse(60.0, 30.0);
+        assert_eq!(falling.evaluate(f32::NAN), PerfSeverity::Idle);
+        assert_eq!(falling.evaluate(f32::INFINITY), PerfSeverity::Good);
+        assert_eq!(falling.evaluate(f32::NEG_INFINITY), PerfSeverity::Critical);
+
+        let nan_warn = MetricThreshold::new(f32::NAN, 20.0, true);
+        assert_eq!(nan_warn.evaluate(15.0), PerfSeverity::Idle);
+
+        let inf_critical = MetricThreshold::new(10.0, f32::INFINITY, true);
+        assert_eq!(inf_critical.evaluate(15.0), PerfSeverity::Idle);
+    }
+
+    #[test]
+    fn metric_threshold_constructors_and_equality() {
+        assert_eq!(
+            MetricThreshold::higher_is_worse(12.0, 16.0),
+            MetricThreshold::new(12.0, 16.0, true)
+        );
+        assert_eq!(
+            MetricThreshold::lower_is_worse(55.0, 30.0),
+            MetricThreshold::new(55.0, 30.0, false)
+        );
     }
 }
