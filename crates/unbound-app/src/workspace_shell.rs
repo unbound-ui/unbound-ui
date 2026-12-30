@@ -383,6 +383,19 @@ impl UiWidget for WindowChromeEntryWidget {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TabStripMotionMode {
+    Fused,
+    Embedded,
+    Vertical,
+}
+
+#[derive(Clone, Debug)]
+struct GroupTabReorderMotion {
+    mode: TabStripMotionMode,
+    state: TabReorderMotionState,
+}
+
 pub struct WorkspaceWindowShell {
     workspace: Workspace,
     config: WorkspaceShellConfig,
@@ -397,7 +410,7 @@ pub struct WorkspaceWindowShell {
     hover_preview_suppressed_override: bool,
     overflow_menu_group: Option<WorkspaceNodeId>,
     tab_scroll_offsets: FxHashMap<WorkspaceNodeId, f32>,
-    tab_reorder_motions: FxHashMap<WorkspaceNodeId, TabReorderMotionState>,
+    tab_reorder_motions: FxHashMap<WorkspaceNodeId, GroupTabReorderMotion>,
     last_motion_policy: MotionPolicy,
     last_active_slots: FxHashMap<WorkspaceNodeId, Option<SlotId>>,
     last_pointer_pos: Option<Vec2>,
@@ -610,7 +623,7 @@ impl WorkspaceWindowShell {
     pub fn is_tab_reorder_animating(&self) -> bool {
         self.tab_reorder_motions
             .values()
-            .any(TabReorderMotionState::is_animating)
+            .any(|entry| entry.state.is_animating())
     }
 
     fn sync_group_tab_reorder_offsets(
@@ -620,8 +633,9 @@ impl WorkspaceWindowShell {
         tab_rects: &[Rect],
         strip_origin: f32,
         scroll_offset: f32,
-        vertical: bool,
+        mode: TabStripMotionMode,
     ) -> Vec<f32> {
+        let vertical = matches!(mode, TabStripMotionMode::Vertical);
         let dragged_id = self
             .tab_drag
             .filter(|s| s.dragging && s.group_id == group_id)
@@ -638,10 +652,22 @@ impl WorkspaceWindowShell {
                 (item.slot_id, axis_pos - strip_origin + scroll_offset)
             })
             .collect();
-        let motion = self.tab_reorder_motions.entry(group_id).or_default();
-        motion.sync_layout(&slots, dragged_id, self.last_motion_policy);
+        let entry =
+            self.tab_reorder_motions
+                .entry(group_id)
+                .or_insert_with(|| GroupTabReorderMotion {
+                    mode,
+                    state: TabReorderMotionState::new(),
+                });
+        if entry.mode != mode {
+            entry.mode = mode;
+            entry.state.clear();
+        }
+        entry
+            .state
+            .sync_layout(&slots, dragged_id, self.last_motion_policy);
         let ids: Vec<u64> = items.iter().map(|item| item.slot_id).collect();
-        motion.offsets_for_ids(&ids)
+        entry.state.offsets_for_ids(&ids)
     }
 
     #[must_use]
@@ -1695,8 +1721,8 @@ impl WorkspaceWindowShell {
                 self.last_motion_policy = motion_policy;
                 let mut tab_reorder_dirty = false;
                 for motion in self.tab_reorder_motions.values_mut() {
-                    if motion.is_animating() {
-                        let _ = motion.step(*dt, motion_policy);
+                    if motion.state.is_animating() {
+                        let _ = motion.state.step(*dt, motion_policy);
                         tab_reorder_dirty = true;
                     }
                 }
@@ -3518,7 +3544,7 @@ impl WorkspaceWindowShell {
                                     &active_v_tab_rects,
                                     v_rect.origin.y,
                                     scroll_y,
-                                    true,
+                                    TabStripMotionMode::Vertical,
                                 );
                                 let mut v_widget = VerticalTabStripWidget::new(group_key, items)
                                     .with_tab_visual_offsets(v_tab_offsets)
@@ -3789,7 +3815,7 @@ impl WorkspaceWindowShell {
                                     &active_v_tab_rects,
                                     v_rect.origin.y,
                                     scroll_y,
-                                    true,
+                                    TabStripMotionMode::Vertical,
                                 );
                                 let mut v_widget = VerticalTabStripWidget::new(group_key, items)
                                     .with_tab_visual_offsets(v_tab_offsets)
@@ -3959,7 +3985,7 @@ impl WorkspaceWindowShell {
                             &fused_layout.tab_strip.tab_rects,
                             bar_rect.origin.x,
                             scroll_x,
-                            false,
+                            TabStripMotionMode::Fused,
                         );
                         self.last_inline_slot_docked = fused_layout.inline_slot_rect.is_some();
                         self.last_fused_layout = Some(fused_layout);
@@ -4794,7 +4820,7 @@ impl WorkspaceWindowShell {
                         &emb_layout.tab_rects,
                         strip_rect.origin.x,
                         scroll_x,
-                        false,
+                        TabStripMotionMode::Embedded,
                     );
                     let mut strip_widget = WorkspaceTabStripWidget::embedded(group_key, items)
                         .with_tab_visual_offsets(emb_tab_offsets)
@@ -9366,8 +9392,14 @@ mod tests {
             Rect::new(140.0, 0.0, 140.0, 36.0),
             Rect::new(280.0, 0.0, 140.0, 36.0),
         ];
-        let initial_offsets =
-            shell.sync_group_tab_reorder_offsets(gid, &items_initial, &rects, 0.0, 0.0, false);
+        let initial_offsets = shell.sync_group_tab_reorder_offsets(
+            gid,
+            &items_initial,
+            &rects,
+            0.0,
+            0.0,
+            TabStripMotionMode::Fused,
+        );
         assert!(initial_offsets.is_empty());
         assert!(!shell.is_tab_reorder_animating());
 
@@ -9376,8 +9408,14 @@ mod tests {
             WorkspaceTabVisualItem::new(slots[2].0, "Tab 3"),
             WorkspaceTabVisualItem::new(slots[1].0, "Tab 2"),
         ];
-        let offsets =
-            shell.sync_group_tab_reorder_offsets(gid, &items_reordered, &rects, 0.0, 0.0, false);
+        let offsets = shell.sync_group_tab_reorder_offsets(
+            gid,
+            &items_reordered,
+            &rects,
+            0.0,
+            0.0,
+            TabStripMotionMode::Fused,
+        );
         assert_eq!(offsets.len(), 3);
         assert!((offsets[0]).abs() < 0.01);
         assert!((offsets[1] - 140.0).abs() < 0.01);

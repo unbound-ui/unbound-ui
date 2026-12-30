@@ -2313,7 +2313,7 @@ impl UiWidget for WorkspaceTabStripWidget {
 
             if !self.interaction_blocked {
                 out.sub_hits.push(
-                    HitRegion::new(card_key, hit_layer, u32::from(card_z), card_rect)
+                    HitRegion::new(card_key, hit_layer, u32::from(card_z), raw_card_rect)
                         .with_cursor(CursorKind::Pointer),
                 );
             }
@@ -2331,7 +2331,9 @@ impl UiWidget for WorkspaceTabStripWidget {
                     .with_position_in_set(index + 1, self.items.len()),
             ));
 
-            if let Some(close_rect) = close_rect_shifted {
+            if let (Some(raw_close_rect), Some(close_rect)) =
+                (strip_layout.close_rects[index], close_rect_shifted)
+            {
                 let close_key = workspace_tab_close_node(self.group_key, item.slot_id);
                 let close_phase = self.node_pointer_phase(close_key);
                 let close_token = if self.interaction_blocked {
@@ -2354,7 +2356,7 @@ impl UiWidget for WorkspaceTabStripWidget {
 
                 if !self.interaction_blocked {
                     out.sub_hits.push(
-                        HitRegion::new(close_key, hit_layer, u32::from(close_z), close_rect)
+                        HitRegion::new(close_key, hit_layer, u32::from(close_z), raw_close_rect)
                             .with_cursor(CursorKind::Pointer),
                     );
                 }
@@ -5814,7 +5816,7 @@ mod tests {
             .bounds
             .origin
             .x;
-        assert!((shift_c1 - (base_c1 + 48.0)).abs() < 1e-3);
+        assert!((shift_c1 - base_c1).abs() < 1e-3);
 
         let base_x1 = base_out
             .sub_hits
@@ -5832,6 +5834,46 @@ mod tests {
             .bounds
             .origin
             .x;
-        assert!((shift_x1 - (base_x1 + 48.0)).abs() < 1e-3);
+        assert!((shift_x1 - base_x1).abs() < 1e-3);
+
+        let base_a11y_c1 = base_out
+            .sub_a11y
+            .iter()
+            .find(|(k, _)| *k == card1_key)
+            .unwrap()
+            .1
+            .bounds
+            .origin
+            .x;
+        let shift_a11y_c1 = shifted_out
+            .sub_a11y
+            .iter()
+            .find(|(k, _)| *k == card1_key)
+            .unwrap()
+            .1
+            .bounds
+            .origin
+            .x;
+        assert!((shift_a11y_c1 - (base_a11y_c1 + 48.0)).abs() < 1e-3);
+
+        let base_a11y_x1 = base_out
+            .sub_a11y
+            .iter()
+            .find(|(k, _)| *k == close1_key)
+            .unwrap()
+            .1
+            .bounds
+            .origin
+            .x;
+        let shift_a11y_x1 = shifted_out
+            .sub_a11y
+            .iter()
+            .find(|(k, _)| *k == close1_key)
+            .unwrap()
+            .1
+            .bounds
+            .origin
+            .x;
+        assert!((shift_a11y_x1 - (base_a11y_x1 + 48.0)).abs() < 1e-3);
     }
 }
