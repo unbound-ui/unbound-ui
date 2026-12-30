@@ -90,3 +90,9 @@ backdrop_source_native = "系統原生"
 backdrop_source_self_drawn = "引擎自繪"
 backdrop_source_auto = "自動"
 backdrop_plan_summary_with_fallback = "{summary}（{reason}）"
+
+# Built-in text input / text area context menu labels
+text_menu_cut = "剪下"
+text_menu_copy = "複製"
+text_menu_paste = "貼上"
+text_menu_select_all = "全選"

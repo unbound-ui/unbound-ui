@@ -90,3 +90,9 @@ backdrop_source_native = "시스템 기본"
 backdrop_source_self_drawn = "엔진 자체 그리기"
 backdrop_source_auto = "자동"
 backdrop_plan_summary_with_fallback = "{summary} ({reason})"
+
+# Built-in text input / text area context menu labels
+text_menu_cut = "잘라내기"
+text_menu_copy = "복사"
+text_menu_paste = "붙여넣기"
+text_menu_select_all = "모두 선택"

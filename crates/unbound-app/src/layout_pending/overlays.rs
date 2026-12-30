@@ -94,8 +94,16 @@ impl<A: Application> AppRuntime<A> {
             return;
         }
         let strings =
-            unbound_devtools::DevToolsStrings::for_locale(self.inspector.devtools().locale);
-        let items = crate::text_copy_fallback::compose_builtin_text_menu_items(menu.mode, &strings);
+            crate::i18n::text_context_menu_strings(self.ctx.i18n.borrow().active_locale_enum());
+        let items = match menu.mode {
+            crate::text_copy_fallback::BuiltinTextContextMenuMode::Editable => {
+                crate::text_copy_fallback::compose_editable_text_menu_items(
+                    crate::text_copy_fallback::EditableTextMenuState::default_editable(),
+                    &strings,
+                )
+            }
+            mode => crate::text_copy_fallback::compose_builtin_text_menu_items(mode, &strings),
+        };
         if items.is_empty()
             && menu.mode != crate::text_copy_fallback::BuiltinTextContextMenuMode::SystemOnly
         {
@@ -104,16 +112,13 @@ impl<A: Application> AppRuntime<A> {
         }
         let mut ctx_state = unbound_widgets::ContextMenuState::new();
         ctx_state.open_at(menu.anchor, menu.target_key, None);
-        let est_height = match menu.mode {
-            crate::text_copy_fallback::BuiltinTextContextMenuMode::Editable => 144.0,
-            crate::text_copy_fallback::BuiltinTextContextMenuMode::Selectable => 72.0,
-            crate::text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly => 40.0,
-            crate::text_copy_fallback::BuiltinTextContextMenuMode::SystemOnly => 0.0,
-        };
-        let raw_desc = unbound_widgets::MenuDesc::new(
-            Rect::new(menu.anchor.x, menu.anchor.y, 180.0, est_height),
+        let mut raw_desc = unbound_widgets::MenuDesc::context_menu(
+            Rect::new(menu.anchor.x, menu.anchor.y, 180.0, 0.0),
             items,
         );
+        if let Some(theme) = self.ctx.resolved_theme() {
+            raw_desc = raw_desc.apply_resolved_theme(theme);
+        }
         let viewport = Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y);
         let placed_desc = ctx_state.desc_at(raw_desc, viewport);
         let menu_rect = placed_desc.rect;
@@ -213,9 +218,10 @@ impl<A: Application> AppRuntime<A> {
                 .unwrap_or_else(|| Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y));
             let anchor_pos = self.last_right_click_pos.unwrap_or(desc.rect.origin);
             let natural_size = Vec2::new(desc.rect.size.x, desc.content_height());
-            let min_h =
-                (unbound_widgets::CONTEXT_MENU_ITEM_HEIGHT * 3.0 + 8.0 + desc.footer_height())
-                    .min(natural_size.y.max(0.0));
+            let min_h = (desc.item_height * 3.0
+                + desc.effective_panel_padding() * 2.0
+                + desc.footer_height())
+            .min(natural_size.y.max(0.0));
             let placed = unbound_widgets::place_adaptive_popup(
                 Rect::new(anchor_pos.x, anchor_pos.y, 0.0, 0.0),
                 natural_size,
@@ -326,18 +332,21 @@ impl<A: Application> AppRuntime<A> {
             self.context_menu_hover_popovers.remove(owner_key);
             unbound_widgets::NestedHoverPopoverState::new()
         };
-        let (mut out, _) = unbound_widgets::menu::emit_menu_with_quick_actions_and_footer_text_ctx(
-            entry.key,
-            *anchor_key,
-            &desc,
-            &root_state,
-            state,
-            &row_phases,
-            &quick_action_phases,
-            unbound_theme::typography::font_size::BODY,
-            &mut text_ctx,
-            has_footer_popover.then_some(&mut footer_popover),
-        );
+        let widget_defaults = self.ctx.effective_widget_style_defaults();
+        let (mut out, _) =
+            unbound_widgets::menu::emit_menu_with_quick_actions_and_footer_text_ctx_with_defaults(
+                entry.key,
+                *anchor_key,
+                &desc,
+                &root_state,
+                state,
+                &row_phases,
+                &quick_action_phases,
+                unbound_theme::typography::font_size::BODY,
+                &mut text_ctx,
+                has_footer_popover.then_some(&mut footer_popover),
+                widget_defaults.as_ref(),
+            );
         if has_footer_popover {
             self.context_menu_hover_popovers
                 .insert(*owner_key, footer_popover);

@@ -10,6 +10,25 @@ pub(crate) mod app_strings {
 
 pub(crate) use app_strings::AppDialogStrings;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextContextMenuStrings {
+    pub cut: &'static str,
+    pub copy: &'static str,
+    pub paste: &'static str,
+    pub select_all: &'static str,
+}
+
+#[must_use]
+pub fn text_context_menu_strings(locale: Locale) -> TextContextMenuStrings {
+    let catalog = AppDialogStrings::for_locale(locale);
+    TextContextMenuStrings {
+        cut: catalog.text_menu_cut,
+        copy: catalog.text_menu_copy,
+        paste: catalog.text_menu_paste,
+        select_all: catalog.text_menu_select_all,
+    }
+}
+
 pub use unbound_i18n::{
     AUTO_LOCALE_TAG, LayoutDirection, Locale, LocalizedText, format_number, global_locale,
     is_rtl_tag, normalize_bcp47_tag, set_global_locale,
@@ -834,5 +853,49 @@ mod tests {
         let _strict = unbound_i18n::StrictMissingKeyGuard::enter();
         let bundle = I18nBundle::with_locale(Locale::EnUs);
         let _ = bundle.t("toast.missing.strict_key");
+    }
+
+    #[test]
+    fn text_context_menu_strings_cover_all_seven_builtin_locales() {
+        let en = text_context_menu_strings(Locale::EnUs);
+        assert_eq!(en.cut, "Cut");
+        assert_eq!(en.copy, "Copy");
+        assert_eq!(en.paste, "Paste");
+        assert_eq!(en.select_all, "Select All");
+
+        let all_locales = [
+            Locale::EnUs,
+            Locale::ZhCn,
+            Locale::ZhTw,
+            Locale::JaJp,
+            Locale::KoKr,
+            Locale::DeDe,
+            Locale::FrFr,
+        ];
+        for locale in all_locales {
+            let s = text_context_menu_strings(locale);
+            assert!(!s.cut.trim().is_empty(), "{locale:?} cut must be non-empty");
+            assert!(
+                !s.copy.trim().is_empty(),
+                "{locale:?} copy must be non-empty"
+            );
+            assert!(
+                !s.paste.trim().is_empty(),
+                "{locale:?} paste must be non-empty"
+            );
+            assert!(
+                !s.select_all.trim().is_empty(),
+                "{locale:?} select_all must be non-empty"
+            );
+            if locale != Locale::EnUs {
+                assert_ne!(s.cut, en.cut, "{locale:?} cut must be localized");
+                assert_ne!(s.copy, en.copy, "{locale:?} copy must be localized");
+                assert_ne!(s.paste, en.paste, "{locale:?} paste must be localized");
+                assert_ne!(
+                    s.select_all, en.select_all,
+                    "{locale:?} select_all must be localized"
+                );
+            }
+        }
     }
 }

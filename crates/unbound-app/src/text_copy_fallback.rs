@@ -1,8 +1,9 @@
 use accesskit::Role;
 use unbound_a11y::{A11yNode, Semantics};
-use unbound_devtools::DevToolsStrings;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{MenuComposer, MenuContribution, MenuItem, MenuSection};
+
+use crate::i18n::TextContextMenuStrings;
 
 pub const BUILTIN_CUT_TEXT_MENU_ID: &str = "builtin.cut_text";
 pub const BUILTIN_COPY_TEXT_MENU_ID: &str = "builtin.copy_text";
@@ -190,57 +191,133 @@ pub(crate) enum BuiltinTextContextMenuMode {
     SystemOnly,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditableTextMenuState {
+    pub read_only: bool,
+    pub password: bool,
+    pub has_selection: bool,
+    pub has_text: bool,
+    pub has_clipboard_text: bool,
+}
+
+impl EditableTextMenuState {
+    #[must_use]
+    pub const fn default_editable() -> Self {
+        Self {
+            read_only: false,
+            password: false,
+            has_selection: true,
+            has_text: true,
+            has_clipboard_text: true,
+        }
+    }
+
+    #[must_use]
+    pub const fn can_cut(self) -> bool {
+        !self.read_only && !self.password && self.has_selection
+    }
+
+    #[must_use]
+    pub const fn can_copy(self) -> bool {
+        !self.password && self.has_selection
+    }
+
+    #[must_use]
+    pub const fn can_paste(self) -> bool {
+        !self.read_only && self.has_clipboard_text
+    }
+
+    #[must_use]
+    pub const fn can_select_all(self) -> bool {
+        self.has_text
+    }
+}
+
 pub(crate) struct BuiltinTextMenuCtx<'a> {
     pub mode: BuiltinTextContextMenuMode,
-    pub strings: &'a DevToolsStrings,
+    pub editable_state: EditableTextMenuState,
+    pub strings: &'a TextContextMenuStrings,
+}
+
+#[must_use]
+pub fn compose_editable_text_menu_items(
+    editable_state: EditableTextMenuState,
+    strings: &TextContextMenuStrings,
+) -> Vec<MenuItem> {
+    compose_builtin_text_menu_items_with_state(
+        BuiltinTextContextMenuMode::Editable,
+        editable_state,
+        strings,
+    )
 }
 
 #[must_use]
 pub(crate) fn compose_builtin_text_menu_items(
     mode: BuiltinTextContextMenuMode,
-    strings: &DevToolsStrings,
+    strings: &TextContextMenuStrings,
+) -> Vec<MenuItem> {
+    compose_builtin_text_menu_items_with_state(
+        mode,
+        EditableTextMenuState::default_editable(),
+        strings,
+    )
+}
+
+#[must_use]
+pub(crate) fn compose_builtin_text_menu_items_with_state(
+    mode: BuiltinTextContextMenuMode,
+    editable_state: EditableTextMenuState,
+    strings: &TextContextMenuStrings,
 ) -> Vec<MenuItem> {
     if mode == BuiltinTextContextMenuMode::SystemOnly {
         return Vec::new();
     }
-    let ctx = BuiltinTextMenuCtx { mode, strings };
+    let ctx = BuiltinTextMenuCtx {
+        mode,
+        editable_state,
+        strings,
+    };
     let mut composer = MenuComposer::<BuiltinTextMenuCtx<'_>>::new();
     composer.register_fn(|menu_ctx, out| match menu_ctx.mode {
         BuiltinTextContextMenuMode::Editable => {
             out.push(MenuContribution::new(
                 BUILTIN_TEXT_MENU_SECTION,
                 0,
-                MenuItem::action("Cut")
+                MenuItem::action(menu_ctx.strings.cut)
                     .with_id(BUILTIN_CUT_TEXT_MENU_ID)
-                    .with_shortcut("Ctrl+X"),
+                    .with_shortcut("Ctrl+X")
+                    .with_disabled(!menu_ctx.editable_state.can_cut()),
             ));
             out.push(MenuContribution::new(
                 BUILTIN_TEXT_MENU_SECTION,
                 1,
-                MenuItem::action(menu_ctx.strings.copy_text)
+                MenuItem::action(menu_ctx.strings.copy)
                     .with_id(BUILTIN_COPY_TEXT_MENU_ID)
-                    .with_shortcut("Ctrl+C"),
+                    .with_shortcut("Ctrl+C")
+                    .with_disabled(!menu_ctx.editable_state.can_copy()),
             ));
             out.push(MenuContribution::new(
                 BUILTIN_TEXT_MENU_SECTION,
                 2,
-                MenuItem::action("Paste")
+                MenuItem::action(menu_ctx.strings.paste)
                     .with_id(BUILTIN_PASTE_TEXT_MENU_ID)
-                    .with_shortcut("Ctrl+V"),
+                    .with_shortcut("Ctrl+V")
+                    .with_disabled(!menu_ctx.editable_state.can_paste()),
             ));
             out.push(MenuContribution::new(
                 BUILTIN_TEXT_MENU_SECTION,
                 3,
                 MenuItem::action(menu_ctx.strings.select_all)
                     .with_id(BUILTIN_SELECT_ALL_MENU_ID)
-                    .with_shortcut("Ctrl+A"),
+                    .with_shortcut("Ctrl+A")
+                    .with_disabled(!menu_ctx.editable_state.can_select_all()),
             ));
         }
         BuiltinTextContextMenuMode::Selectable => {
             out.push(MenuContribution::new(
                 BUILTIN_TEXT_MENU_SECTION,
                 0,
-                MenuItem::action(menu_ctx.strings.copy_text)
+                MenuItem::action(menu_ctx.strings.copy)
                     .with_id(BUILTIN_COPY_TEXT_MENU_ID)
                     .with_shortcut("Ctrl+C"),
             ));
@@ -256,7 +333,7 @@ pub(crate) fn compose_builtin_text_menu_items(
             out.push(MenuContribution::new(
                 BUILTIN_TEXT_MENU_SECTION,
                 0,
-                MenuItem::action(menu_ctx.strings.copy_text)
+                MenuItem::action(menu_ctx.strings.copy)
                     .with_id(BUILTIN_COPY_TEXT_MENU_ID)
                     .with_shortcut("Ctrl+C"),
             ));
@@ -495,8 +572,8 @@ mod tests {
 
     #[test]
     fn compose_builtin_text_menu_respects_mode_and_locale() {
-        let en = DevToolsStrings::for_locale(Locale::EnUs);
-        let zh = DevToolsStrings::for_locale(Locale::ZhCn);
+        let en = crate::i18n::text_context_menu_strings(Locale::EnUs);
+        let zh = crate::i18n::text_context_menu_strings(Locale::ZhCn);
 
         let selectable =
             compose_builtin_text_menu_items(BuiltinTextContextMenuMode::Selectable, &en);
@@ -529,6 +606,133 @@ mod tests {
             Some(BUILTIN_COPY_TEXT_MENU_ID)
         );
         assert_eq!(copy_only_zh[0].label, "复制");
+    }
+
+    #[test]
+    fn compose_editable_text_menu_covers_all_seven_locales_without_english_leak() {
+        let en = crate::i18n::text_context_menu_strings(Locale::EnUs);
+        let locales = [
+            Locale::EnUs,
+            Locale::ZhCn,
+            Locale::ZhTw,
+            Locale::JaJp,
+            Locale::KoKr,
+            Locale::DeDe,
+            Locale::FrFr,
+        ];
+        for locale in locales {
+            let strings = crate::i18n::text_context_menu_strings(locale);
+            let items =
+                compose_builtin_text_menu_items(BuiltinTextContextMenuMode::Editable, &strings);
+            assert_eq!(items.len(), 4);
+            assert_eq!(
+                items[0]
+                    .id
+                    .as_ref()
+                    .map(unbound_widgets::MenuItemId::as_str),
+                Some(BUILTIN_CUT_TEXT_MENU_ID)
+            );
+            assert_eq!(
+                items[1]
+                    .id
+                    .as_ref()
+                    .map(unbound_widgets::MenuItemId::as_str),
+                Some(BUILTIN_COPY_TEXT_MENU_ID)
+            );
+            assert_eq!(
+                items[2]
+                    .id
+                    .as_ref()
+                    .map(unbound_widgets::MenuItemId::as_str),
+                Some(BUILTIN_PASTE_TEXT_MENU_ID)
+            );
+            assert_eq!(
+                items[3]
+                    .id
+                    .as_ref()
+                    .map(unbound_widgets::MenuItemId::as_str),
+                Some(BUILTIN_SELECT_ALL_MENU_ID)
+            );
+            assert_eq!(items[0].label, strings.cut);
+            assert_eq!(items[1].label, strings.copy);
+            assert_eq!(items[2].label, strings.paste);
+            assert_eq!(items[3].label, strings.select_all);
+            if locale != Locale::EnUs {
+                assert_ne!(items[0].label, en.cut, "{locale:?} leaked English Cut");
+                assert_ne!(items[2].label, en.paste, "{locale:?} leaked English Paste");
+            }
+        }
+    }
+
+    #[test]
+    fn compose_editable_text_menu_enforces_state_enablement_matrix() {
+        let strings = crate::i18n::text_context_menu_strings(Locale::EnUs);
+
+        let full = compose_editable_text_menu_items(
+            EditableTextMenuState {
+                read_only: false,
+                password: false,
+                has_selection: true,
+                has_text: true,
+                has_clipboard_text: true,
+            },
+            &strings,
+        );
+        assert!(full.iter().all(|item| !item.disabled));
+
+        let read_only = compose_editable_text_menu_items(
+            EditableTextMenuState {
+                read_only: true,
+                password: false,
+                has_selection: true,
+                has_text: true,
+                has_clipboard_text: true,
+            },
+            &strings,
+        );
+        assert!(read_only[0].disabled, "Cut must be disabled when read_only");
+        assert!(!read_only[1].disabled, "Copy stays enabled when read_only");
+        assert!(
+            read_only[2].disabled,
+            "Paste must be disabled when read_only"
+        );
+        assert!(
+            !read_only[3].disabled,
+            "Select All stays enabled when read_only with text"
+        );
+
+        let password = compose_editable_text_menu_items(
+            EditableTextMenuState {
+                read_only: false,
+                password: true,
+                has_selection: true,
+                has_text: true,
+                has_clipboard_text: true,
+            },
+            &strings,
+        );
+        assert!(password[0].disabled, "Cut must be disabled for password");
+        assert!(password[1].disabled, "Copy must be disabled for password");
+        assert!(
+            !password[2].disabled,
+            "Paste stays enabled for password with clipboard"
+        );
+        assert!(
+            !password[3].disabled,
+            "Select All stays enabled for password with text"
+        );
+
+        let empty_and_no_clipboard = compose_editable_text_menu_items(
+            EditableTextMenuState {
+                read_only: false,
+                password: false,
+                has_selection: false,
+                has_text: false,
+                has_clipboard_text: false,
+            },
+            &strings,
+        );
+        assert!(empty_and_no_clipboard.iter().all(|item| item.disabled));
     }
 
     #[test]
@@ -618,7 +822,7 @@ mod tests {
 
     #[test]
     fn compose_builtin_text_menu_system_only_is_empty() {
-        let en = DevToolsStrings::for_locale(Locale::EnUs);
+        let en = crate::i18n::text_context_menu_strings(Locale::EnUs);
         assert!(
             compose_builtin_text_menu_items(BuiltinTextContextMenuMode::SystemOnly, &en).is_empty()
         );

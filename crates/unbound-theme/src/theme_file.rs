@@ -334,10 +334,12 @@ pub enum ThemeWidgetKind {
     NavigationView,
     #[serde(alias = "form-field")]
     FormField,
+    #[serde(alias = "context-menu")]
+    ContextMenu,
 }
 
 impl ThemeWidgetKind {
-    pub const COUNT: usize = 17;
+    pub const COUNT: usize = 18;
 
     pub const ALL: [Self; Self::COUNT] = [
         Self::Button,
@@ -357,6 +359,7 @@ impl ThemeWidgetKind {
         Self::Slider,
         Self::NavigationView,
         Self::FormField,
+        Self::ContextMenu,
     ];
 
     #[must_use]
@@ -379,6 +382,7 @@ impl ThemeWidgetKind {
             Self::Slider => 14,
             Self::NavigationView => 15,
             Self::FormField => 16,
+            Self::ContextMenu => 17,
         }
     }
 
@@ -402,6 +406,7 @@ impl ThemeWidgetKind {
             Self::Slider => "slider",
             Self::NavigationView => "navigation_view",
             Self::FormField => "form_field",
+            Self::ContextMenu => "context_menu",
         }
     }
 
@@ -425,6 +430,7 @@ impl ThemeWidgetKind {
             "slider" => Some(Self::Slider),
             "navigation_view" | "navigation-view" => Some(Self::NavigationView),
             "form_field" | "form-field" => Some(Self::FormField),
+            "context_menu" | "context-menu" => Some(Self::ContextMenu),
             _ => None,
         }
     }
@@ -2387,9 +2393,9 @@ mod tests {
     }
 
     #[test]
-    fn theme_widget_kind_covers_all_seventeen_canonical_kinds() {
-        assert_eq!(ThemeWidgetKind::COUNT, 17);
-        assert_eq!(ThemeWidgetKind::ALL.len(), 17);
+    fn theme_widget_kind_covers_all_eighteen_canonical_kinds() {
+        assert_eq!(ThemeWidgetKind::COUNT, 18);
+        assert_eq!(ThemeWidgetKind::ALL.len(), 18);
         for (idx, kind) in ThemeWidgetKind::ALL.into_iter().enumerate() {
             assert_eq!(kind.index(), idx);
             assert_eq!(ThemeWidgetKind::parse(kind.name()), Some(kind));
@@ -2398,5 +2404,69 @@ mod tests {
                 serde_json::from_str(&json).expect("deserialize ThemeWidgetKind");
             assert_eq!(back, kind);
         }
+        assert_eq!(
+            ThemeWidgetKind::parse("context-menu"),
+            Some(ThemeWidgetKind::ContextMenu)
+        );
+    }
+
+    #[test]
+    fn theme_file_v1_backward_compat_and_context_menu_override() {
+        let legacy_json = r#"{
+            "schema_version": 1,
+            "meta": { "id": "legacy-v1", "name": "Legacy V1" },
+            "widgets": {
+                "button": { "radius": 6.0 }
+            }
+        }"#;
+        let legacy: ThemeFile = serde_json::from_str(legacy_json)
+            .expect("deserialize legacy v1 theme without context_menu");
+        let resolve_ctx = ThemeResolveContext::new(
+            AccessibilityContext::new(ThemeKind::Dark, true),
+            CornerContext::default(),
+            1.0,
+        );
+        let (legacy_resolved, legacy_diags) =
+            resolve_theme_file(&legacy, &ThemeSet::default_set(), resolve_ctx);
+        assert!(
+            !legacy_diags.has_errors(),
+            "legacy v1 theme should resolve without errors: {legacy_diags:?}"
+        );
+        assert!(
+            legacy_resolved
+                .widget_style(ThemeWidgetKind::ContextMenu)
+                .is_empty()
+        );
+
+        let override_json = r#"{
+            "schema_version": 1,
+            "meta": { "id": "ctx-menu-v1", "name": "ContextMenu Override" },
+            "widgets": {
+                "context_menu": {
+                    "bg": "SURFACE_RAISED",
+                    "border": "CARD_BORDER",
+                    "radius": 12.0,
+                    "border_width": 1.5,
+                    "padding_x": 14.0,
+                    "padding_y": 6.0,
+                    "height": 34.0
+                }
+            }
+        }"#;
+        let custom: ThemeFile =
+            serde_json::from_str(override_json).expect("deserialize v1 theme with context_menu");
+        let (resolved, diags) = resolve_theme_file(&custom, &ThemeSet::default_set(), resolve_ctx);
+        assert!(
+            !diags.has_errors(),
+            "context_menu override should validate cleanly: {diags:?}"
+        );
+        let cm = resolved.widget_style(ThemeWidgetKind::ContextMenu);
+        assert_eq!(cm.bg, Some(Token::SURFACE_RAISED));
+        assert_eq!(cm.border, Some(Token::CARD_BORDER));
+        assert_eq!(cm.radius, Some(12.0));
+        assert_eq!(cm.border_width, Some(1.5));
+        assert_eq!(cm.padding_x, Some(14.0));
+        assert_eq!(cm.padding_y, Some(6.0));
+        assert_eq!(cm.height, Some(34.0));
     }
 }
