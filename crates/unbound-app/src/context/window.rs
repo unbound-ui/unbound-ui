@@ -23,6 +23,7 @@ use crate::i18n::I18nBundle;
 use crate::i18n::LayoutDirection;
 use crate::i18n::Locale;
 use crate::multi_window::WindowGeometry;
+use crate::performance::PendingCustomMetricOp;
 use crate::scale_osd;
 use crate::scale_osd::ScaleOsdButton;
 use crate::scale_osd::ScaleOsdConfig;
@@ -55,6 +56,7 @@ use unbound_platform::WindowBackdropMaterial;
 use unbound_platform::WindowRegion;
 use unbound_platform::{ClipboardProvider, MemoryClipboard};
 use unbound_theme::ThemeKind;
+use unbound_widgets::CustomMetric;
 use unbound_widgets::PerformanceMonitorCorner;
 use unbound_widgets::PerformanceSnapshot;
 use unbound_workspace::ActiveDragKind;
@@ -288,7 +290,6 @@ impl AppContext {
             frame_pacing_telemetry: default_frame_pacing_telemetry(),
             frame_headroom: unbound_platform::FrameHeadroomSnapshot::default_const(),
             pending_custom_metrics: Vec::new(),
-            pending_clear_custom_metrics: false,
             pending_perf_visible: None,
             perf_monitor_visible: false,
             pending_perf_corner: None,
@@ -1104,7 +1105,7 @@ impl AppContext {
     }
 
     #[must_use]
-    pub fn performance_snapshot(&self) -> &PerformanceSnapshot {
+    pub const fn performance_snapshot(&self) -> &PerformanceSnapshot {
         &self.performance_snapshot
     }
 
@@ -1167,19 +1168,50 @@ impl AppContext {
         self.pending_devtools_layout_snapshot = Some(snapshot.clone());
     }
 
+    pub fn upsert_custom_metric(&mut self, metric: CustomMetric) {
+        self.pending_custom_metrics
+            .push(PendingCustomMetricOp::Upsert(metric));
+    }
+
+    pub fn set_custom_metrics_group(
+        &mut self,
+        group: impl Into<String>,
+        metrics: Vec<CustomMetric>,
+    ) {
+        self.pending_custom_metrics
+            .push(PendingCustomMetricOp::SetGroup {
+                group: group.into(),
+                metrics,
+            });
+    }
+
+    pub fn remove_custom_metric(&mut self, label: &str) {
+        self.pending_custom_metrics
+            .push(PendingCustomMetricOp::Remove(label.to_owned()));
+    }
+
+    pub fn clear_custom_metric_group(&mut self, group: &str) {
+        self.pending_custom_metrics
+            .push(PendingCustomMetricOp::ClearGroup(group.to_owned()));
+    }
+
     pub fn set_custom_perf_metric(
         &mut self,
         label: impl Into<String>,
         value: impl Into<String>,
         detail: Option<String>,
     ) {
-        self.pending_custom_metrics
-            .push((label.into(), value.into(), detail));
+        let mut metric = CustomMetric::new(label, value);
+        if let Some(detail) = detail {
+            metric = metric.with_detail(detail);
+        }
+        self.upsert_custom_metric(metric);
     }
 
     pub fn clear_custom_perf_metrics(&mut self) {
         self.pending_custom_metrics.clear();
-        self.pending_clear_custom_metrics = true;
+        self.pending_custom_metrics
+            .push(PendingCustomMetricOp::ClearAll);
     }
 
     #[must_use]
@@ -2608,4 +2640,63 @@ impl AppContext {
 
 pub(crate) fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::performance::PerformanceCollector;
+    use unbound_widgets::PerfSeverity;
+
+    #[test]
+    fn app_context_custom_metric_ops_preserve_group_severity_and_order() {
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 720.0));
+        let snap_ref_a = core::ptr::from_ref(ctx.performance_snapshot());
+        let snap_ref_b = core::ptr::from_ref(ctx.performance_snapshot());
+        assert!(core::ptr::eq(snap_ref_a, snap_ref_b));
+
+        ctx.set_custom_perf_metric("Legacy", "10", Some("compat".to_owned()));
+        ctx.upsert_custom_metric(
+            CustomMetric::new("Batch", "64")
+                .with_group("IO")
+                .with_severity(PerfSeverity::Info)
+                .with_detail("ring"),
+        );
+        ctx.set_custom_metrics_group(
+            "Scheduler",
+            vec![
+                CustomMetric::new("Tasks", "12").with_severity(PerfSeverity::Good),
+                CustomMetric::new("Stalls", "2").with_severity(PerfSeverity::Caution),
+            ],
+        );
+        ctx.remove_custom_metric("Stalls");
+
+        let mut collector = PerformanceCollector::new();
+        for op in ctx.pending_custom_metrics.drain(..) {
+            collector.apply_pending_custom_metric_op(op);
+        }
+
+        let metrics = &collector.snapshot().custom_metrics;
+        assert_eq!(metrics.len(), 3);
+        assert_eq!(metrics[0].label, "Legacy");
+        assert_eq!(metrics[0].detail.as_deref(), Some("compat"));
+        assert_eq!(metrics[1].label, "Batch");
+        assert_eq!(metrics[1].group.as_deref(), Some("IO"));
+        assert_eq!(metrics[1].severity, Some(PerfSeverity::Info));
+        assert_eq!(metrics[2].label, "Tasks");
+        assert_eq!(metrics[2].group.as_deref(), Some("Scheduler"));
+        assert_eq!(metrics[2].severity, Some(PerfSeverity::Good));
+
+        ctx.clear_custom_metric_group("Scheduler");
+        for op in ctx.pending_custom_metrics.drain(..) {
+            collector.apply_pending_custom_metric_op(op);
+        }
+        assert_eq!(collector.snapshot().custom_metrics.len(), 2);
+
+        ctx.clear_custom_perf_metrics();
+        for op in ctx.pending_custom_metrics.drain(..) {
+            collector.apply_pending_custom_metric_op(op);
+        }
+        assert!(collector.snapshot().custom_metrics.is_empty());
+    }
 }

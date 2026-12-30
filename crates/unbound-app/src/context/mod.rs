@@ -29,6 +29,7 @@ use crate::date_time::ResolvedDateTimeFormat;
 use crate::date_time::SystemDateTimeFormat;
 use crate::i18n::I18nBundle;
 use crate::multi_window::WindowGeometry;
+use crate::performance::PendingCustomMetricOp;
 use crate::scale_osd;
 use crate::scheduler::TimerRequest;
 use crate::scheduler::TimerToken;
@@ -65,8 +66,7 @@ pub struct AppContext {
     pub(crate) pending_interactive_notify: bool,
     pub(crate) frame_pacing_telemetry: unbound_platform::FramePacingTelemetry,
     pub(crate) frame_headroom: unbound_platform::FrameHeadroomSnapshot,
-    pub(crate) pending_custom_metrics: Vec<(String, String, Option<String>)>,
-    pub(crate) pending_clear_custom_metrics: bool,
+    pub(crate) pending_custom_metrics: Vec<PendingCustomMetricOp>,
     pub(crate) pending_perf_visible: Option<bool>,
     pub(crate) perf_monitor_visible: bool,
     pub(crate) pending_perf_corner: Option<PerformanceMonitorCorner>,
