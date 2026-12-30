@@ -231,6 +231,9 @@ pub struct PanelStackItem {
     pub collapsible: bool,
     pub draggable: bool,
     pub header_visibility: PanelHeaderVisibility,
+    pub content_empty: bool,
+    pub cap_flex_to_content: bool,
+    pub max_content_height: Option<f32>,
 }
 
 impl PanelStackItem {
@@ -245,6 +248,9 @@ impl PanelStackItem {
             collapsible: true,
             draggable: true,
             header_visibility: PanelHeaderVisibility::Visible,
+            content_empty: false,
+            cap_flex_to_content: false,
+            max_content_height: None,
         }
     }
 
@@ -282,6 +288,76 @@ impl PanelStackItem {
     pub const fn with_header_visibility(mut self, visibility: PanelHeaderVisibility) -> Self {
         self.header_visibility = visibility;
         self
+    }
+
+    #[must_use]
+    pub const fn with_content_empty(mut self, content_empty: bool) -> Self {
+        self.content_empty = content_empty;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_cap_flex_to_content(mut self, cap_flex_to_content: bool) -> Self {
+        self.cap_flex_to_content = cap_flex_to_content;
+        self
+    }
+
+    #[must_use]
+    pub fn with_max_content_height(mut self, max_content_height: Option<f32>) -> Self {
+        self.max_content_height = max_content_height.filter(|h| h.is_finite() && *h >= 0.0);
+        if self.max_content_height.is_some() {
+            self.cap_flex_to_content = true;
+        }
+        self
+    }
+
+    #[must_use]
+    pub const fn forces_expanded(&self) -> bool {
+        !self.collapsible
+            || (matches!(self.header_visibility, PanelHeaderVisibility::Hidden)
+                && !self.content_empty)
+    }
+
+    #[must_use]
+    pub const fn is_header_hidden(&self, is_expanded: bool) -> bool {
+        matches!(self.header_visibility, PanelHeaderVisibility::Hidden)
+            && is_expanded
+            && !self.content_empty
+    }
+
+    #[must_use]
+    pub const fn is_header_hover_hidden(
+        &self,
+        is_expanded: bool,
+        panel_hovered: bool,
+        is_drag_source: bool,
+        header_focused: bool,
+    ) -> bool {
+        matches!(self.header_visibility, PanelHeaderVisibility::HoverOnly)
+            && is_expanded
+            && !self.content_empty
+            && !panel_hovered
+            && !is_drag_source
+            && !header_focused
+    }
+
+    #[must_use]
+    pub fn effective_flex_max_height(&self, measured_body_height: Option<f32>) -> Option<f32> {
+        if !matches!(self.sizing, PanelSizing::Flex { .. }) {
+            return None;
+        }
+        let explicit = self.max_content_height.filter(|h| h.is_finite() && *h >= 0.0);
+        let measured = if self.cap_flex_to_content {
+            measured_body_height.filter(|h| h.is_finite() && *h >= 0.0)
+        } else {
+            None
+        };
+        match (explicit, measured) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 }
 
@@ -637,7 +713,7 @@ impl PanelStackState {
 
     #[must_use]
     pub fn is_expanded(&self, item: &PanelStackItem) -> bool {
-        if !item.collapsible || item.header_visibility == PanelHeaderVisibility::Hidden {
+        if item.forces_expanded() {
             return true;
         }
         self.expanded
@@ -648,7 +724,7 @@ impl PanelStackState {
 
     #[must_use]
     pub fn progress(&self, item: &PanelStackItem) -> f32 {
-        if !item.collapsible || item.header_visibility == PanelHeaderVisibility::Hidden {
+        if item.forces_expanded() {
             return 1.0;
         }
         let fallback = if self.is_expanded(item) { 1.0 } else { 0.0 };
@@ -661,9 +737,7 @@ impl PanelStackState {
 
     #[must_use]
     pub fn should_build_body(&self, item: &PanelStackItem) -> bool {
-        !item.collapsible
-            || item.header_visibility == PanelHeaderVisibility::Hidden
-            || self.progress(item) >= PANEL_STACK_BODY_SKIP_EPSILON
+        item.forces_expanded() || self.progress(item) >= PANEL_STACK_BODY_SKIP_EPSILON
     }
 
     #[must_use]
@@ -890,6 +964,36 @@ impl PanelStackState {
         default_upper_weight: f32,
         default_lower_weight: f32,
     ) -> bool {
+        self.resize_flex_pair_clamped(
+            upper_id,
+            lower_id,
+            upper_height,
+            lower_height,
+            upper_min,
+            lower_min,
+            None,
+            None,
+            delta_y,
+            default_upper_weight,
+            default_lower_weight,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub fn resize_flex_pair_clamped(
+        &mut self,
+        upper_id: &str,
+        lower_id: &str,
+        upper_height: f32,
+        lower_height: f32,
+        upper_min: f32,
+        lower_min: f32,
+        upper_max: Option<f32>,
+        lower_max: Option<f32>,
+        delta_y: f32,
+        default_upper_weight: f32,
+        default_lower_weight: f32,
+    ) -> bool {
         if !upper_height.is_finite()
             || !lower_height.is_finite()
             || !delta_y.is_finite()
@@ -912,8 +1016,19 @@ impl PanelStackState {
         } else {
             0.0
         };
-        let min_upper_allowed = safe_upper_min.min(total_height);
-        let max_upper_allowed = (total_height - safe_lower_min).max(min_upper_allowed);
+        let safe_upper_max = upper_max.filter(|h| h.is_finite() && *h >= 0.0);
+        let safe_lower_max = lower_max.filter(|h| h.is_finite() && *h >= 0.0);
+        let mut min_upper_allowed = safe_upper_min.min(total_height);
+        if let Some(l_max) = safe_lower_max {
+            min_upper_allowed = min_upper_allowed.max((total_height - l_max).clamp(0.0, total_height));
+        }
+        let mut max_upper_allowed = (total_height - safe_lower_min).clamp(0.0, total_height);
+        if let Some(u_max) = safe_upper_max {
+            max_upper_allowed = max_upper_allowed.min(u_max.min(total_height));
+        }
+        if max_upper_allowed < min_upper_allowed {
+            min_upper_allowed = max_upper_allowed;
+        }
         let next_upper_h = (upper_height + delta_y).clamp(min_upper_allowed, max_upper_allowed);
         let next_lower_h = (total_height - next_upper_h).max(0.0);
 
@@ -1240,8 +1355,7 @@ impl PanelStackState {
         for item in items {
             let target = if self.is_expanded(item) { 1.0 } else { 0.0 };
             let entry = self.anim_progress.entry(item.id.clone()).or_insert(target);
-            if !item.collapsible || item.header_visibility == PanelHeaderVisibility::Hidden || snap
-            {
+            if item.forces_expanded() || snap {
                 if (*entry - target).abs() > f32::EPSILON {
                     *entry = target;
                     any_changed = true;
@@ -2709,5 +2823,67 @@ mod tests {
         assert_eq!(subtle.title_style, PanelHeaderTitleStyle::Subtle);
         let prominent = PanelStackHeaderWidget::new("favorites", "收藏夹", true);
         assert_eq!(prominent.title_style, PanelHeaderTitleStyle::Prominent);
+    }
+
+    #[test]
+    fn header_visibility_forces_visible_when_empty_or_collapsed() {
+        let hidden_non_empty = PanelStackItem::new("volumes", "磁盘")
+            .with_header_visibility(PanelHeaderVisibility::Hidden)
+            .with_content_empty(false);
+        assert!(hidden_non_empty.is_header_hidden(true));
+        assert!(!hidden_non_empty.is_header_hidden(false));
+        assert!(hidden_non_empty.forces_expanded());
+
+        let hidden_empty = PanelStackItem::new("volumes", "磁盘")
+            .with_header_visibility(PanelHeaderVisibility::Hidden)
+            .with_content_empty(true);
+        assert!(!hidden_empty.is_header_hidden(true));
+        assert!(!hidden_empty.is_header_hidden(false));
+        assert!(!hidden_empty.forces_expanded());
+
+        let hover_non_empty = PanelStackItem::new("favorites", "收藏夹")
+            .with_header_visibility(PanelHeaderVisibility::HoverOnly)
+            .with_content_empty(false);
+        assert!(hover_non_empty.is_header_hover_hidden(true, false, false, false));
+        assert!(!hover_non_empty.is_header_hover_hidden(true, true, false, false));
+        assert!(!hover_non_empty.is_header_hover_hidden(true, false, true, false));
+        assert!(!hover_non_empty.is_header_hover_hidden(true, false, false, true));
+        assert!(!hover_non_empty.is_header_hover_hidden(false, false, false, false));
+
+        let hover_empty = PanelStackItem::new("favorites", "收藏夹")
+            .with_header_visibility(PanelHeaderVisibility::HoverOnly)
+            .with_content_empty(true);
+        assert!(!hover_empty.is_header_hover_hidden(true, false, false, false));
+    }
+
+    #[test]
+    fn resize_flex_pair_clamped_enforces_min_floor_and_content_max_cap() {
+        let mut state = PanelStackState::new();
+        let changed = state.resize_flex_pair_clamped(
+            "volumes",
+            "nav",
+            100.0,
+            200.0,
+            48.0,
+            96.0,
+            Some(120.0),
+            None,
+            80.0,
+            1.0,
+            2.0,
+        );
+        assert!(changed);
+        let w_vol = state.effective_flex_weight("volumes", 1.0);
+        let w_nav = state.effective_flex_weight("nav", 2.0);
+        assert!((w_vol - 1.2).abs() < 1e-4, "expected w_vol=1.2, got {w_vol}");
+        assert!((w_nav - 1.8).abs() < 1e-4, "expected w_nav=1.8, got {w_nav}");
+
+        let item_capped = PanelStackItem::new("volumes", "磁盘")
+            .with_sizing(PanelSizing::flex_weighted(1.0, 48.0))
+            .with_cap_flex_to_content(true);
+        assert_eq!(item_capped.effective_flex_max_height(Some(112.0)), Some(112.0));
+
+        let item_explicit = item_capped.with_max_content_height(Some(96.0));
+        assert_eq!(item_explicit.effective_flex_max_height(Some(112.0)), Some(96.0));
     }
 }

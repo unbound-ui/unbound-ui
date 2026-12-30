@@ -86,8 +86,50 @@ pub struct PanelStackResizeDrag {
     pub start_lower_height: f32,
     pub upper_min: f32,
     pub lower_min: f32,
+    pub upper_max: Option<f32>,
+    pub lower_max: Option<f32>,
     pub default_upper_weight: f32,
     pub default_lower_weight: f32,
+}
+
+#[must_use]
+pub fn compute_effective_resize_min_bounds(
+    pair_total: f32,
+    upper_min: f32,
+    lower_min: f32,
+    overflow_policy: PanelStackOverflowPolicy,
+) -> (f32, f32) {
+    let safe_total = if pair_total.is_finite() && pair_total > 0.0 {
+        pair_total
+    } else {
+        0.0
+    };
+    let safe_upper = if upper_min.is_finite() && upper_min >= 0.0 {
+        upper_min
+    } else {
+        0.0
+    };
+    let safe_lower = if lower_min.is_finite() && lower_min >= 0.0 {
+        lower_min
+    } else {
+        0.0
+    };
+    let min_sum = safe_upper + safe_lower;
+    if safe_total <= 1e-4 {
+        return (0.0, 0.0);
+    }
+    if min_sum <= safe_total {
+        return (safe_upper, safe_lower);
+    }
+    match overflow_policy {
+        PanelStackOverflowPolicy::ScrollOuter => (safe_upper, safe_lower),
+        PanelStackOverflowPolicy::CompressToViewport => {
+            let scale = (safe_total / min_sum).clamp(0.0, 1.0);
+            let floor_upper = (safe_upper * scale * 0.5).clamp(0.0, safe_total * 0.45);
+            let floor_lower = (safe_lower * scale * 0.5).clamp(0.0, safe_total * 0.45);
+            (floor_upper, floor_lower)
+        }
+    }
 }
 
 #[must_use]
@@ -377,6 +419,7 @@ pub struct PanelLayoutInput {
     pub progress: f32,
     pub should_build_body: bool,
     pub measured_body_height: Option<f32>,
+    pub max_body_height: Option<f32>,
     pub hide_header: bool,
 }
 
@@ -443,7 +486,7 @@ pub fn compute_panel_stack_layout_with_policy(
         safe_header * (visible_header_count as f32) + safe_gap * (count.saturating_sub(1) as f32);
 
     let mut fixed_body_sum = 0.0_f32;
-    let mut flex_indices: Vec<(usize, f32, f32, f32)> = Vec::new();
+    let mut flex_indices: Vec<(usize, f32, f32, Option<f32>, f32)> = Vec::new();
 
     for (idx, panel) in panels.iter().enumerate() {
         if !panel.should_build_body {
@@ -465,17 +508,25 @@ pub fn compute_panel_stack_layout_with_policy(
                 } else {
                     PANEL_STACK_DEFAULT_FLEX_WEIGHT
                 };
-                let min_h = if min_height.is_finite() && min_height >= 0.0 {
+                let max_h = panel.max_body_height.filter(|h| h.is_finite() && *h >= 0.0);
+                let raw_min = if min_height.is_finite() && min_height >= 0.0 {
                     min_height
                 } else {
                     0.0
                 };
-                flex_indices.push((idx, w, min_h, p));
+                let eff_min = match max_h {
+                    Some(cap) => raw_min.min(cap),
+                    None => raw_min,
+                };
+                flex_indices.push((idx, w, eff_min, max_h, p));
             }
         }
     }
 
-    let flex_min_sum: f32 = flex_indices.iter().map(|&(_, _, min_h, p)| min_h * p).sum();
+    let flex_min_sum: f32 = flex_indices
+        .iter()
+        .map(|&(_, _, min_h, _, p)| min_h * p)
+        .sum();
     let total_min_required = total_headers_and_gaps + fixed_body_sum + flex_min_sum;
     let overflows_viewport = safe_viewport > 0.0 && total_min_required > safe_viewport + 0.5;
 
@@ -484,66 +535,97 @@ pub fn compute_panel_stack_layout_with_policy(
         if overflows_viewport && safe_viewport > 0.0 {
             match overflow_policy {
                 PanelStackOverflowPolicy::ScrollOuter => {
-                    for &(idx, _, min_h, p) in &flex_indices {
+                    for &(idx, _, min_h, _, p) in &flex_indices {
                         let safe_min = min_h.max(0.0);
                         flex_resolved[idx] = Some(((safe_min * p).max(0.0), safe_min));
                     }
                 }
                 PanelStackOverflowPolicy::CompressToViewport => {
-                    let available =
+                    let mut remaining =
                         (safe_viewport - total_headers_and_gaps - fixed_body_sum).max(0.0);
-                    let weight_sum: f32 = flex_indices.iter().map(|&(_, w, _, p)| w * p).sum();
-                    if weight_sum <= f32::EPSILON || available <= 0.0 {
-                        for &(idx, _, _, _) in &flex_indices {
-                            flex_resolved[idx] = Some((0.0, 0.0));
+                    let mut unresolved = flex_indices.clone();
+                    loop {
+                        let weight_sum: f32 = unresolved.iter().map(|&(_, w, _, _, p)| w * p).sum();
+                        if weight_sum <= f32::EPSILON || remaining <= 0.0 || unresolved.is_empty() {
+                            for &(idx, _, _, _, _) in &unresolved {
+                                flex_resolved[idx] = Some((0.0, 0.0));
+                            }
+                            break;
                         }
-                    } else {
-                        for &(idx, w, _, p) in &flex_indices {
-                            let share = (available * (w * p / weight_sum)).max(0.0);
-                            let target_h = if p > 1e-4 { (share / p).max(0.0) } else { 0.0 };
-                            flex_resolved[idx] = Some((share, target_h));
+                        let mut clamped_any = false;
+                        let mut next_unresolved = Vec::with_capacity(unresolved.len());
+                        for &(idx, w, min_h, max_h, p) in &unresolved {
+                            let share = (remaining * (w * p / weight_sum)).max(0.0);
+                            if let Some(cap) = max_h {
+                                let cap_h = cap * p;
+                                if share > cap_h {
+                                    flex_resolved[idx] = Some((cap_h.max(0.0), cap.max(0.0)));
+                                    remaining = (remaining - cap_h).max(0.0);
+                                    clamped_any = true;
+                                    continue;
+                                }
+                            }
+                            next_unresolved.push((idx, w, min_h, max_h, p));
                         }
+                        if !clamped_any {
+                            for &(idx, w, _, _, p) in &next_unresolved {
+                                let share = (remaining * (w * p / weight_sum)).max(0.0);
+                                let target_h = if p > 1e-4 { (share / p).max(0.0) } else { 0.0 };
+                                flex_resolved[idx] = Some((share, target_h));
+                            }
+                            break;
+                        }
+                        unresolved = next_unresolved;
                     }
                 }
             }
         } else if safe_viewport <= 0.0 {
-            for &(idx, _, min_h, p) in &flex_indices {
+            for &(idx, _, min_h, _, p) in &flex_indices {
                 flex_resolved[idx] = Some(((min_h * p).max(0.0), min_h.max(0.0)));
             }
         } else {
             let flex_fill_factor = flex_indices
                 .iter()
-                .map(|&(_, _, _, p)| p)
+                .map(|&(_, _, _, _, p)| p)
                 .sum::<f32>()
                 .clamp(0.0, 1.0);
             let mut remaining = ((safe_viewport - total_headers_and_gaps - fixed_body_sum)
                 .max(0.0))
                 * flex_fill_factor;
-            let mut unresolved: Vec<(usize, f32, f32, f32)> = flex_indices.clone();
+            let mut unresolved = flex_indices.clone();
 
             loop {
-                let weight_sum: f32 = unresolved.iter().map(|&(_, w, _, p)| w * p).sum();
+                let weight_sum: f32 = unresolved.iter().map(|&(_, w, _, _, p)| w * p).sum();
                 if weight_sum <= f32::EPSILON || unresolved.is_empty() {
-                    for &(idx, _, min_h, p) in &unresolved {
+                    for &(idx, _, min_h, _, p) in &unresolved {
                         flex_resolved[idx] = Some(((min_h * p).max(0.0), min_h.max(0.0)));
                     }
                     break;
                 }
                 let mut clamped_any = false;
                 let mut next_unresolved = Vec::with_capacity(unresolved.len());
-                for &(idx, w, min_h, p) in &unresolved {
+                for &(idx, w, min_h, max_h, p) in &unresolved {
                     let share = remaining * (w * p / weight_sum);
                     let floor_h = min_h * p;
+                    if let Some(cap) = max_h {
+                        let cap_h = cap * p;
+                        if share > cap_h {
+                            flex_resolved[idx] = Some((cap_h.max(0.0), cap.max(0.0)));
+                            remaining = (remaining - cap_h).max(0.0);
+                            clamped_any = true;
+                            continue;
+                        }
+                    }
                     if share < floor_h {
                         flex_resolved[idx] = Some((floor_h.max(0.0), min_h.max(0.0)));
                         remaining = (remaining - floor_h).max(0.0);
                         clamped_any = true;
                     } else {
-                        next_unresolved.push((idx, w, min_h, p));
+                        next_unresolved.push((idx, w, min_h, max_h, p));
                     }
                 }
                 if !clamped_any {
-                    for &(idx, w, min_h, p) in &next_unresolved {
+                    for &(idx, w, min_h, _, p) in &next_unresolved {
                         let share = remaining * (w * p / weight_sum);
                         let target_h = if p > 1e-4 {
                             (share / p).max(min_h)
@@ -865,6 +947,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: Some(100.0),
+                max_body_height: None,
                 hide_header: false,
             },
             PanelLayoutInput {
@@ -873,6 +956,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: None,
+                max_body_height: None,
                 hide_header: false,
             },
             PanelLayoutInput {
@@ -881,6 +965,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: None,
+                max_body_height: None,
                 hide_header: false,
             },
         ];
@@ -918,6 +1003,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: Some(100.0),
+                max_body_height: None,
                 hide_header: false,
             },
             PanelLayoutInput {
@@ -926,6 +1012,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: None,
+                max_body_height: None,
                 hide_header: false,
             },
             PanelLayoutInput {
@@ -934,6 +1021,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: None,
+                max_body_height: None,
                 hide_header: false,
             },
         ];
@@ -964,6 +1052,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: None,
+                max_body_height: None,
                 hide_header: false,
             },
             PanelLayoutInput {
@@ -972,6 +1061,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: None,
+                max_body_height: None,
                 hide_header: false,
             },
         ];
@@ -1047,6 +1137,7 @@ mod tests {
                 progress: 0.0,
                 should_build_body: false,
                 measured_body_height: Some(120.0),
+                max_body_height: None,
                 hide_header: false,
             },
             PanelLayoutInput {
@@ -1055,6 +1146,7 @@ mod tests {
                 progress: 0.5,
                 should_build_body: true,
                 measured_body_height: Some(120.0),
+                max_body_height: None,
                 hide_header: false,
             },
         ];
@@ -1135,6 +1227,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: None,
+                max_body_height: None,
                 hide_header: false,
             },
             PanelLayoutInput {
@@ -1143,6 +1236,7 @@ mod tests {
                 progress: 0.0,
                 should_build_body: false,
                 measured_body_height: Some(60.0),
+                max_body_height: None,
                 hide_header: false,
             },
             PanelLayoutInput {
@@ -1151,6 +1245,7 @@ mod tests {
                 progress: 0.0,
                 should_build_body: false,
                 measured_body_height: Some(60.0),
+                max_body_height: None,
                 hide_header: false,
             },
         ];
@@ -1258,6 +1353,7 @@ mod tests {
                     progress,
                     should_build_body: true,
                     measured_body_height: None,
+                    max_body_height: None,
                     hide_header: false,
                 },
                 PanelLayoutInput {
@@ -1266,6 +1362,7 @@ mod tests {
                     progress: 0.0,
                     should_build_body: false,
                     measured_body_height: None,
+                    max_body_height: None,
                     hide_header: false,
                 },
                 PanelLayoutInput {
@@ -1274,6 +1371,7 @@ mod tests {
                     progress: 0.0,
                     should_build_body: false,
                     measured_body_height: None,
+                    max_body_height: None,
                     hide_header: false,
                 },
             ];
@@ -1301,6 +1399,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: None,
+                max_body_height: None,
                 hide_header: false,
             },
             PanelLayoutInput {
@@ -1309,6 +1408,7 @@ mod tests {
                 progress: 0.5,
                 should_build_body: true,
                 measured_body_height: None,
+                max_body_height: None,
                 hide_header: false,
             },
         ];
@@ -1339,6 +1439,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: None,
+                max_body_height: None,
                 hide_header: true,
             },
             PanelLayoutInput {
@@ -1347,6 +1448,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: None,
+                max_body_height: None,
                 hide_header: false,
             },
         ];
@@ -1366,5 +1468,99 @@ mod tests {
             }
             other => panic!("expected Fixed heights, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn flex_max_body_height_caps_few_items_and_redistributes_surplus() {
+        let panels = vec![
+            PanelLayoutInput {
+                id: "volumes".to_owned(),
+                sizing: PanelSizing::flex_weighted(2.0, 48.0),
+                progress: 1.0,
+                should_build_body: true,
+                measured_body_height: Some(112.0),
+                max_body_height: Some(112.0),
+                hide_header: true,
+            },
+            PanelLayoutInput {
+                id: "nav".to_owned(),
+                sizing: PanelSizing::flex_weighted(2.0, 96.0),
+                progress: 1.0,
+                should_build_body: true,
+                measured_body_height: None,
+                max_body_height: None,
+                hide_header: false,
+            },
+            PanelLayoutInput {
+                id: "favorites".to_owned(),
+                sizing: PanelSizing::flex_weighted(1.0, 48.0),
+                progress: 1.0,
+                should_build_body: true,
+                measured_body_height: None,
+                max_body_height: None,
+                hide_header: false,
+            },
+        ];
+        let plan = compute_panel_stack_layout_with_policy(
+            600.0,
+            32.0,
+            0.0,
+            PanelStackOverflowPolicy::CompressToViewport,
+            &panels,
+        );
+        assert!(!plan.overflows_viewport);
+        match (
+            plan.body_heights[0],
+            plan.body_heights[1],
+            plan.body_heights[2],
+        ) {
+            (
+                PanelBodySlotHeight::Fixed {
+                    slot_height: h0, ..
+                },
+                PanelBodySlotHeight::Fixed {
+                    slot_height: h1, ..
+                },
+                PanelBodySlotHeight::Fixed {
+                    slot_height: h2, ..
+                },
+            ) => {
+                assert!(
+                    (h0 - 112.0).abs() < 0.5,
+                    "expected volumes capped at 112, got {h0}"
+                );
+                let remaining = 600.0 - 64.0 - 112.0;
+                assert!(((h1 + h2) - remaining).abs() < 1.0);
+                assert!((h1 / h2 - 2.0).abs() < 0.05);
+            }
+            other => panic!("expected Fixed heights, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn effective_resize_min_bounds_preserves_non_zero_anti_occlusion_floor_when_compressed() {
+        let (u_normal, l_normal) = compute_effective_resize_min_bounds(
+            300.0,
+            48.0,
+            96.0,
+            PanelStackOverflowPolicy::CompressToViewport,
+        );
+        assert_eq!((u_normal, l_normal), (48.0, 96.0));
+
+        let (u_comp, l_comp) = compute_effective_resize_min_bounds(
+            100.0,
+            80.0,
+            120.0,
+            PanelStackOverflowPolicy::CompressToViewport,
+        );
+        assert!(
+            u_comp > 0.0,
+            "expected non-zero upper anti-occlusion floor, got {u_comp}"
+        );
+        assert!(
+            l_comp > 0.0,
+            "expected non-zero lower anti-occlusion floor, got {l_comp}"
+        );
+        assert!(u_comp + l_comp < 100.0, "expected drag slack to remain");
     }
 }
