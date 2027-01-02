@@ -1788,7 +1788,7 @@ impl<'a> ViewBuilder<'a> {
         }
         let scope = unbound_input::FocusScope::new(modal_scope_id)
             .with_navigation(unbound_input::TabNavigationMode::Cycle);
-        self.focus_scope(scope, |vb| {
+        self.focus_scope_unscoped(scope, |vb| {
             if spec.scrim_dismissible {
                 let scrim_intent = SemanticIntent::new(Role::Button, "Dismiss dialog")
                     .with_actions(A11yActions::single(A11yAction::Click));

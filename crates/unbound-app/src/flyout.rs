@@ -383,6 +383,7 @@ pub struct FlyoutDesc {
     pub lifecycle_anchor: Option<u64>,
     pub parent_overlay: Option<u64>,
     pub avoidance: Option<FlyoutAvoidanceConfig>,
+    pub constrain_to_rect: Option<Rect>,
     pub safe_margin: f32,
     pub is_dragging_or_resizing: bool,
     pub escape_dismissible: bool,
@@ -411,6 +412,7 @@ impl FlyoutDesc {
             lifecycle_anchor: Some(anchor_key),
             parent_overlay: None,
             avoidance: None,
+            constrain_to_rect: None,
             safe_margin: DEFAULT_FLYOUT_SAFE_MARGIN,
             is_dragging_or_resizing: false,
             escape_dismissible: true,
@@ -449,6 +451,7 @@ impl FlyoutDesc {
             lifecycle_anchor: None,
             parent_overlay: None,
             avoidance: None,
+            constrain_to_rect: None,
             safe_margin: DEFAULT_FLYOUT_SAFE_MARGIN,
             is_dragging_or_resizing: false,
             escape_dismissible: true,
@@ -631,6 +634,12 @@ impl FlyoutDesc {
     }
 
     #[must_use]
+    pub const fn with_constrain_to_rect(mut self, rect: Rect) -> Self {
+        self.constrain_to_rect = Some(rect);
+        self
+    }
+
+    #[must_use]
     pub const fn with_safe_margin(mut self, margin: f32) -> Self {
         self.safe_margin = margin;
         self
@@ -726,6 +735,27 @@ pub(crate) const fn resolve_flyout_surface_override(
     None
 }
 
+#[must_use]
+pub(crate) fn resolve_constraint_bounds(viewport: Rect, constrain_to_rect: Option<Rect>) -> Rect {
+    let Some(bounds) = constrain_to_rect else {
+        return viewport;
+    };
+    if !bounds.is_finite() || bounds.is_empty() {
+        return viewport;
+    }
+    let left = bounds.origin.x.max(viewport.origin.x);
+    let top = bounds.origin.y.max(viewport.origin.y);
+    let right = bounds.max().x.min(viewport.max().x);
+    let bottom = bounds.max().y.min(viewport.max().y);
+    let w = right - left;
+    let h = bottom - top;
+    if w > 0.0 && h > 0.0 {
+        Rect::new(left, top, w, h)
+    } else {
+        viewport
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PendingFlyoutPlacement {
     pub(crate) overlay_key: u64,
@@ -738,6 +768,7 @@ pub(crate) struct PendingFlyoutPlacement {
     pub(crate) explicit_surface_override: Option<SurfaceOverride>,
     pub(crate) is_dragging_or_resizing: bool,
     pub(crate) avoidance: Option<FlyoutAvoidanceConfig>,
+    pub(crate) constrain_to_rect: Option<Rect>,
     pub(crate) auto_focus_scope: Option<unbound_input::ScopeId>,
     pub(crate) resizable: Option<ResizableSpec>,
     pub(crate) z_band_override: Option<unbound_abi::LayerTier>,
@@ -1427,9 +1458,11 @@ impl<'a> ViewBuilder<'a> {
         let initial_z = Self::effective_overlay_z(entries, stack_idx);
 
         let margin = desc.safe_margin.max(0.0);
+        let constraint_bounds =
+            resolve_constraint_bounds(self.viewport_rect(), desc.constrain_to_rect);
         let safe_size = Vec2::new(
-            (self.ctx.viewport.x - margin * 2.0).max(1.0),
-            (self.ctx.viewport.y - margin * 2.0).max(1.0),
+            (constraint_bounds.size.x - margin * 2.0).max(1.0),
+            (constraint_bounds.size.y - margin * 2.0).max(1.0),
         );
         let opacity = desc.effective_opacity();
         let mut container_desc = RawNodeDesc::container()
@@ -1638,6 +1671,7 @@ impl<'a> ViewBuilder<'a> {
             explicit_surface_override: desc.surface_override,
             is_dragging_or_resizing: effective_dragging,
             avoidance: desc.avoidance,
+            constrain_to_rect: desc.constrain_to_rect,
             auto_focus_scope: (!was_open && desc.auto_focus_on_open)
                 .then_some(overlay_scope_id)
                 .flatten(),
