@@ -5,7 +5,12 @@ use crate::container_depth_z_offset;
 use unbound_input::{FocusScope, ScopeId};
 
 impl<'a> ViewBuilder<'a> {
-    pub fn focus_scope(&mut self, scope: FocusScope, build: impl FnOnce(&mut Self)) {
+    pub fn focus_scope(&mut self, mut scope: FocusScope, build: impl FnOnce(&mut Self)) {
+        scope.id = ScopeId::from_raw(self.scoped_key(scope.id.raw()));
+        self.focus_scope_unscoped(scope, build);
+    }
+
+    pub fn focus_scope_unscoped(&mut self, scope: FocusScope, build: impl FnOnce(&mut Self)) {
         let node = self.parent;
         let z_base = self.z_base;
         self.pending.push(PendingWidget {
@@ -36,6 +41,15 @@ impl<'a> ViewBuilder<'a> {
     }
 
     pub fn bind_scope_shortcut_context(&mut self, scope: ScopeId, context: impl Into<String>) {
+        let scoped = ScopeId::from_raw(self.scoped_key(scope.raw()));
+        self.bind_scope_shortcut_context_unscoped(scoped, context);
+    }
+
+    pub fn bind_scope_shortcut_context_unscoped(
+        &mut self,
+        scope: ScopeId,
+        context: impl Into<String>,
+    ) {
         let context_str = context.into();
         self.memo_cache
             .record_scope_shortcut_context(scope, &context_str);

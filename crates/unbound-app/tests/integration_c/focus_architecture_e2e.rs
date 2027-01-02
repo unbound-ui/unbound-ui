@@ -2206,3 +2206,271 @@ fn focus_adorner_layout_clip_escape_scroll_nudge_and_overlay_zband_isolation_e2e
         scroll_rect.origin.y
     );
 }
+
+#[test]
+fn focus_scope_and_shortcut_context_identity_when_key_scope_stack_is_empty() {
+    const RAW_SCOPE: u64 = 10_910;
+    const BTN_KEY: u64 = 10_911;
+    const CMD_ID: &str = "e2e.root_scope_cmd";
+
+    #[derive(Default)]
+    struct RootScopeApp {
+        commands: Vec<String>,
+    }
+
+    impl Application for RootScopeApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Command { id, .. } = event {
+                self.commands.push(id.as_str().to_owned());
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            let scope = ScopeId::from_raw(RAW_SCOPE);
+            view.bind_scope_shortcut_context(scope, "root_panel");
+            view.column(10_909, |col| {
+                col.focus_scope(FocusScope::new(scope), |scoped| {
+                    scoped.button(BTN_KEY, ButtonDesc::label("Root Action"));
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(RootScopeApp::default(), Vec2::new(800.0, 600.0));
+    rt.register_command(
+        CommandMeta::new(CMD_ID, "Root Cmd", "Test")
+            .with_default_binding(DefaultBinding::press(
+                InputChord::character('k').with_ctrl(),
+            ))
+            .with_context("root_panel"),
+    );
+    let _ = rt.frame(0.0);
+
+    let scope_id = ScopeId::from_raw(RAW_SCOPE);
+    assert!(
+        rt.focus_tree().scope(scope_id).is_some(),
+        "empty key_scope_stack must preserve raw ScopeId identity"
+    );
+
+    rt.focus_node(Some(BTN_KEY));
+    let _ = rt.key(
+        AppKey::Character('k'),
+        true,
+        Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    );
+    assert_eq!(rt.application().commands, vec![CMD_ID.to_owned()]);
+}
+
+#[test]
+fn with_key_scope_isolates_reused_constant_focus_scope_and_shortcut_context() {
+    const SHARED_SCOPE: u64 = 10_920;
+    const SHARED_LANDMARK: u64 = 10_921;
+    const SHARED_PASSTHROUGH: u64 = 10_922;
+    const SHARED_BTN: u64 = 10_923;
+    const CMD_A: &str = "e2e.pane_a_action";
+    const CMD_B: &str = "e2e.pane_b_action";
+
+    #[derive(Default)]
+    struct MultiPaneApp {
+        commands: Vec<String>,
+        pane_a_btn: u64,
+        pane_b_btn: u64,
+        pane_a_scope: u64,
+        pane_b_scope: u64,
+        pane_a_landmark: u64,
+        pane_b_landmark: u64,
+        pane_a_passthrough: u64,
+        pane_b_passthrough: u64,
+    }
+
+    impl Application for MultiPaneApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Command { id, .. } = event {
+                self.commands.push(id.as_str().to_owned());
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            let shared_scope = ScopeId::from_raw(SHARED_SCOPE);
+            let shared_landmark = ScopeId::from_raw(SHARED_LANDMARK);
+            let shared_passthrough = ScopeId::from_raw(SHARED_PASSTHROUGH);
+            view.column(10_919, |col| {
+                col.with_key_scope("pane_a", |pane| {
+                    self.pane_a_btn = pane.scoped_key(SHARED_BTN);
+                    self.pane_a_scope = pane.scoped_key(SHARED_SCOPE);
+                    self.pane_a_landmark = pane.scoped_key(SHARED_LANDMARK);
+                    self.pane_a_passthrough = pane.scoped_key(SHARED_PASSTHROUGH);
+                    pane.bind_scope_shortcut_context(shared_scope, "pane_a_ctx");
+                    pane.landmark_scope(shared_landmark, |lm| {
+                        lm.focus_scope(FocusScope::new(shared_scope), |scoped| {
+                            scoped.button(SHARED_BTN, ButtonDesc::label("Pane A"));
+                            scoped.input_passthrough_scope(shared_passthrough, |_| {});
+                        });
+                    });
+                });
+                col.with_key_scope("pane_b", |pane| {
+                    self.pane_b_btn = pane.scoped_key(SHARED_BTN);
+                    self.pane_b_scope = pane.scoped_key(SHARED_SCOPE);
+                    self.pane_b_landmark = pane.scoped_key(SHARED_LANDMARK);
+                    self.pane_b_passthrough = pane.scoped_key(SHARED_PASSTHROUGH);
+                    pane.bind_scope_shortcut_context(shared_scope, "pane_b_ctx");
+                    pane.landmark_scope(shared_landmark, |lm| {
+                        lm.focus_scope(FocusScope::new(shared_scope), |scoped| {
+                            scoped.button(SHARED_BTN, ButtonDesc::label("Pane B"));
+                            scoped.input_passthrough_scope(shared_passthrough, |_| {});
+                        });
+                    });
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(MultiPaneApp::default(), Vec2::new(800.0, 600.0));
+    let ctrl_j = DefaultBinding::press(InputChord::character('j').with_ctrl());
+    rt.register_command(
+        CommandMeta::new(CMD_A, "Pane A", "Test")
+            .with_default_binding(ctrl_j.clone())
+            .with_context("pane_a_ctx"),
+    );
+    rt.register_command(
+        CommandMeta::new(CMD_B, "Pane B", "Test")
+            .with_default_binding(ctrl_j)
+            .with_context("pane_b_ctx"),
+    );
+    let _ = rt.frame(0.0);
+
+    let app = rt.application();
+    let pane_a_btn = app.pane_a_btn;
+    let pane_b_btn = app.pane_b_btn;
+    let pane_a_scope = ScopeId::from_raw(app.pane_a_scope);
+    let pane_b_scope = ScopeId::from_raw(app.pane_b_scope);
+    let pane_a_landmark = ScopeId::from_raw(app.pane_a_landmark);
+    let pane_b_landmark = ScopeId::from_raw(app.pane_b_landmark);
+    let pane_a_passthrough = ScopeId::from_raw(app.pane_a_passthrough);
+    let pane_b_passthrough = ScopeId::from_raw(app.pane_b_passthrough);
+
+    assert_ne!(pane_a_scope, pane_b_scope);
+    assert_ne!(pane_a_scope, ScopeId::from_raw(SHARED_SCOPE));
+    assert_ne!(pane_a_landmark, pane_b_landmark);
+    assert_ne!(pane_a_passthrough, pane_b_passthrough);
+    assert!(rt.focus_tree().scope(pane_a_scope).is_some());
+    assert!(rt.focus_tree().scope(pane_b_scope).is_some());
+    assert!(rt.focus_tree().scope(pane_a_landmark).is_some());
+    assert!(rt.focus_tree().scope(pane_b_landmark).is_some());
+    assert!(rt.focus_tree().scope(pane_a_passthrough).is_some());
+    assert!(rt.focus_tree().scope(pane_b_passthrough).is_some());
+    assert!(
+        rt.focus_tree()
+            .scope(ScopeId::from_raw(SHARED_SCOPE))
+            .is_none()
+    );
+
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+
+    rt.focus_node(Some(pane_a_btn));
+    let _ = rt.key(AppKey::Character('j'), true, ctrl);
+    assert_eq!(rt.application().commands, vec![CMD_A.to_owned()]);
+
+    rt.application_mut().commands.clear();
+    rt.focus_node(Some(pane_b_btn));
+    let _ = rt.key(AppKey::Character('j'), true, ctrl);
+    assert_eq!(rt.application().commands, vec![CMD_B.to_owned()]);
+}
+
+#[test]
+fn focus_scope_unscoped_and_shortcut_context_unscoped_register_raw_id() {
+    const GLOBAL_SCOPE: u64 = 10_930;
+    const BTN_KEY: u64 = 10_931;
+    const CMD_GLOBAL: &str = "e2e.unscoped_global_cmd";
+
+    #[derive(Default)]
+    struct UnscopedEscapeApp {
+        commands: Vec<String>,
+        btn_scoped_key: u64,
+    }
+
+    impl Application for UnscopedEscapeApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Command { id, .. } = event {
+                self.commands.push(id.as_str().to_owned());
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            let global_scope = ScopeId::from_raw(GLOBAL_SCOPE);
+            view.column(10_929, |col| {
+                col.with_key_scope("nested_pane", |pane| {
+                    self.btn_scoped_key = pane.scoped_key(BTN_KEY);
+                    pane.bind_scope_shortcut_context_unscoped(global_scope, "window_global_ctx");
+                    pane.focus_scope_unscoped(FocusScope::new(global_scope), |scoped| {
+                        scoped.button(BTN_KEY, ButtonDesc::label("Global Escape"));
+                    });
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(UnscopedEscapeApp::default(), Vec2::new(800.0, 600.0));
+    rt.register_command(
+        CommandMeta::new(CMD_GLOBAL, "Global Cmd", "Test")
+            .with_default_binding(DefaultBinding::press(
+                InputChord::character('g').with_ctrl(),
+            ))
+            .with_context("window_global_ctx"),
+    );
+    let _ = rt.frame(0.0);
+
+    let raw_scope = ScopeId::from_raw(GLOBAL_SCOPE);
+    assert!(
+        rt.focus_tree().scope(raw_scope).is_some(),
+        "focus_scope_unscoped must register exact raw ScopeId even inside with_key_scope"
+    );
+
+    let btn_key = rt.application().btn_scoped_key;
+    rt.focus_node(Some(btn_key));
+    let _ = rt.key(
+        AppKey::Character('g'),
+        true,
+        Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    );
+    assert_eq!(rt.application().commands, vec![CMD_GLOBAL.to_owned()]);
+}

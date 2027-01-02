@@ -505,7 +505,7 @@ impl<'a> ViewBuilder<'a> {
                     } else if kind == unbound_widgets::overlay::OverlayKind::WindowOverlay {
                         scope = scope.with_landmark(true);
                     }
-                    ui.focus_scope(scope, build);
+                    ui.focus_scope_unscoped(scope, build);
                 } else {
                     build(ui);
                 }
@@ -587,7 +587,10 @@ impl<'a> ViewBuilder<'a> {
                         depth_z: container_depth_z_offset(overlay_z, ui.depth.saturating_sub(1)),
                     });
                 }
-                ui.landmark_scope(ScopeId::from_raw(effective_key), |vb| build(vb, bounds));
+                ui.focus_scope_unscoped(
+                    FocusScope::new(ScopeId::from_raw(effective_key)).with_landmark(true),
+                    |vb| build(vb, bounds),
+                );
             },
         );
         Some(overlay_node)
@@ -603,7 +606,11 @@ impl<'a> ViewBuilder<'a> {
             return self.world.root();
         }
         let effective_key = self.scoped_key(key);
-        let placed_desc = state.desc_at(desc, self.viewport_rect());
+        let bounds = desc
+            .viewport
+            .filter(|r| r.is_finite() && !r.is_empty())
+            .unwrap_or_else(|| self.viewport_rect());
+        let placed_desc = state.desc_at(desc, bounds);
         let anchor_key = state.target.map(|t| self.scoped_key(t)).unwrap_or(0);
         let mut entry = unbound_widgets::overlay::OverlayEntry::menu(
             effective_key,
@@ -723,7 +730,7 @@ impl<'a> ViewBuilder<'a> {
                     .radius(8.0)
                     .flags(NodeFlags::CLIP)
                     .stop_pointer_bubble();
-                overlay.focus_scope(
+                overlay.focus_scope_unscoped(
                     FocusScope::new(modal_scope_id).with_navigation(TabNavigationMode::Cycle),
                     |vb| {
                         let surface_insert_idx = vb.pending.len();

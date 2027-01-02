@@ -446,3 +446,143 @@ fn flyout_padding_preset_and_overlay_motion_kind_contract() {
     );
     assert!(!compact_desc.resolved_motion(true).allow_spatial_motion);
 }
+
+#[test]
+fn floating_surface_constrain_to_rect_clamps_inside_local_container() {
+    const LOCAL_ISLAND_KEY: u64 = 0xF100_0501;
+    const LOCAL_ISLAND_BTN: u64 = 0xF100_0502;
+    const LOCAL_BOUNDS: Rect = Rect::new(100.0, 80.0, 260.0, 200.0);
+    const MARGIN: f32 = 8.0;
+
+    struct ConstrainedIslandApp;
+
+    impl Application for ConstrainedIslandApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let desc = FloatingSurfaceDesc::row(Vec2::new(340.0, 260.0))
+                .with_width(FlyoutExtent::Fixed(180.0))
+                .with_height(FlyoutExtent::Fixed(48.0))
+                .with_safe_margin(MARGIN)
+                .with_constrain_to_rect(LOCAL_BOUNDS);
+            let _ = ui.floating_surface(LOCAL_ISLAND_KEY, desc, |island| {
+                island.button(LOCAL_ISLAND_BTN, ButtonDesc::label("Constrained"));
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ConstrainedIslandApp, Vec2::new(800.0, 600.0));
+    rt.frame(1.0 / 60.0);
+
+    let node = rt
+        .world()
+        .find_key(LOCAL_ISLAND_KEY)
+        .expect("constrained FloatingSurface must mount");
+    let rect = rt.world().get(node).expect("node").world_rect;
+    let safe_left = LOCAL_BOUNDS.origin.x + MARGIN;
+    let safe_top = LOCAL_BOUNDS.origin.y + MARGIN;
+    let safe_right = LOCAL_BOUNDS.max().x - MARGIN;
+    let safe_bottom = LOCAL_BOUNDS.max().y - MARGIN;
+
+    assert!(
+        rect.origin.x >= safe_left - 0.5 && rect.max().x <= safe_right + 0.5,
+        "FloatingSurface x range [{}, {}] must stay within local safe [{safe_left}, {safe_right}]",
+        rect.origin.x,
+        rect.max().x
+    );
+    assert!(
+        rect.origin.y >= safe_top - 0.5 && rect.max().y <= safe_bottom + 0.5,
+        "FloatingSurface y range [{}, {}] must stay within local safe [{safe_top}, {safe_bottom}]",
+        rect.origin.y,
+        rect.max().y
+    );
+}
+
+#[test]
+fn anchored_flyout_constrain_to_rect_flips_and_clamps_inside_local_container() {
+    const LOCAL_ANCHOR_KEY: u64 = 0xF100_0510;
+    const LOCAL_FLYOUT_KEY: u64 = 0xF100_0511;
+    const LOCAL_FLYOUT_BTN: u64 = 0xF100_0512;
+    const LOCAL_BOUNDS: Rect = Rect::new(120.0, 100.0, 300.0, 220.0);
+    const MARGIN: f32 = 6.0;
+
+    struct ConstrainedFlyoutApp;
+
+    impl Application for ConstrainedFlyoutApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ui_key!("constrained_flyout_anchor_wrap"),
+                RawNodeDesc::container()
+                    .absolute()
+                    .bounds(300.0, 270.0, 100.0, 36.0),
+                |c| {
+                    c.button(LOCAL_ANCHOR_KEY, ButtonDesc::label("Anchor"));
+                },
+            );
+            let desc =
+                FlyoutDesc::anchored(LOCAL_ANCHOR_KEY, unbound_widgets::Placement::BottomStart)
+                    .with_width(FlyoutExtent::Fixed(180.0))
+                    .with_height(FlyoutExtent::Fixed(80.0))
+                    .with_safe_margin(MARGIN)
+                    .with_constrain_to_rect(LOCAL_BOUNDS);
+            let _ = ui.flyout_simple(LOCAL_FLYOUT_KEY, desc, |body| {
+                body.button(LOCAL_FLYOUT_BTN, ButtonDesc::label("Item"));
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ConstrainedFlyoutApp, Vec2::new(800.0, 600.0));
+    rt.frame(1.0 / 60.0);
+
+    let node = rt
+        .world()
+        .find_key(LOCAL_FLYOUT_KEY)
+        .expect("constrained anchored Flyout must mount");
+    let rect = rt.world().get(node).expect("node").world_rect;
+    let safe_left = LOCAL_BOUNDS.origin.x + MARGIN;
+    let safe_top = LOCAL_BOUNDS.origin.y + MARGIN;
+    let safe_right = LOCAL_BOUNDS.max().x - MARGIN;
+    let safe_bottom = LOCAL_BOUNDS.max().y - MARGIN;
+
+    assert!(
+        rect.origin.x >= safe_left - 0.5 && rect.max().x <= safe_right + 0.5,
+        "anchored Flyout x range [{}, {}] must stay within local safe [{safe_left}, {safe_right}]",
+        rect.origin.x,
+        rect.max().x
+    );
+    assert!(
+        rect.origin.y >= safe_top - 0.5 && rect.max().y <= safe_bottom + 0.5,
+        "anchored Flyout y range [{}, {}] must stay within local safe [{safe_top}, {safe_bottom}]",
+        rect.origin.y,
+        rect.max().y
+    );
+    assert!(
+        rect.max().y <= 270.0 + 0.5,
+        "anchored Flyout must flip above bottom-edge anchor inside local bounds (got max_y={})",
+        rect.max().y
+    );
+}

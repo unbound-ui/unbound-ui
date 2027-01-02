@@ -149,10 +149,12 @@ impl<A: Application> AppRuntime<A> {
                 measured_rect.height().max(1.0),
             );
             let margin = sanitize_margin(p.safe_margin);
+            let bounds_rect =
+                crate::flyout::resolve_constraint_bounds(viewport_rect, p.constrain_to_rect);
             let excl_safe = self
                 .avoidance_session
-                .compute_safe_viewport(viewport_rect, margin);
-            let effective_safe = merge_safe_viewport_with_margin(viewport_rect, excl_safe, margin);
+                .compute_safe_viewport(bounds_rect, margin);
+            let effective_safe = merge_safe_viewport_with_margin(bounds_rect, excl_safe, margin);
             let content_fit =
                 measure_flyout_content_fit(&self.world, &self.pending, p, measured_size);
             let default_rendered_size = self.estimate_default_rendered_size(
@@ -369,7 +371,11 @@ impl<A: Application> AppRuntime<A> {
                 }
                 FlyoutPlacement::Floating { origin } => {
                     let rect = if let Some(&solved_rect) = avoidance_rects.get(&p.overlay_key) {
-                        solved_rect
+                        if p.constrain_to_rect.is_some() {
+                            clamp_floating_to_safe(solved_rect, prep.effective_safe)
+                        } else {
+                            solved_rect
+                        }
                     } else {
                         clamp_floating_to_safe(
                             Rect::new(origin.x, origin.y, prep.target_size.x, prep.target_size.y),

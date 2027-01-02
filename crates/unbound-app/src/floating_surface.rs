@@ -204,6 +204,7 @@ pub struct FloatingSurfaceDesc {
     pub surface_override: Option<SurfaceOverride>,
     pub floating_surface: Option<FloatingSurfaceSpec>,
     pub avoidance: Option<FlyoutAvoidanceConfig>,
+    pub constrain_to_rect: Option<Rect>,
     pub safe_margin: f32,
     pub motion: OverlayMotionKind,
     pub align: Align,
@@ -237,6 +238,7 @@ impl FloatingSurfaceDesc {
             surface_override: None,
             floating_surface: None,
             avoidance: None,
+            constrain_to_rect: None,
             safe_margin: DEFAULT_FLYOUT_SAFE_MARGIN,
             motion: OverlayMotionKind::Fade,
             align: Align::Center,
@@ -265,6 +267,7 @@ impl FloatingSurfaceDesc {
             surface_override: None,
             floating_surface: None,
             avoidance: None,
+            constrain_to_rect: None,
             safe_margin: DEFAULT_FLYOUT_SAFE_MARGIN,
             motion: OverlayMotionKind::Fade,
             align: Align::Center,
@@ -378,6 +381,12 @@ impl FloatingSurfaceDesc {
     #[must_use]
     pub fn with_avoidance(mut self, avoidance: FlyoutAvoidanceConfig) -> Self {
         self.avoidance = Some(avoidance);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_constrain_to_rect(mut self, rect: Rect) -> Self {
+        self.constrain_to_rect = Some(rect);
         self
     }
 
@@ -526,9 +535,11 @@ impl ViewBuilder<'_> {
         } else {
             DEFAULT_FLYOUT_SAFE_MARGIN
         };
+        let constraint_bounds =
+            crate::flyout::resolve_constraint_bounds(self.viewport_rect(), desc.constrain_to_rect);
         let safe_size = Vec2::new(
-            (self.ctx.viewport.x - margin * 2.0).max(1.0),
-            (self.ctx.viewport.y - margin * 2.0).max(1.0),
+            (constraint_bounds.size.x - margin * 2.0).max(1.0),
+            (constraint_bounds.size.y - margin * 2.0).max(1.0),
         );
 
         let opacity = desc.idle_opacity.clamp(0.0, 1.0);
@@ -661,6 +672,7 @@ impl ViewBuilder<'_> {
             explicit_surface_override: desc.surface_override,
             is_dragging_or_resizing: desc.is_dragging_or_resizing,
             avoidance: desc.avoidance,
+            constrain_to_rect: desc.constrain_to_rect,
             auto_focus_scope: None,
             resizable: None,
             z_band_override: (desc.z_band == LayerTier::TopMost).then_some(LayerTier::TopMost),
